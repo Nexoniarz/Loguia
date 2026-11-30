@@ -95,7 +95,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.4.0"
+#define LOGUIA_VERSION "0.5.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -129,6 +129,8 @@ LGDEF void lg_style_dark(void);
 LGDEF void lg_style_light(void);
 LGDEF void lg_set_color(int which, unsigned int rgba);
 LGDEF unsigned int lg_rgba(int r, int g, int b, int a);
+/* A colour between two others: amount 0 gives a, 1 gives b, 0.5 the colour halfway (alpha too). */
+LGDEF unsigned int lg_mix(unsigned int a, unsigned int b, float amount);
 
 /* ---------------------------------------------------------------- font */
 
@@ -311,6 +313,10 @@ LGDEF int lg_table_sort(int *column, int *descending);
 
 LGDEF void lg_same_line(void);                 /* put the next widget right of the last one */
 LGDEF void lg_set_next_width(float w);         /* same meaning as a panel's w */
+LGDEF void lg_set_next_height(float h);        /* the next widget's height in pixels; its text stays centred */
+/* Puts the next widget at x, y on the screen instead of below the last one. The widgets after
+   it follow on from there as usual: lg_same_line() continues the same row. */
+LGDEF void lg_set_cursor(float x, float y);
 LGDEF void lg_spacing(float height);
 LGDEF void lg_indent(float w);                 /* 0 = the style's indent */
 LGDEF void lg_unindent(float w);
@@ -344,6 +350,8 @@ LGDEF int lg_checkbox(const char *label, int *value);                /* 1 when c
 LGDEF int lg_slider(const char *label, float *value, float lo, float hi);
 LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi);
 LGDEF int lg_input_text(const char *label, char *buffer, int capacity);   /* LG_INPUT_* bits */
+/* The same, showing hint in a quiet colour while the field is empty: "Search", "Your name". */
+LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, int capacity);
 /* An editor for text with many lines, with line numbers and undo. w, h as for a panel.
    The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_CHANGED or 0. */
 LGDEF int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags);
@@ -378,10 +386,19 @@ LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, uns
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float thickness, unsigned int rgba);
 LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float thickness, unsigned int rgba);
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba);
+/* Part of a circle's edge, from angle `from` to angle `to` in degrees: 0 points right and the
+   angle grows clockwise on screen (90 points down), so 0 to 360 is the whole ring. */
+LGDEF void lg_draw_arc(float cx, float cy, float radius, float from, float to, float thickness, unsigned int rgba);
+LGDEF void lg_draw_circle(float cx, float cy, float radius, unsigned int rgba);     /* filled */
 LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba);
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_mouse(float *x, float *y);
 LGDEF int lg_mouse_pressed(int button);        /* the button went down this frame */
+/* Popups, menus, drop-down lists and tooltips float above everything else. This gives the
+   rectangle around all of them drawn this frame (call it after the frame is described), or
+   returns 0 when there were none. Useful when part of your screen is covered by something
+   Loguia cannot draw over, such as another program's window: show this part above it. */
+LGDEF int lg_overlay_rect(float *x, float *y, float *w, float *h);
 
 /* ---------------------------------------------------------------- output */
 
@@ -1364,7 +1381,12 @@ typedef struct {
     lg__box boxes[LOGUIA_MAX_BOXES];
     lg__box *box, *win, *hover_win, *scroll_box;
     int top_z, layer;
-    float next_w;
+    float next_w, next_h;
+    float next_x, next_y;           /* where lg_set_cursor puts the next widget */
+    int has_next_pos;
+    const char *edit_hint;          /* lg_input_text_hint's hint, while its field is being made */
+    lg__rect overlay;               /* around the popups and tooltips of this frame */
+    int has_overlay;
 
     lg__rect clips[LOGUIA_CLIP_STACK];
     int nclips;
@@ -1419,6 +1441,18 @@ static float lg__sqrt(float v) {
     for (i = 0; i < 24; i++) r = 0.5f * (r + v / r);
     return r;
 }
+/* Sine and cosine without <math.h>. The angle is first folded into -pi/2..pi/2, where a short
+   series is accurate to about 0.00001: plenty for drawing. */
+#define LG__PI 3.14159265f
+static float lg__sin(float a) {
+    float x2;
+    a -= 2 * LG__PI * lg__floor((a + LG__PI) / (2 * LG__PI));     /* now -pi..pi */
+    if (a > LG__PI / 2) a = LG__PI - a;                            /* sin(pi - a) = sin(a) */
+    else if (a < -LG__PI / 2) a = -LG__PI - a;
+    x2 = a * a;
+    return a * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72))));
+}
+static float lg__cos(float a) { return lg__sin(a + LG__PI / 2); }
 static lg__rect lg__r(float x, float y, float w, float h) { lg__rect r; r.x = x; r.y = y; r.w = w; r.h = h; return r; }
 static int lg__in(lg__rect r, float x, float y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
 static unsigned int lg__col(int which) { return lg__c.style.colors[which]; }
@@ -1495,6 +1529,17 @@ LGDEF void lg_set_color(int which, unsigned int rgba) {
 }
 LGDEF unsigned int lg_rgba(int r, int g, int b, int a) {
     return ((unsigned int)(r & 255) << 24) | ((unsigned int)(g & 255) << 16) | ((unsigned int)(b & 255) << 8) | (unsigned int)(a & 255);
+}
+LGDEF unsigned int lg_mix(unsigned int a, unsigned int b, float amount) {
+    unsigned int out = 0;
+    int shift;
+    if (amount < 0) amount = 0;
+    if (amount > 1) amount = 1;
+    for (shift = 0; shift < 32; shift += 8) {      /* each of the four bytes on its own */
+        float x = (float)((a >> shift) & 255), y = (float)((b >> shift) & 255);
+        out |= (unsigned int)(x + (y - x) * amount + 0.5f) << shift;
+    }
+    return out;
 }
 
 /* ---------------------------------------------------------------- font */
@@ -2539,6 +2584,37 @@ LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float t, unsigne
     lg__tri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, rgba);
     lg__tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, rgba);
 }
+/* how many straight pieces make a round edge look round: about one every 3 pixels */
+static int lg__arc_steps(float radius, float turn) {
+    int n = (int)(radius * (turn < 0 ? -turn : turn) / 3) + 1;
+    return n < 6 ? 6 : n > 256 ? 256 : n;
+}
+LGDEF void lg_draw_arc(float cx, float cy, float r, float from, float to, float t, unsigned int rgba) {
+    float a0 = from * LG__PI / 180, turn = (to - from) * LG__PI / 180, ri = r - t * 0.5f, ro = r + t * 0.5f;
+    float c0, s0, c1, s1;
+    int i, n = lg__arc_steps(r, turn);
+    if (r <= 0 || t <= 0) return;
+    if (ri < 0) ri = 0;
+    c0 = lg__cos(a0); s0 = lg__sin(a0);
+    for (i = 1; i <= n; i++) {        /* each piece is a quad between the inner and the outer edge */
+        float a = a0 + turn * (float)i / (float)n;
+        c1 = lg__cos(a); s1 = lg__sin(a);
+        lg__tri(cx + c0 * ri, cy + s0 * ri, cx + c0 * ro, cy + s0 * ro, cx + c1 * ro, cy + s1 * ro, rgba);
+        lg__tri(cx + c0 * ri, cy + s0 * ri, cx + c1 * ro, cy + s1 * ro, cx + c1 * ri, cy + s1 * ri, rgba);
+        c0 = c1; s0 = s1;
+    }
+}
+LGDEF void lg_draw_circle(float cx, float cy, float r, unsigned int rgba) {
+    float c0 = 1, s0 = 0, c1, s1;
+    int i, n = lg__arc_steps(r, 2 * LG__PI);
+    if (r <= 0) return;
+    for (i = 1; i <= n; i++) {        /* a fan of thin triangles from the centre */
+        float a = 2 * LG__PI * (float)i / (float)n;
+        c1 = lg__cos(a); s1 = lg__sin(a);
+        lg__tri(cx, cy, cx + c0 * r, cy + s0 * r, cx + c1 * r, cy + s1 * r, rgba);
+        c0 = c1; s0 = s1;
+    }
+}
 LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba) { lg__text(x, y, text, text + strlen(text), rgba); }
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba) {
     lg__quad(x, y, w, h, 0, 0, 1, 1, rgba, texture);
@@ -2915,7 +2991,8 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;
     c->layer = 0;
-    c->next_w = 0;
+    c->next_w = c->next_h = 0;
+    c->has_next_pos = c->has_overlay = 0;
     c->focus_seen = c->focus_keep = 0;
     c->in_bar = c->main_bar = 0;
     lg__dock_frame();
@@ -3069,7 +3146,7 @@ static float lg__size(float want, float avail) {
 }
 LGDEF float lg_available_width(void) {
     LOGUIA_ASSERT(lg__c.box && "widgets go between lg_begin and lg_end");
-    return lg__max(0, lg__c.box->lay.x1 - lg__next_x());
+    return lg__max(0, lg__c.box->lay.x1 - (lg__c.has_next_pos ? lg__c.next_x : lg__next_x()));
 }
 /* the width a widget gets: what lg_set_next_width asked for, or its own default */
 static float lg__width(float normal) {
@@ -3082,9 +3159,14 @@ static lg__rect lg__place(float w, float h) {
     float x, y;
     LOGUIA_ASSERT(lg__c.box && "widgets go between lg_begin and lg_end");
     l = &lg__c.box->lay;
+    if (lg__c.next_h > 0) { h = lg__c.next_h; lg__c.next_h = 0; }
     w = lg__floor(w); h = lg__floor(h);
-    x = lg__next_x();
-    if (l->same_line) {
+    if (lg__c.has_next_pos) {       /* lg_set_cursor: this row starts where it was asked to */
+        x = lg__floor(lg__c.next_x);
+        y = l->line_y = lg__floor(lg__c.next_y);
+        l->line_h = h;
+        lg__c.has_next_pos = 0;
+    } else if (x = lg__next_x(), l->same_line) {
         y = l->line_y;
         if (h < l->line_h) y += lg__floor((l->line_h - h) / 2);     /* centre short things on the line */
         else l->line_h = h;
@@ -3105,6 +3187,8 @@ static lg__rect lg__place(float w, float h) {
 }
 LGDEF void lg_same_line(void) { if (lg__c.box && lg__c.box->lay.has_item) lg__c.box->lay.same_line = 1; }
 LGDEF void lg_set_next_width(float w) { lg__c.next_w = w; }
+LGDEF void lg_set_next_height(float h) { lg__c.next_h = h; }
+LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y; lg__c.has_next_pos = 1; }
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }
 LGDEF void lg_indent(float w) { if (lg__c.box) lg__c.box->lay.indent += w > 0 ? w : lg__c.style.indent; }
 LGDEF void lg_unindent(float w) { if (lg__c.box) lg__c.box->lay.indent -= w > 0 ? w : lg__c.style.indent; }
@@ -3388,6 +3472,25 @@ static void lg__open_popup(unsigned int id, float x, float y, float min_w) {
     c->npopups = d + 1;
     c->nav_id = 0; c->nav_auto = 1;
 }
+/* grows the frame's overlay rectangle to take in r */
+static void lg__add_overlay(lg__rect r) {
+    lg__ctx *c = &lg__c;
+    float x0, y0, x1, y1;
+    if (r.w <= 0 || r.h <= 0) return;
+    if (!c->has_overlay) { c->overlay = r; c->has_overlay = 1; return; }
+    x0 = lg__min(c->overlay.x, r.x); y0 = lg__min(c->overlay.y, r.y);
+    x1 = lg__max(c->overlay.x + c->overlay.w, r.x + r.w); y1 = lg__max(c->overlay.y + c->overlay.h, r.y + r.h);
+    c->overlay = lg__r(x0, y0, x1 - x0, y1 - y0);
+}
+LGDEF int lg_overlay_rect(float *x, float *y, float *w, float *h) {
+    lg__rect r = lg__c.overlay;
+    if (!lg__c.has_overlay) return 0;
+    if (x) *x = r.x;
+    if (y) *y = r.y;
+    if (w) *w = r.w;
+    if (h) *h = r.h;
+    return 1;
+}
 static int lg__begin_popup(unsigned int id) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
@@ -3406,6 +3509,7 @@ static int lg__begin_popup(unsigned int id) {
     w = lg__max(w, c->popup_min_w[d]);
     b->rect = lg__r(lg__floor(lg__clamp(c->popup_x[d], 0, lg__max(0, c->w - w))),
                     lg__floor(c->popup_y[d] + h > c->h ? lg__max(0, c->h - h) : c->popup_y[d]), lg__floor(w), lg__floor(h));
+    if (!fresh) lg__add_overlay(b->rect);
     b->is_window = b->is_popup = 1;
     b->parent = 0;
     b->pad = pad;
@@ -3456,6 +3560,7 @@ LGDEF void lg_tooltip(const char *text) {
     x = lg__floor(lg__clamp(c->mx + 14, 0, lg__max(0, c->w - w)));
     y = lg__floor(c->my + 20 + h > c->h ? c->my - h - 6 : c->my + 20);
     c->layer = 0x7FFFFFF0;
+    lg__add_overlay(lg__r(x, y, w, h));
     lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
     lg__fillr(lg__r(x, y, w, h), lg__col(LG_COL_WINDOW));
     lg__outliner(lg__r(x, y, w, h), s->border, lg__col(LG_COL_BORDER));
@@ -3649,7 +3754,7 @@ LGDEF void lg_text_wrapped(const char *text) {
 /* text after a field or a slider: "the label" */
 static void lg__label_after(lg__rect r, const char *label) {
     const char *e = lg__label_end(label);
-    if (e > label) lg__text(r.x + r.w + lg__c.style.spacing_x, r.y + lg__c.style.padding_y, label, e, lg__col(LG_COL_TEXT));
+    if (e > label) lg__text(r.x + r.w + lg__c.style.spacing_x, r.y + lg__floor((r.h - lg__line_h()) / 2), label, e, lg__col(LG_COL_TEXT));
 }
 /* fields leave room on the right for their label, when they have one */
 static float lg__field_width(const char *label) {
@@ -3667,7 +3772,7 @@ LGDEF int lg_button(const char *label) {
     int hov, held, clicked = lg__widget(lg__id(label), r, &hov, &held);
     lg__fillr(r, lg__col(held && hov ? LG_COL_BUTTON_ACTIVE : hov ? LG_COL_BUTTON_HOVER : LG_COL_BUTTON));
     lg__push_clip(r);
-    lg__text(r.x + lg__max(s->padding_x, (r.w - tw) / 2), r.y + s->padding_y, label, e, lg__col(LG_COL_TEXT));
+    lg__text(r.x + lg__max(s->padding_x, (r.w - tw) / 2), r.y + lg__floor((r.h - lg__line_h()) / 2), label, e, lg__col(LG_COL_TEXT));
     lg__pop_clip();
     lg__ring(r);
     return clicked;
@@ -4178,7 +4283,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         wrap = (flags & LG_EDIT_WRAP) ? in.w : 0;
     } else {
         r = at ? *at : lg__place(lg__field_width(label), lh + 2 * s->padding_y);
-        in = lg__r(r.x + s->padding_x, r.y + s->padding_y, r.w - 2 * s->padding_x, lh);
+        in = lg__r(r.x + s->padding_x, r.y + lg__floor((r.h - lh) / 2), r.w - 2 * s->padding_x, lh);
     }
 
     lg__widget(id, r, &hov, &held);
@@ -4351,6 +4456,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     lg__push_clip(lg__r(in.x, r.y, in.w, r.h));
     cl = lg__clip();
+    if (!multi && !len && c->edit_hint && !(focused && c->compose[0]))
+        lg__text(in.x, in.y, c->edit_hint, c->edit_hint + strlen(c->edit_hint), lg__col(LG_COL_TEXT_DIM));
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
         e = lg__trow(buf, a, len, wrap, &next);
@@ -4397,6 +4504,13 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     return result;
 }
 LGDEF int lg_input_text(const char *label, char *buf, int cap) { return lg__edit(lg__id(label), label, buf, cap, 0, 0, 0, 0); }
+LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buf, int cap) {
+    int result;
+    lg__c.edit_hint = hint;
+    result = lg__edit(lg__id(label), label, buf, cap, 0, 0, 0, 0);
+    lg__c.edit_hint = 0;
+    return result;
+}
 LGDEF int lg_input_text_multiline(const char *label, char *buf, int cap, float w, float h, int flags) {
     return lg__edit(lg__id(label), label, buf, cap, (flags & 0xFF) | LG__EDIT_MULTI, w, h, 0);
 }

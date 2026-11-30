@@ -457,6 +457,54 @@ static void fonts(const char *dir, int count, char **paths) {
     frame();
 }
 
+/* 0.5: a widget at any spot, a set height, hints in empty fields, the overlay rectangle,
+   round shapes and colour mixing */
+static char v05_text[64];
+static int v05_pressed, v05_popup;
+static float v05_bx, v05_by, v05_bw, v05_bh, v05_fy, v05_fh;
+static void v05_ui(void) {
+    lg_begin_frame(W, H, 1.0f / 60);
+    if (lg_begin("##v05", 0, 0, W, H, LG_WINDOW_FILL | LG_WINDOW_NO_TITLE)) {
+        lg_set_cursor(200, 300);
+        lg_set_next_width(80);
+        lg_set_next_height(36);
+        if (lg_button("Wide##v05")) { v05_pressed++; lg_open_popup("v05menu"); }
+        lg_item_rect(&v05_bx, &v05_by, &v05_bw, &v05_bh);
+        lg_same_line();
+        lg_set_next_width(240);
+        lg_set_next_height(36);
+        lg_input_text_hint("##v05field", "Type here", v05_text, sizeof v05_text);
+        lg_item_rect(0, &v05_fy, 0, &v05_fh);
+        v05_popup = 0;
+        if (lg_begin_popup("v05menu")) { v05_popup = 1; lg_menu_item("One", 0, 0); lg_menu_item("Two", 0, 1); lg_end_popup(); }
+        lg_draw_arc(100, 100, 20, 0, 270, 3, 0x4FA3FFFF);
+        lg_draw_circle(150, 100, 10, 0xFF8800FF);
+    }
+    lg_end();
+    lg_end_frame();
+}
+static void v05(const char *dir) {
+    float ox, oy, ow, oh;
+    v05_ui(); v05_ui();
+    CHECK(v05_bx == 200 && v05_by == 300 && v05_bw == 80 && v05_bh == 36);
+    CHECK(v05_fy == 300 && v05_fh == 36);                   /* same_line keeps the row lg_set_cursor began */
+    CHECK(!lg_overlay_rect(&ox, &oy, &ow, &oh));            /* no popup, no overlay */
+    lg_input_mouse_pos(240, 318); v05_ui();
+    lg_input_mouse_button(0, 1); v05_ui();
+    lg_input_mouse_button(0, 0); v05_ui(); v05_ui();
+    CHECK(v05_pressed == 1 && v05_popup);
+    CHECK(lg_overlay_rect(&ox, &oy, &ow, &oh) && ow > 0 && oh > 0);
+    CHECK(ox <= 240 && oy >= 300);                          /* the menu opened at the mouse */
+    shot(dir, "16-cursor-hint-overlay");
+    lg_input_mouse_pos(5, 5); v05_ui();
+    lg_input_mouse_button(0, 1); v05_ui();
+    lg_input_mouse_button(0, 0); v05_ui(); v05_ui();
+    CHECK(!v05_popup && !lg_overlay_rect(0, 0, 0, 0));      /* a click outside closed it */
+    CHECK(lg_mix(0x000000FF, 0xFFFFFFFF, 0.5f) == 0x808080FF);
+    CHECK(lg_mix(0x11223344, 0x55667788, 0) == 0x11223344 && lg_mix(0x11223344, 0x55667788, 1) == 0x55667788);
+    CHECK(lg_mix(0x11223344, 0x55667788, 7) == 0x55667788);  /* amounts past the ends are held at them */
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -543,6 +591,7 @@ int main(int argc, char **argv) {
         CHECK(lg_get_font()->scale == 1);
     }
 
+    v05(dir);
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }
