@@ -263,6 +263,26 @@ static void newer(const char *dir) {
         lg_begin_frame(W, H, 1.0f / 60);
         if (lg_begin_popup("placed")) { lg_close_popup(); lg_end_popup(); }
         lg_end_frame();
+        /* an open popup has the keyboard, and lg_close_popups closes it from outside */
+        for (frame_no = 0; frame_no < 2; frame_no++) {
+            lg_begin_frame(W, H, 1.0f / 60);
+            if (frame_no == 0) lg_open_popup_at("placed", 10, 10);
+            if (lg_begin_popup("placed")) { lg_text("Placed"); lg_end_popup(); }
+            lg_end_frame();
+        }
+        CHECK(lg_wants_keyboard());
+        lg_close_popups();
+        CHECK(!lg_wants_keyboard());
+        /* a long popup uses the room below where it opens, past 60% of the screen */
+        for (frame_no = 0; frame_no < 2; frame_no++) {
+            int i;
+            lg_begin_frame(W, H, 1.0f / 60);
+            if (frame_no == 0) lg_open_popup_at("long", 10, 10);
+            if (lg_begin_popup("long")) { for (i = 0; i < 200; i++) lg_text("Row"); lg_end_popup(); }
+            lg_end_frame();
+        }
+        CHECK(lg_overlay_rect(&x, &y, &w, &h) && h > H * 0.6f && y + h <= H);
+        lg_close_popups();
     }
 
     /* the state of a mouse button, seen while a frame is described */

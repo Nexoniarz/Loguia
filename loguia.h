@@ -207,7 +207,7 @@ LGDEF void lg_input_key(int key, int down);                 /* call again for ke
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
-LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, or a widget is marked */
+LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
    text is shown at the caret: pass it here, with the caret as a byte offset into it, and NULL
    or "" when the composing ends. The finished text arrives through lg_input_char as usual.
@@ -274,6 +274,7 @@ LGDEF void lg_open_popup_at(const char *name, float x, float y);
 LGDEF int lg_begin_popup(const char *name);
 LGDEF void lg_end_popup(void);
 LGDEF void lg_close_popup(void);                    /* closes the popup being filled */
+LGDEF void lg_close_popups(void);                   /* closes every open popup, from anywhere */
 LGDEF void lg_tooltip(const char *text);            /* shown while the mouse rests on the last widget */
 
 /* Menus. A menu bar belongs to the window it is called in, right after lg_begin. Called
@@ -2991,7 +2992,7 @@ LGDEF void lg_set_clipboard(const char *(*get)(void *), void (*set)(void *, cons
     lg__c.clip_get = get; lg__c.clip_set = set; lg__c.clip_user = user;
 }
 LGDEF int lg_wants_mouse(void) { return lg__c.hover_win != 0 || lg__c.active != 0; }
-LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show; }
+LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show || lg__c.npopups > 0; }
 LGDEF void lg_set_keyboard_nav(int on) { lg__c.nav_off = !on; if (!on) lg__c.nav_show = 0; }
 
 static void lg__close_popups(int keep) {
@@ -3514,11 +3515,13 @@ static int lg__begin_popup(unsigned int id) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     int d = c->pdepth, is_new, fresh;
-    float pad = s->padding_y + 2, bd = s->border, w, h, max_h = lg__floor(c->h * 0.6f);
+    float pad = s->padding_y + 2, bd = s->border, w, h, max_h;
     lg__saved *sv;
     lg__box *b;
     if (d >= c->npopups || c->popups[d] != id) return 0;
     c->popup_seen[d] = c->frame;
+    /* as tall as the room below where it opens (a menu under a toolbar), and at least 60% of the screen */
+    max_h = lg__floor(lg__max(c->h * 0.6f, c->h - c->popup_y[d] - 8));
     b = lg__get_box(id, &is_new);
     fresh = is_new || b->last_frame < c->frame - 1;     /* its size is known only after one frame: stay hidden for that one */
     if (fresh) b->scroll = 0;
@@ -3561,6 +3564,7 @@ LGDEF void lg_end_popup(void) {
     c->item_hovered = sv->item_hovered; c->item_pressed = sv->item_pressed; c->item_key = sv->item_key;
 }
 LGDEF void lg_close_popup(void) { if (lg__c.pdepth > 0) lg__close_popups(lg__c.pdepth - 1); }
+LGDEF void lg_close_popups(void) { lg__close_popups(0); }
 
 LGDEF void lg_tooltip(const char *text) {
     lg__ctx *c = &lg__c;
@@ -3569,6 +3573,7 @@ LGDEF void lg_tooltip(const char *text) {
     float w = 0, h = 0, lh = lg__line_h(), x, y;
     int layer = c->layer;
     if (!c->item_hovered || c->active) return;
+    if (c->npopups && c->pdepth == 0) return;   /* behind an open popup: the popup is what matters now */
     for (p = text;; p = e + 1) {
         e = strchr(p, '\n');
         if (!e) e = p + strlen(p);
