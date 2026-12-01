@@ -497,6 +497,7 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h);
    window (sharp on screens scaled to 125 % or 150 %), and an X11 one only when there is no
    Wayland or the compositor does not draw title bars for its programs (GNOME). */
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_WINDOW)
+LGDEF void lg_window_fixed_size(int fixed);                    /* before lg_window_open: 1 = the user cannot resize it */
 LGDEF int lg_window_open(const char *title, int width, int height);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
@@ -5155,6 +5156,8 @@ static void lg__w_begin(float dt) {
     lg_set_pixel_scale(lg__w.scale);
     lg_begin_frame((float)lg__w.w / lg__w.scale, (float)lg__w.h / lg__w.scale, dt);
 }
+static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
+LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
 
 #if defined(_WIN32)
 /* ---------------------------------------------------------------- Win32 */
@@ -5277,6 +5280,7 @@ static void lg__w32_set_clip(void *user, const char *text) {
 LGDEF int lg_window_open(const char *title, int width, int height) {
     WNDCLASSW wc;
     RECT r;
+    DWORD style;
     wchar_t wide[256];
     HDC dc = GetDC(0);
     memset(&lg__w, 0, sizeof lg__w);
@@ -5291,11 +5295,12 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     wc.lpszClassName = L"Loguia";
     RegisterClassW(&wc);
     r.left = r.top = 0; r.right = (LONG)((float)width * lg__w.scale); r.bottom = (LONG)((float)height * lg__w.scale);
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    style = lg__fixed_size ? (WS_OVERLAPPEDWINDOW & ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX)) : WS_OVERLAPPEDWINDOW;
+    AdjustWindowRect(&r, style, FALSE);
     wide[MultiByteToWideChar(CP_UTF8, 0, title, -1, wide, 255) > 0 ? 255 : 0] = 0;
     lg_init();
     lg__w.open = 1;
-    lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, style, CW_USEDEFAULT, CW_USEDEFAULT,
                                    r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
     if (!lg__w32.hwnd) { lg__w.open = 0; lg_shutdown(); return 0; }
     lg_set_clipboard(lg__w32_get_clip, lg__w32_set_clip, 0);
@@ -5578,7 +5583,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     }
     lg__mac.window = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         lg__m(lg__mac_class("NSWindow"), "alloc"), sel_registerName("initWithContentRect:styleMask:backing:defer:"),
-        CGRectMake(0, 0, width, height), 15ul /* title, close, minimise, resize */, 2ul, NO);
+        CGRectMake(0, 0, width, height), lg__fixed_size ? 7ul : 15ul /* title, close, minimise, resize */, 2ul, NO);
     if (!lg__mac.window) return 0;
     lg__mac.view = lg__m(lg__m((id)view_class, "alloc"), "init");
     delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
@@ -5671,9 +5676,11 @@ static const struct wl_interface lg__xdg_wm_base_if = { "xdg_wm_base", 1, 4, lg_
 static const struct wl_message lg__xdg_surface_req[] = { LG__WL_M("destroy", ""), LG__WL_M("get_toplevel", "n"), LG__WL_M("get_popup", "n?oo"), LG__WL_M("set_window_geometry", "iiii"), LG__WL_M("ack_configure", "u") };
 static const struct wl_message lg__xdg_surface_ev[] = { LG__WL_M("configure", "u") };
 static const struct wl_interface lg__xdg_surface_if = { "xdg_surface", 1, 5, lg__xdg_surface_req, 1, lg__xdg_surface_ev };
-static const struct wl_message lg__xdg_toplevel_req[] = { LG__WL_M("destroy", ""), LG__WL_M("set_parent", "?o"), LG__WL_M("set_title", "s"), LG__WL_M("set_app_id", "s") };
+static const struct wl_message lg__xdg_toplevel_req[] = { LG__WL_M("destroy", ""), LG__WL_M("set_parent", "?o"), LG__WL_M("set_title", "s"), LG__WL_M("set_app_id", "s"),
+                                                           LG__WL_M("show_window_menu", "ouii"), LG__WL_M("move", "ou"), LG__WL_M("resize", "ouu"),
+                                                           LG__WL_M("set_max_size", "ii"), LG__WL_M("set_min_size", "ii") };
 static const struct wl_message lg__xdg_toplevel_ev[] = { LG__WL_M("configure", "iia"), LG__WL_M("close", "") };
-static const struct wl_interface lg__xdg_toplevel_if = { "xdg_toplevel", 1, 4, lg__xdg_toplevel_req, 2, lg__xdg_toplevel_ev };
+static const struct wl_interface lg__xdg_toplevel_if = { "xdg_toplevel", 1, 9, lg__xdg_toplevel_req, 2, lg__xdg_toplevel_ev };
 static const struct wl_message lg__deco_mgr_req[] = { LG__WL_M("destroy", ""), LG__WL_M("get_toplevel_decoration", "no") };
 static const struct wl_interface lg__deco_mgr_if = { "zxdg_decoration_manager_v1", 1, 2, lg__deco_mgr_req, 0, 0 };
 static const struct wl_message lg__deco_req[] = { LG__WL_M("destroy", ""), LG__WL_M("set_mode", "u") };
@@ -6183,6 +6190,10 @@ static int lg__wl_open(const char *title, int width, int height) {
     wl_proxy_add_listener(lg__wl.toplevel, lg__wl_toplevel_l, 0);
     wl_proxy_marshal_flags(lg__wl.toplevel, 2, 0, 1, 0, title);
     wl_proxy_marshal_flags(lg__wl.toplevel, 3, 0, 1, 0, "loguia");
+    if (lg__fixed_size) {               /* set_max_size, set_min_size: the same size, so it cannot be resized */
+        wl_proxy_marshal_flags(lg__wl.toplevel, 7, 0, 1, 0, width, height);
+        wl_proxy_marshal_flags(lg__wl.toplevel, 8, 0, 1, 0, width, height);
+    }
     if (lg__wl.deco_mgr) {              /* ask the compositor to draw the title bar */
         lg__wl.deco = wl_proxy_marshal_flags(lg__wl.deco_mgr, 1, &lg__deco_if, 1, 0, (void *)0, lg__wl.toplevel);
         wl_proxy_add_listener(lg__wl.deco, lg__wl_deco_l, 0);
@@ -6503,6 +6514,14 @@ static int lg__x_open(const char *title, int width, int height) {
     lg__x.prop = XInternAtom(d, "LOGUIA_PASTE", False);
     XSetWMProtocols(d, lg__x.win, &lg__x.wm_delete, 1);
     XStoreName(d, lg__x.win, title);
+    if (lg__fixed_size) {               /* the same smallest and largest size: window managers then offer no resizing */
+        XSizeHints hints;
+        memset(&hints, 0, sizeof hints);
+        hints.flags = PMinSize | PMaxSize;
+        hints.min_width = hints.max_width = (int)((float)width * lg__w.scale);
+        hints.min_height = hints.max_height = (int)((float)height * lg__w.scale);
+        XSetWMNormalHints(d, lg__x.win, &hints);
+    }
     XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_NAME", False), lg__x.utf8, 8, PropModeReplace, (const unsigned char *)title, (int)strlen(title));
     lg__x.gc = XCreateGC(d, lg__x.win, 0, 0);
     XSetLocaleModifiers("");

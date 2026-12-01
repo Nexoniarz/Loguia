@@ -60,7 +60,7 @@ The core is plain C99 and never talks to the system: mouse and keyboard go in, a
 
 | Define | What it gives |
 |---|---|
-| `LOGUIA_WINDOW` | `lg_window_*`: a native window with its input, clipboard, input methods and drawing. Win32 on Windows, Cocoa on macOS, X11 on Linux and BSD |
+| `LOGUIA_WINDOW` | `lg_window_*`: a native window with its input, clipboard, input methods and drawing; `lg_window_fixed_size(1)` before opening makes a window the user cannot resize (dialogs). Win32 on Windows, Cocoa on macOS, X11 on Linux and BSD |
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
