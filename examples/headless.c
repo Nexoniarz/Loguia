@@ -668,6 +668,23 @@ int main(int argc, char **argv) {
     frame(); frame();
     shot(dir, "1-start");
 
+    /* a popup opened from code, not by a click: the next frame is asked for, and shows it */
+    {
+        int again, shown;
+        lg_begin_frame(W, H, 1.0f / 60);
+        lg_open_popup_at("##asked", 40, 40);
+        if (lg_begin_popup("##asked")) { lg_text("asked"); lg_end_popup(); }
+        lg_end_frame();
+        again = lg_wants_frame();
+        lg_begin_frame(W, H, 1.0f / 60);
+        shown = lg_begin_popup("##asked");
+        if (shown) { lg_text("asked"); lg_end_popup(); }
+        lg_end_frame();
+        CHECK(again && shown && !lg_wants_frame());
+        lg_close_popups();
+        frame();
+    }
+
     /* the wheel is seen for one frame, by any widget that asks */
     {
         float seen;

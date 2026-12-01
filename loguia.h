@@ -191,6 +191,8 @@ LGDEF void lg_init(void);
 LGDEF void lg_shutdown(void);
 LGDEF void lg_begin_frame(float width, float height, float dt);
 LGDEF void lg_end_frame(void);
+LGDEF int lg_wants_frame(void);   /* after lg_end_frame: 1 when the next frame would look different without
+                                     any input (a popup opened this frame is shown in the next) */
 
 /* ---------------------------------------------------------------- input */
 
@@ -1378,6 +1380,7 @@ typedef struct {
     int frame;
 
     float mx, my, pmx, pmy, wheel;
+    int again;                          /* this frame left something for the next one to show */
     float grab_x, grab_y;       /* where the held thing was grabbed, so a drag never drifts from the mouse */
     float press_x, press_y;     /* where the mouse was when the button went down */
     int mdown[3], mpressed[3], mreleased[3];
@@ -2752,6 +2755,7 @@ LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsi
 }
 LGDEF void lg_mouse(float *x, float *y) { if (x) *x = lg__c.mx; if (y) *y = lg__c.my; }
 LGDEF float lg_mouse_wheel(void) { return lg__c.wheel; }
+LGDEF int lg_wants_frame(void) { return lg__c.again; }
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }
@@ -3121,6 +3125,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     LOGUIA_ASSERT(c->font.pixels && "lg_init() or lg_set_font() first");
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
+    c->again = 0;
     c->nv = c->ni = c->ncmd = c->nclips = c->nids = 0;
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;
@@ -3644,7 +3649,7 @@ static int lg__begin_popup(unsigned int id) {
     max_h = lg__floor(lg__max(c->h * 0.6f, c->h - c->popup_y[d] - 8));
     b = lg__get_box(id, &is_new);
     fresh = is_new || b->last_frame < c->frame - 1;     /* its size is known only after one frame: stay hidden for that one */
-    if (fresh) b->scroll = 0;
+    if (fresh) { b->scroll = 0; c->again = 1; }
     w = b->content_w + 2 * pad + 2 * bd;
     h = b->content_h + 2 * pad + 2 * bd;
     if (h > max_h) { h = max_h; w += s->scrollbar_size; }
@@ -5112,6 +5117,7 @@ static void lg__w_size(int w, int h) {
 static void lg__w_draw(unsigned int bg, int bgr) {
     unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
     lg_end_frame();
+    if (lg_wants_frame() && lg__w.idle < 1) lg__w.idle = 1;     /* a popup opened from code shows at once */
     for (; p < end; p += 4) { p[0] = (unsigned char)(bg >> 24); p[1] = (unsigned char)(bg >> 16); p[2] = (unsigned char)(bg >> 8); p[3] = 255; }
     lg_soft_render(lg__w.px, lg__w.w, lg__w.h);
     if (bgr) for (p = lg__w.px; p < end; p += 4) { t = p[0]; p[0] = p[2]; p[2] = t; }
