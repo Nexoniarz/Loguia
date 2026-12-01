@@ -313,6 +313,9 @@ LGDEF int lg_table_sort(int *column, int *descending);
 
 LGDEF void lg_same_line(void);                 /* put the next widget right of the last one */
 LGDEF void lg_set_next_width(float w);         /* same meaning as a panel's w */
+/* The next widget takes the keyboard, as if Tab had come to it: a text field starts typing.
+   Call it once (when a window opens, for example), not every frame. */
+LGDEF void lg_set_keyboard_focus_here(void);
 LGDEF void lg_set_next_height(float h);        /* the next widget's height in pixels; its text stays centred */
 /* Puts the next widget at x, y on the screen instead of below the last one. The widgets after
    it follow on from there as usual: lg_same_line() continues the same row. */
@@ -3194,6 +3197,7 @@ static lg__rect lg__place(float w, float h) {
 }
 LGDEF void lg_same_line(void) { if (lg__c.box && lg__c.box->lay.has_item) lg__c.box->lay.same_line = 1; }
 LGDEF void lg_set_next_width(float w) { lg__c.next_w = w; }
+LGDEF void lg_set_keyboard_focus_here(void) { lg__c.nav_take = 1; lg__c.nav_req = 0; }
 LGDEF void lg_set_next_height(float h) { lg__c.next_h = h; }
 LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y; lg__c.has_next_pos = 1; }
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }

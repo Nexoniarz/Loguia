@@ -509,12 +509,16 @@ static void v05(const char *dir) {
 static char v06_secret[32], v06_copied[32];
 static float v06_w;
 static void v06_copy(void *user, const char *text) { (void)user; strncpy(v06_copied, text, sizeof v06_copied - 1); }
+static char v06_name[32];
+static int v06_focus_name;
 static void v06_ui(void) {
     lg_begin_frame(W, H, 1.0f / 60);
     if (lg_begin("##v06", 0, 0, W, H, LG_WINDOW_FILL | LG_WINDOW_NO_TITLE)) {
         lg_set_cursor(20, 20);
         lg_set_next_width(300);
         lg_input_password("##v06pass", "Password", v06_secret, sizeof v06_secret);
+        if (v06_focus_name) { lg_set_keyboard_focus_here(); v06_focus_name = 0; }
+        lg_input_text("##v06name", v06_name, sizeof v06_name);
         lg_end();
     }
     lg_end_frame();
@@ -540,6 +544,9 @@ static void v06(const char *dir) {
     CHECK(strcmp(v06_secret, "hunter2") == 0);              /* and there was no history to undo */
     CHECK(v06_w == lg_text_width("Wide words"));            /* measuring outside the field is not masked */
     shot(dir, "17-password");
+    v06_focus_name = 1; v06_ui(); v06_ui();                  /* the keyboard goes to the name field */
+    lg_input_char('x'); v06_ui();
+    CHECK(strcmp(v06_name, "x") == 0 && strcmp(v06_secret, "hunter2") == 0);
     lg_set_clipboard(0, 0, 0);
 }
 

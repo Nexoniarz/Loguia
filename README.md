@@ -79,6 +79,7 @@ static const char *tabs[] = { "Files", "Settings" };
 lg_tabs("tabs", tabs, 2, &tab);                       /* then show what belongs to tabs[tab] */
 lg_combo("Language", &lang, langs, 3);
 lg_input_text_multiline("##code", code, sizeof code, 0, 200, LG_EDIT_WRAP);
+if (first_frame) lg_set_keyboard_focus_here();          /* typing starts in the next field */
 lg_input_password("##password", "Password", password, sizeof password);
 
 if (lg_button("Menu")) lg_open_popup("menu");
