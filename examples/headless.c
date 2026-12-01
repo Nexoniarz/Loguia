@@ -668,6 +668,25 @@ int main(int argc, char **argv) {
     frame(); frame();
     shot(dir, "1-start");
 
+    /* an animated value starts where it is asked to be, then eases to a new target */
+    {
+        float a, b;
+        lg_begin_frame(W, H, 1.0f / 60);
+        a = lg_anim("slide", 0, 0.2f);
+        lg_end_frame();
+        CHECK(a == 0 && !lg_wants_frame());
+        lg_begin_frame(W, H, 1.0f / 60);
+        a = lg_anim("slide", 100, 0.2f);
+        lg_end_frame();
+        CHECK(a > 0 && a < 100 && lg_wants_frame());
+        for (b = 0; b < 120; b++) {
+            lg_begin_frame(W, H, 1.0f / 60);
+            a = lg_anim("slide", 100, 0.2f);
+            lg_end_frame();
+        }
+        CHECK(a == 100 && !lg_wants_frame());
+    }
+
     /* a clip keeps drawing inside it */
     {
         static unsigned char px[W * H * 4];

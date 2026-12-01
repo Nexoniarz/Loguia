@@ -191,6 +191,10 @@ LGDEF void lg_init(void);
 LGDEF void lg_shutdown(void);
 LGDEF void lg_begin_frame(float width, float height, float dt);
 LGDEF void lg_end_frame(void);
+LGDEF float lg_anim(const char *id, float target, float seconds);
+                                  /* a value that eases toward target, most of the way in `seconds` (fast at
+                                     first, settling softly). It starts at target the first time the id is
+                                     seen; while it moves, lg_wants_frame() is 1 so the host keeps drawing. */
 LGDEF int lg_wants_frame(void);   /* after lg_end_frame: 1 when the next frame would look different without
                                      any input (a popup opened this frame is shown in the next) */
 
@@ -2760,6 +2764,26 @@ LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsi
 LGDEF void lg_mouse(float *x, float *y) { if (x) *x = lg__c.mx; if (y) *y = lg__c.my; }
 LGDEF float lg_mouse_wheel(void) { return lg__c.wheel; }
 LGDEF int lg_wants_frame(void) { return lg__c.again; }
+
+LGDEF float lg_anim(const char *id, float target, float seconds) {
+    unsigned int key = lg__hash("#anim", 5, lg__id(id));
+    int bits, *slot;
+    float value;
+    memcpy(&bits, &target, sizeof bits);
+    slot = lg__state(key, bits);                    /* the first time: already there */
+    memcpy(&value, slot, sizeof value);
+    if (value != target) {
+        /* an exponential approach, 99% of the way after `seconds`: k = 1 - e^-x, with e^x from
+           its first terms (close enough for a frame's step, and no maths library needed) */
+        float x = seconds > 0 ? 4.6f * lg__c.dt / seconds : 0;
+        float k = seconds > 0 ? 1.0f - 1.0f / (1 + x + x * x / 2 + x * x * x / 6) : 1.0f;
+        value += (target - value) * k;
+        if (k >= 1 || lg__absf(target - value) < 0.005f) value = target;
+        else lg__c.again = 1;
+        memcpy(slot, &value, sizeof value);
+    }
+    return value;
+}
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }
