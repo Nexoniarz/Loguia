@@ -219,6 +219,29 @@ static void newer(const char *dir) {
     key(LG_KEY_ENTER); frame();
     CHECK(st.count == 7);
 
+    /* which of two text fields has the keyboard */
+    {
+        static char first[32], second[32];
+        int f1 = 0, f2 = 0, frame_no;
+        for (frame_no = 0; frame_no < 2; frame_no++) {
+            lg_begin_frame(W, H, 1.0f / 60);
+            if (lg_begin("fields", 10, 10, 300, 200, 0)) {
+                lg_input_text("##first", first, sizeof first);
+                f1 = lg_item_focused();
+                if (frame_no == 0) lg_set_keyboard_focus_here();
+                lg_input_text("##second", second, sizeof second);
+                f2 = lg_item_focused();
+            }
+            lg_end();
+            lg_end_frame();
+        }
+        CHECK(!f1 && f2);
+        lg_input_key(LG_KEY_ESCAPE, 1);
+        lg_begin_frame(W, H, 1.0f / 60);
+        lg_end_frame();
+        lg_input_key(LG_KEY_ESCAPE, 0);
+    }
+
     /* a popup opened at a point: its corner is there, or moved in so the popup fits the screen */
     {
         float x, y, w, h;

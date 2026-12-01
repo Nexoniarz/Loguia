@@ -384,6 +384,7 @@ LGDEF void lg_tree_end(void);
 LGDEF int lg_item_hovered(void);
 LGDEF int lg_item_clicked(void);     /* the mouse button went down on it this frame */
 LGDEF int lg_item_active(void);      /* it is being held or dragged */
+LGDEF int lg_item_focused(void);     /* it has the keyboard: a text field being typed into */
 LGDEF void lg_item_rect(float *x, float *y, float *w, float *h);     /* where it is on screen */
 
 /* ---------------------------------------------------------------- making your own widgets */
@@ -3143,6 +3144,7 @@ static void lg__ring(lg__rect r) {
 LGDEF int lg_item_hovered(void) { return lg__c.item_hovered; }
 LGDEF int lg_item_clicked(void) { return lg__c.item_pressed; }
 LGDEF int lg_item_active(void) { return lg__c.item_id && lg__c.active == lg__c.item_id; }
+LGDEF int lg_item_focused(void) { return lg__c.item_id && lg__c.focus == lg__c.item_id; }
 LGDEF void lg_item_rect(float *x, float *y, float *w, float *h) {
     if (x) *x = lg__c.item_rect.x;
     if (y) *y = lg__c.item_rect.y;
