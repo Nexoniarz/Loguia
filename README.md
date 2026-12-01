@@ -70,7 +70,7 @@ Already have a window and a renderer (SDL, raylib, Vulkan, a game engine)? Use n
 
 ## Widgets
 
-Windows that move, resize, stack and scroll; scrolling panels; text and wrapped text; buttons, checkboxes, sliders (click the number to type a value); text fields and a multi-line editor with line numbers, undo and redo, word wrap and a read-only mode; combo boxes, popups and tooltips; tab bars; tables with columns the user resizes and sorts; menu bars with nested menus; tree nodes, collapsing headers, progress bars, selectable rows and images.
+Windows that move, resize, stack and scroll; scrolling panels; text and wrapped text; buttons, checkboxes, sliders (click the number to type a value); text fields (with a hint, or as a password field that shows dots and is never copied) and a multi-line editor with line numbers, undo and redo, word wrap and a read-only mode; combo boxes, popups and tooltips; tab bars; tables with columns the user resizes and sorts; menu bars with nested menus; tree nodes, collapsing headers, progress bars, selectable rows and images.
 
 ```c
 static const char *langs[] = { "C", "Finch", "Rust" };
@@ -79,6 +79,7 @@ static const char *tabs[] = { "Files", "Settings" };
 lg_tabs("tabs", tabs, 2, &tab);                       /* then show what belongs to tabs[tab] */
 lg_combo("Language", &lang, langs, 3);
 lg_input_text_multiline("##code", code, sizeof code, 0, 200, LG_EDIT_WRAP);
+lg_input_password("##password", "Password", password, sizeof password);
 
 if (lg_button("Menu")) lg_open_popup("menu");
 lg_tooltip("Shown while the mouse rests on the button");

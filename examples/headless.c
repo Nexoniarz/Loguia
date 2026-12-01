@@ -505,6 +505,44 @@ static void v05(const char *dir) {
     CHECK(lg_mix(0x11223344, 0x55667788, 7) == 0x55667788);  /* amounts past the ends are held at them */
 }
 
+/* 0.6: a password field */
+static char v06_secret[32], v06_copied[32];
+static float v06_w;
+static void v06_copy(void *user, const char *text) { (void)user; strncpy(v06_copied, text, sizeof v06_copied - 1); }
+static void v06_ui(void) {
+    lg_begin_frame(W, H, 1.0f / 60);
+    if (lg_begin("##v06", 0, 0, W, H, LG_WINDOW_FILL | LG_WINDOW_NO_TITLE)) {
+        lg_set_cursor(20, 20);
+        lg_set_next_width(300);
+        lg_input_password("##v06pass", "Password", v06_secret, sizeof v06_secret);
+        lg_end();
+    }
+    lg_end_frame();
+}
+static void v06(const char *dir) {
+    v06_w = lg_text_width("Wide words");
+    v06_ui(); v06_ui();
+    lg_input_mouse_pos(60, 36); v06_ui();
+    lg_input_mouse_button(0, 1); v06_ui();
+    lg_input_mouse_button(0, 0); v06_ui();
+    lg_set_clipboard(0, v06_copy, 0);
+    for (const char *t = "hunter2!"; *t; t++) lg_input_char((unsigned char)*t);
+    v06_ui();
+    CHECK(strcmp(v06_secret, "hunter2!") == 0);             /* the real text is kept */
+    lg_input_key(LG_KEY_BACKSPACE, 1); v06_ui(); lg_input_key(LG_KEY_BACKSPACE, 0); v06_ui();
+    CHECK(strcmp(v06_secret, "hunter2") == 0);
+    lg_input_key(LG_KEY_CTRL, 1);
+    lg_input_key(LG_KEY_A, 1); v06_ui(); lg_input_key(LG_KEY_A, 0); v06_ui();
+    lg_input_key(LG_KEY_C, 1); v06_ui(); lg_input_key(LG_KEY_C, 0); v06_ui();
+    lg_input_key(LG_KEY_Z, 1); v06_ui(); lg_input_key(LG_KEY_Z, 0); v06_ui();
+    lg_input_key(LG_KEY_CTRL, 0); v06_ui();
+    CHECK(v06_copied[0] == 0);                              /* nothing was copied */
+    CHECK(strcmp(v06_secret, "hunter2") == 0);              /* and there was no history to undo */
+    CHECK(v06_w == lg_text_width("Wide words"));            /* measuring outside the field is not masked */
+    shot(dir, "17-password");
+    lg_set_clipboard(0, 0, 0);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -592,6 +630,7 @@ int main(int argc, char **argv) {
     }
 
     v05(dir);
+    v06(dir);
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }

@@ -95,7 +95,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.5.0"
+#define LOGUIA_VERSION "0.6.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -334,7 +334,8 @@ enum { LG_INPUT_CHANGED = 1, LG_INPUT_ENTER = 2 };
 enum {
     LG_EDIT_WRAP            = 1,     /* long lines are folded to the width of the editor */
     LG_EDIT_READ_ONLY       = 2,     /* the text can be selected and copied, not changed */
-    LG_EDIT_NO_LINE_NUMBERS = 4
+    LG_EDIT_NO_LINE_NUMBERS = 4,
+    LG_EDIT_PASSWORD        = 8      /* one-line fields: every character shows as a dot, nothing is copied */
 };
 
 LGDEF void lg_text(const char *text);
@@ -352,6 +353,9 @@ LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi);
 LGDEF int lg_input_text(const char *label, char *buffer, int capacity);   /* LG_INPUT_* bits */
 /* The same, showing hint in a quiet colour while the field is empty: "Search", "Your name". */
 LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, int capacity);
+/* A field for a password: the text shows as dots, it cannot be copied or cut, and no undo copy
+   of it is kept. hint may be 0. Showing the same label with lg_input_text_hint reveals the text. */
+LGDEF int lg_input_password(const char *label, const char *hint, char *buffer, int capacity);
 /* An editor for text with many lines, with line numbers and undo. w, h as for a panel.
    The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_CHANGED or 0. */
 LGDEF int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags);
@@ -1384,7 +1388,8 @@ typedef struct {
     float next_w, next_h;
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
-    const char *edit_hint;          /* lg_input_text_hint's hint, while its field is being made */
+    const char *edit_hint;
+    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */          /* lg_input_text_hint's hint, while its field is being made */
     lg__rect overlay;               /* around the popups and tooltips of this frame */
     int has_overlay;
 
@@ -2335,6 +2340,7 @@ static float lg__text_w(const char *s, const char *end) {
     while (s < end) {
         const lg_glyph *g;
         s = lg__utf8(s, end, &cp);
+        if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);
         w += lg__adv(g, cp);
     }
@@ -2547,6 +2553,7 @@ static void lg__text(float x, float y, const char *s, const char *end, unsigned 
     while (s < end && x < cl.x + cl.w) {
         const lg_glyph *g;
         s = lg__utf8(s, end, &cp);
+        if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);
         if (!g) continue;
         if (cp != '\t' && x + g->adv * sc > cl.x) lg__glyph_quad(g, x, y, col);
@@ -4260,7 +4267,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     lg_style *s = &c->style;
     lg__box *b = 0;
     lg__rect r, in, cl;
-    int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY;
+    int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), hov, held, result = 0, focused, i, a, e, next, sa, sb, rows = 1, caret0, by_key, page = 1;
     int kind = 0, pushed = 0, lines = 1, line, caret_row;
     int shift = c->key_down[LG_KEY_SHIFT];
@@ -4288,6 +4295,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
 
     lg__widget(id, r, &hov, &held);
     by_key = c->item_key;
+    if (secret) c->mask_cp = lg__find_glyph(0x2022) ? 0x2022 : '*';      /* a bullet, when the font has one */
     if (c->nav_arrived == id || by_key) {       /* the keyboard came here: start typing */
         c->nav_arrived = 0;
         c->focus = id; c->edit_multi = multi; c->edit_scroll = 0;
@@ -4323,6 +4331,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             if (c->nchars) kind = 1;
             if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
                 (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
+            if (secret) kind = 0;           /* no copies of a password in the history */
             if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) { lg__snap_push(c->undo, &c->nundo, buf); pushed = 1; }
         }
         for (i = 0; i < c->nchars && !fixed; i++) {
@@ -4372,7 +4381,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         }
         len = (int)strlen(buf);
         if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; }
-        if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret) {
+        if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret && !secret) {
             char keep;
             a = c->caret < c->sel ? c->caret : c->sel; e = c->caret < c->sel ? c->sel : c->caret;
             keep = buf[e];
@@ -4456,8 +4465,12 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     lg__push_clip(lg__r(in.x, r.y, in.w, r.h));
     cl = lg__clip();
-    if (!multi && !len && c->edit_hint && !(focused && c->compose[0]))
+    if (!multi && !len && c->edit_hint && !(focused && c->compose[0])) {
+        unsigned int mask = c->mask_cp;
+        c->mask_cp = 0;             /* the hint itself is no secret */
         lg__text(in.x, in.y, c->edit_hint, c->edit_hint + strlen(c->edit_hint), lg__col(LG_COL_TEXT_DIM));
+        c->mask_cp = mask;
+    }
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
         e = lg__trow(buf, a, len, wrap, &next);
@@ -4478,6 +4491,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         if (e >= len) break;
     }
     lg__pop_clip();
+    c->mask_cp = 0;
     if (focused && c->compose[0] && c->ime_frame == c->frame) {      /* the word an input method is composing, at the caret */
         const char *t = c->compose, *te = t + strlen(t);
         int layer = c->layer;
@@ -4508,6 +4522,13 @@ LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buf, int
     int result;
     lg__c.edit_hint = hint;
     result = lg__edit(lg__id(label), label, buf, cap, 0, 0, 0, 0);
+    lg__c.edit_hint = 0;
+    return result;
+}
+LGDEF int lg_input_password(const char *label, const char *hint, char *buf, int cap) {
+    int result;
+    lg__c.edit_hint = hint;
+    result = lg__edit(lg__id(label), label, buf, cap, LG_EDIT_PASSWORD, 0, 0, 0);
     lg__c.edit_hint = 0;
     return result;
 }
