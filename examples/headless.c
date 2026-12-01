@@ -218,6 +218,22 @@ static void newer(const char *dir) {
     shot(dir, "11-slider-typing");
     key(LG_KEY_ENTER); frame();
     CHECK(st.count == 7);
+
+    /* the state of a mouse button, seen while a frame is described */
+    lg_input_mouse_button(0, 1);
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(lg_mouse_pressed(0) && lg_mouse_down(0) && !lg_mouse_released(0));
+    lg_end_frame();
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(!lg_mouse_pressed(0) && lg_mouse_down(0));      /* still held, no longer new */
+    lg_end_frame();
+    lg_input_mouse_button(0, 0);
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(lg_mouse_released(0) && !lg_mouse_down(0));
+    lg_end_frame();
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(!lg_mouse_released(0) && !lg_mouse_down(1) && !lg_mouse_down(7));
+    lg_end_frame();
     CHECK(!lg_wants_keyboard());
     click(mid, st.at_count_y); type("99"); key(LG_KEY_ENTER); frame();
     CHECK(st.count == 10);

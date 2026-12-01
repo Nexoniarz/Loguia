@@ -401,6 +401,8 @@ LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba);
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_mouse(float *x, float *y);
 LGDEF int lg_mouse_pressed(int button);        /* the button went down this frame */
+LGDEF int lg_mouse_released(int button);       /* the button came up this frame: the end of a click or a drag */
+LGDEF int lg_mouse_down(int button);           /* the button is held now */
 /* Popups, menus, drop-down lists and tooltips float above everything else. This gives the
    rectangle around all of them drawn this frame (call it after the frame is described), or
    returns 0 when there were none. Useful when part of your screen is covered by something
@@ -2631,6 +2633,8 @@ LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsi
 }
 LGDEF void lg_mouse(float *x, float *y) { if (x) *x = lg__c.mx; if (y) *y = lg__c.my; }
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
+LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
+LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }
 
 /* ---------------------------------------------------------------- docking */
 
