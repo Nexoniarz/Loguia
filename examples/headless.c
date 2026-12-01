@@ -219,6 +219,29 @@ static void newer(const char *dir) {
     key(LG_KEY_ENTER); frame();
     CHECK(st.count == 7);
 
+    /* a popup opened at a point: its corner is there, or moved in so the popup fits the screen */
+    {
+        float x, y, w, h;
+        int frame_no;
+        for (frame_no = 0; frame_no < 2; frame_no++) {
+            lg_begin_frame(W, H, 1.0f / 60);
+            if (frame_no == 0) lg_open_popup_at("placed", 40, 50);
+            if (lg_begin_popup("placed")) { lg_text("Placed"); lg_end_popup(); }
+            lg_end_frame();
+        }
+        CHECK(lg_overlay_rect(&x, &y, &w, &h) && x == 40 && y == 50);
+        for (frame_no = 0; frame_no < 2; frame_no++) {
+            lg_begin_frame(W, H, 1.0f / 60);
+            if (frame_no == 0) lg_open_popup_at("placed", W - 5, 50);
+            if (lg_begin_popup("placed")) { lg_text("Placed"); lg_end_popup(); }
+            lg_end_frame();
+        }
+        CHECK(lg_overlay_rect(&x, &y, &w, &h) && x + w <= W && x < W - 5);
+        lg_begin_frame(W, H, 1.0f / 60);
+        if (lg_begin_popup("placed")) { lg_close_popup(); lg_end_popup(); }
+        lg_end_frame();
+    }
+
     /* the state of a mouse button, seen while a frame is described */
     lg_input_mouse_button(0, 1);
     lg_begin_frame(W, H, 1.0f / 60);

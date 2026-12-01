@@ -83,6 +83,7 @@ if (first_frame) lg_set_keyboard_focus_here();          /* typing starts in the 
 lg_input_password("##password", "Password", password, sizeof password);
 
 if (lg_button("Menu")) lg_open_popup("menu");
+/* or lg_open_popup_at("menu", x, y): its corner at a point you choose, such as under the button */
 lg_tooltip("Shown while the mouse rests on the button");
 if (lg_begin_popup("menu")) {
     if (lg_selectable("Save", 0)) save();

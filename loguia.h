@@ -269,6 +269,8 @@ LGDEF void lg_end_panel(void);
        if (lg_begin_popup("menu")) { if (lg_selectable("Save", 0)) save(); lg_end_popup(); }
    A selectable row closes the popup it is in. Call lg_end_popup() only when begin returned 1. */
 LGDEF void lg_open_popup(const char *name);         /* appears at the mouse */
+/* appears with its top-left corner at x, y (under a button, for example), moved in to fit the screen */
+LGDEF void lg_open_popup_at(const char *name, float x, float y);
 LGDEF int lg_begin_popup(const char *name);
 LGDEF void lg_end_popup(void);
 LGDEF void lg_close_popup(void);                    /* closes the popup being filled */
@@ -3542,6 +3544,7 @@ static int lg__begin_popup(unsigned int id) {
     return 1;
 }
 LGDEF void lg_open_popup(const char *name) { lg__open_popup(lg__id(name), lg__c.mx, lg__c.my, 0); }
+LGDEF void lg_open_popup_at(const char *name, float x, float y) { lg__open_popup(lg__id(name), x, y, 0); }
 LGDEF int lg_begin_popup(const char *name) { return lg__begin_popup(lg__id(name)); }
 LGDEF void lg_end_popup(void) {
     lg__ctx *c = &lg__c;
