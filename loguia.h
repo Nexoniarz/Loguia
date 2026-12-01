@@ -415,6 +415,7 @@ LGDEF void lg_draw_shadow(float x, float y, float w, float h, float radius, floa
 LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba);
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_mouse(float *x, float *y);
+LGDEF float lg_mouse_wheel(void);              /* wheel notches this frame, up positive; 0 once a scroll box used them */
 LGDEF int lg_mouse_pressed(int button);        /* the button went down this frame */
 LGDEF int lg_mouse_released(int button);       /* the button came up this frame: the end of a click or a drag */
 LGDEF int lg_mouse_down(int button);           /* the button is held now */
@@ -2750,6 +2751,7 @@ LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsi
     lg__quad(x, y, w, h, 0, 0, 1, 1, rgba, texture);
 }
 LGDEF void lg_mouse(float *x, float *y) { if (x) *x = lg__c.mx; if (y) *y = lg__c.my; }
+LGDEF float lg_mouse_wheel(void) { return lg__c.wheel; }
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }

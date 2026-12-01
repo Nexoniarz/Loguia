@@ -668,6 +668,16 @@ int main(int argc, char **argv) {
     frame(); frame();
     shot(dir, "1-start");
 
+    /* the wheel is seen for one frame, by any widget that asks */
+    {
+        float seen;
+        lg_input_scroll(0, 2);
+        lg_begin_frame(W, H, 1.0f / 60); seen = lg_mouse_wheel(); lg_end_frame();
+        CHECK(seen == 2);
+        lg_begin_frame(W, H, 1.0f / 60); seen = lg_mouse_wheel(); lg_end_frame();
+        CHECK(seen == 0);
+    }
+
     /* the button counts clicks */
     click(st.at_button_x, st.at_button_y);
     click(st.at_button_x, st.at_button_y);
