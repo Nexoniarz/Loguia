@@ -668,6 +668,21 @@ int main(int argc, char **argv) {
     frame(); frame();
     shot(dir, "1-start");
 
+    /* a clip keeps drawing inside it */
+    {
+        static unsigned char px[W * H * 4];
+        memset(px, 0, sizeof px);
+        lg_begin_frame(W, H, 1.0f / 60);
+        lg_push_clip(10, 10, 20, 20);
+        lg_draw_rect(0, 0, 100, 100, 0xFF0000FF);
+        lg_pop_clip();
+        lg_end_frame();
+        lg_soft_render(px, W, H);
+        CHECK(px[(15 * W + 15) * 4 + 0] == 255 && px[(15 * W + 15) * 4 + 3] == 255);
+        CHECK(px[(5 * W + 5) * 4 + 3] == 0 && px[(40 * W + 40) * 4 + 3] == 0);
+        frame();
+    }
+
     /* a popup opened from code, not by a click: the next frame is asked for, and shows it */
     {
         int again, shown;

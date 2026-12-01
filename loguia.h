@@ -399,6 +399,8 @@ LGDEF int lg_interact(const char *name, float x, float y, float w, float h);   /
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba);
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float thickness, unsigned int rgba);
+LGDEF void lg_push_clip(float x, float y, float w, float h);   /* drawing stays inside, and inside the clip around it */
+LGDEF void lg_pop_clip(void);
 LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float thickness, unsigned int rgba);
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba);
 /* Part of a circle's edge, from angle `from` to angle `to` in degrees: 0 points right and the
@@ -2395,6 +2397,8 @@ static void lg__push_clip(lg__rect r) {
     lg__c.clips[lg__c.nclips++] = lg__r(x0, y0, lg__max(0, x1 - x0), lg__max(0, y1 - y0));
 }
 static void lg__pop_clip(void) { if (lg__c.nclips) lg__c.nclips--; }
+LGDEF void lg_push_clip(float x, float y, float w, float h) { lg__push_clip(lg__r(x, y, w, h)); }
+LGDEF void lg_pop_clip(void) { lg__pop_clip(); }
 /* a clip rectangle that ignores the ones around it: popups and tooltips are not inside anything */
 static void lg__push_clip_raw(lg__rect r) {
     LOGUIA_ASSERT(lg__c.nclips < LOGUIA_CLIP_STACK);
