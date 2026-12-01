@@ -64,7 +64,7 @@ The core is plain C99 and never talks to the system: mouse and keyboard go in, a
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
-| `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed |
+| `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
 
 Already have a window and a renderer (SDL, raylib, Vulkan, a game engine)? Use none of them: feed the `lg_input_*` functions and draw the triangle list yourself. `lg_gl_render` is a 30-line example of a renderer.
 
@@ -159,7 +159,7 @@ Tab and Shift+Tab (or Up and Down) walk through the widgets, Enter or Space pres
 - **Memory**: `LOGUIA_MALLOC`, `LOGUIA_REALLOC`, `LOGUIA_FREE`.
 - **Size**: `LOGUIA_NO_DEFAULT_FONT`, `LOGUIA_NO_FONT_2X` and `LOGUIA_NO_STDIO` leave parts out; `LOGUIA_STATIC` keeps everything private to one file.
 - **Limits**: `LOGUIA_MAX_BOXES`, `LOGUIA_MAX_DOCKS`, `LOGUIA_MAX_COLUMNS`, `LOGUIA_MAX_POPUPS`, `LOGUIA_UNDO_LEVELS` and a few more, all listed at the top of `loguia.h`.
-- **Your own widgets**: `lg_reserve` takes space in the layout, `lg_interact` handles the mouse, `lg_draw_*` paints. `lg_mouse_down` and `lg_mouse_released` follow a button through a drag of your own.
+- **Your own widgets**: `lg_reserve` takes space in the layout, `lg_interact` handles the mouse, `lg_draw_*` paints: boxes, gradients, soft shadows, and lines, arcs, circles and triangles with smooth edges. `lg_mouse_down` and `lg_mouse_released` follow a button through a drag of your own.
 
 Every function has a one-line description next to it in `loguia.h`.
 

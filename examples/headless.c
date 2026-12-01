@@ -252,7 +252,9 @@ static void newer(const char *dir) {
             if (lg_begin_popup("placed")) { lg_text("Placed"); lg_end_popup(); }
             lg_end_frame();
         }
-        CHECK(lg_overlay_rect(&x, &y, &w, &h) && x == 40 && y == 50);
+        /* the overlay also takes in the popup's shadow */
+        CHECK(lg_overlay_rect(&x, &y, &w, &h) && x == 40 - lg_get_style()->shadow &&
+              y == (float)(int)(50 - lg_get_style()->shadow * 0.75f));
         for (frame_no = 0; frame_no < 2; frame_no++) {
             lg_begin_frame(W, H, 1.0f / 60);
             if (frame_no == 0) lg_open_popup_at("placed", W - 5, 50);
@@ -283,6 +285,33 @@ static void newer(const char *dir) {
         }
         CHECK(lg_overlay_rect(&x, &y, &w, &h) && h > H * 0.6f && y + h <= H);
         lg_close_popups();
+    }
+
+    /* smooth edges, gradients and pictures in the software renderer */
+    {
+        static unsigned char px[40 * 40 * 4], pic[2 * 2 * 4] = {255, 0, 0, 255,  255, 0, 0, 255,  0, 0, 255, 255,  0, 0, 255, 255};
+        lg_soft_image im;
+        int i, partial = 0;
+        im.width = 2; im.height = 2; im.rgba = pic;
+        lg_begin_frame(40, 40, 1.0f / 60);
+        lg_draw_circle(20, 20, 12, 0xFFFFFFFF);
+        lg_end_frame();
+        memset(px, 0, sizeof px);
+        lg_soft_render(px, 40, 40);
+        for (i = 0; i < 40 * 40; i++) if (px[i * 4 + 3] > 0 && px[i * 4 + 3] < 255) partial++;
+        CHECK(partial > 20 && px[(20 * 40 + 20) * 4 + 3] == 255 && px[3] == 0);     /* a soft rim, solid inside */
+        lg_begin_frame(40, 40, 1.0f / 60);
+        lg_draw_gradient(0, 0, 40, 40, 0x000000FF, 0xFFFFFFFF);
+        lg_end_frame();
+        memset(px, 0, sizeof px);
+        lg_soft_render(px, 40, 40);
+        CHECK(px[0] < 20 && px[(39 * 40) * 4] > 235 && px[(20 * 40) * 4] > 100 && px[(20 * 40) * 4] < 155);
+        lg_begin_frame(40, 40, 1.0f / 60);
+        lg_draw_image(&im, 0, 0, 40, 40, 0xFFFFFFFF);
+        lg_end_frame();
+        memset(px, 0, sizeof px);
+        lg_soft_render(px, 40, 40);
+        CHECK(px[0] == 255 && px[2] == 0 && px[(39 * 40) * 4 + 2] == 255 && px[(39 * 40) * 4] == 0);   /* red above, blue below */
     }
 
     /* the state of a mouse button, seen while a frame is described */

@@ -109,6 +109,7 @@ enum {
     LG_COL_SEPARATOR,
     LG_COL_SCROLLBAR, LG_COL_SCROLL_THUMB, LG_COL_SCROLL_THUMB_HOVER,
     LG_COL_TEXT_SELECT,
+    LG_COL_SHADOW,                             /* under popups and tooltips */
     LG_COL_COUNT
 };
 
@@ -122,6 +123,7 @@ typedef struct lg_style {
     float border;                       /* outline thickness, 0 for none */
     float rounding;                     /* corner radius, 0 for square corners */
     float font_scale;                   /* 1 = the size the font was made for */
+    float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
 } lg_style;
 
 LGDEF lg_style *lg_get_style(void);
@@ -401,6 +403,15 @@ LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, fl
    angle grows clockwise on screen (90 points down), so 0 to 360 is the whole ring. */
 LGDEF void lg_draw_arc(float cx, float cy, float radius, float from, float to, float thickness, unsigned int rgba);
 LGDEF void lg_draw_circle(float cx, float cy, float radius, unsigned int rgba);     /* filled */
+/* A line through count points (x, y, x, y, ...), not closed. Lines, arcs, circles and
+   triangles all have soft edges, so slanted and round shapes do not look like stairs. */
+LGDEF void lg_draw_polyline(const float *points, int count, float thickness, unsigned int rgba);
+/* A box whose colour goes from top to bottom, square or with round corners. */
+LGDEF void lg_draw_gradient(float x, float y, float w, float h, unsigned int top, unsigned int bottom);
+LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float radius, unsigned int top, unsigned int bottom);
+/* The soft shadow of a box: rgba under the box, fading out over size pixels around it. Draw it
+   before the box. Popups and tooltips get one by themselves: see lg_style.shadow. */
+LGDEF void lg_draw_shadow(float x, float y, float w, float h, float radius, float size, unsigned int rgba);
 LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba);
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_mouse(float *x, float *y);
@@ -452,7 +463,13 @@ LGDEF void lg_glfw_begin_frame(void);                          /* instead of lg_
 
 /* LOGUIA_SOFTWARE: blends the interface over a w*h picture, 4 bytes (R,G,B,A) per pixel.
    The picture may be bigger than the interface (HiDPI): the interface is stretched to fill it.
-   Other textures than the font are drawn as plain colour. */
+   A texture (for lg_image and lg_draw_image) is a pointer to an lg_soft_image: a picture of
+   width*height pixels, 4 bytes (R,G,B,A, not premultiplied) each. It is drawn tinted by the
+   colour given with it (0xFFFFFFFF for the picture as it is). */
+typedef struct lg_soft_image {
+    int width, height;
+    const unsigned char *rgba;
+} lg_soft_image;
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_SOFTWARE) || defined(LOGUIA_WINDOW)
 LGDEF void lg_soft_render(unsigned char *rgba, int w, int h);
 #endif
@@ -1506,7 +1523,7 @@ static int *lg__state(unsigned int id, int initial) {
 static void lg__metrics(void) {
     lg_style *s = &lg__c.style;
     s->padding_x = 8; s->padding_y = 4; s->spacing_x = 8; s->spacing_y = 6;
-    s->window_padding = 10; s->indent = 18; s->scrollbar_size = 10; s->border = 1; s->rounding = 4;
+    s->window_padding = 10; s->indent = 18; s->scrollbar_size = 10; s->border = 1; s->rounding = 4; s->shadow = 10;
     if (s->font_scale <= 0) s->font_scale = 1;
 }
 LGDEF void lg_style_dark(void) {
@@ -1522,6 +1539,7 @@ LGDEF void lg_style_dark(void) {
     c[LG_COL_HOVER] = 0xFFFFFF14;         c[LG_COL_SEPARATOR] = 0x3A4152FF;
     c[LG_COL_SCROLLBAR] = 0x00000040;     c[LG_COL_SCROLL_THUMB] = 0x4A5266FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x6A7590FF; c[LG_COL_TEXT_SELECT] = 0x5B9DFF66;
+    c[LG_COL_SHADOW] = 0x00000080;
 }
 LGDEF void lg_style_light(void) {
     unsigned int *c = lg__c.style.colors;
@@ -1536,6 +1554,7 @@ LGDEF void lg_style_light(void) {
     c[LG_COL_HOVER] = 0x00000012;         c[LG_COL_SEPARATOR] = 0xB4BBCBFF;
     c[LG_COL_SCROLLBAR] = 0x00000018;     c[LG_COL_SCROLL_THUMB] = 0xA9B1C4FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x8792ABFF; c[LG_COL_TEXT_SELECT] = 0x2F6FE055;
+    c[LG_COL_SHADOW] = 0x1F263840;
 }
 LGDEF lg_style *lg_get_style(void) { return &lg__c.style; }
 LGDEF void lg_set_color(int which, unsigned int rgba) {
@@ -2452,7 +2471,7 @@ static void lg__tri(float x0, float y0, float x1, float y1, float x2, float y2, 
 }
 /* Shapes with smooth edges. A path is a closed list of points (x, y, x, y, ...) going clockwise.
    Every edge gets a thin see-through rim, so curves do not look like stairs. */
-#define LG__PATH_MAX 28
+#define LG__PATH_MAX 260     /* points: a rounded box has up to 28, a circle up to 256 */
 
 /* the outline of a rectangle with round corners; corners: 1 top-left, 2 top-right, 4 bottom-right, 8 bottom-left */
 static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
@@ -2485,26 +2504,87 @@ static void lg__path_out(const float *p, int n, float *o) {
     for (i = 0; i < n; i++) {
         int a = (i + n - 1) % n;
         float mx = (e[2 * a] + e[2 * i]) * 0.5f, my = (e[2 * a + 1] + e[2 * i + 1]) * 0.5f, d2 = mx * mx + my * my;
-        if (d2 > 0.000001f) { float inv = 1 / d2; if (inv > 100) inv = 100; mx *= inv; my *= inv; }
+        if (d2 > 0.000001f) { float inv = 1 / d2; if (inv > 16) inv = 16; mx *= inv; my *= inv; }
         o[2 * i] = mx; o[2 * i + 1] = my;
     }
 }
-static void lg__poly_fill(const float *p, int n, unsigned int col) {
-    float o[2 * LG__PATH_MAX], aa = 0.5f / lg__c.pixel_scale, wu = lg__wu(), wv = lg__wv();
+/* a filled convex path; its rim goes from `in` inside the edge (solid) to `out` outside it (clear).
+   cols: a colour for every point, or NULL for col everywhere */
+static void lg__poly_fill_ex(const float *p, int n, const unsigned int *cols, unsigned int col, float in, float out) {
+    float o[2 * LG__PATH_MAX], wu = lg__wu(), wv = lg__wv();
     unsigned int *idx, base;
     lg_vertex *v;
     int i;
-    if (n < 3 || !(col & 255)) return;
+    if (n < 3 || n > LG__PATH_MAX || (!cols && !(col & 255))) return;
     lg__path_out(p, n, o);
     v = lg__prim(2 * n, (n - 2) * 3 + n * 6, 0, &idx, &base);
     for (i = 0; i < n; i++) {
-        lg__vert(v + 2 * i, p[2 * i] - o[2 * i] * aa, p[2 * i + 1] - o[2 * i + 1] * aa, wu, wv, col);
-        lg__vert(v + 2 * i + 1, p[2 * i] + o[2 * i] * aa, p[2 * i + 1] + o[2 * i + 1] * aa, wu, wv, col & 0xFFFFFF00u);
+        unsigned int ci = cols ? cols[i] : col;
+        lg__vert(v + 2 * i, p[2 * i] - o[2 * i] * in, p[2 * i + 1] - o[2 * i + 1] * in, wu, wv, ci);
+        lg__vert(v + 2 * i + 1, p[2 * i] + o[2 * i] * out, p[2 * i + 1] + o[2 * i + 1] * out, wu, wv, ci & 0xFFFFFF00u);
     }
     for (i = 2; i < n; i++) { *idx++ = base; *idx++ = base + 2 * (unsigned int)(i - 1); *idx++ = base + 2 * (unsigned int)i; }
     for (i = 0; i < n; i++) {
         unsigned int a = base + 2 * (unsigned int)i, b = base + 2 * (unsigned int)((i + 1) % n);
         *idx++ = a; *idx++ = a + 1; *idx++ = b + 1; *idx++ = a; *idx++ = b + 1; *idx++ = b;
+    }
+}
+static void lg__poly_fill(const float *p, int n, unsigned int col) {
+    float aa = 0.5f / lg__c.pixel_scale;
+    lg__poly_fill_ex(p, n, 0, col, aa, aa);
+}
+/* turns a path clockwise on screen (as the fills want it); 0 when it encloses nothing */
+static int lg__clockwise(float *p, int n) {
+    float area = 0, t;
+    int i;
+    for (i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        area += p[2 * i] * p[2 * j + 1] - p[2 * j] * p[2 * i + 1];
+    }
+    if (area < 0)
+        for (i = 0; i < n / 2; i++) {
+            int j = n - 1 - i;
+            t = p[2 * i]; p[2 * i] = p[2 * j]; p[2 * j] = t;
+            t = p[2 * i + 1]; p[2 * i + 1] = p[2 * j + 1]; p[2 * j + 1] = t;
+        }
+    return area != 0;
+}
+/* a line through n points, not closed, with soft long edges. Thinner than a pixel, it fades
+   instead of getting thinner */
+static void lg__strip(const float *p, int n, float t, unsigned int col) {
+    float aa = 0.5f / lg__c.pixel_scale, h = t * 0.5f, off[4], wu = lg__wu(), wv = lg__wv();
+    unsigned int *idx, base, clear;
+    lg_vertex *v;
+    int i, k;
+    if (n < 2 || t <= 0 || !(col & 255)) return;
+    if (h < aa) {
+        float al = (float)(col & 255) * h / aa;
+        col = (col & 0xFFFFFF00u) | (unsigned int)(al < 1 ? 1 : al);
+        h = aa;
+    }
+    clear = col & 0xFFFFFF00u;
+    off[0] = h + aa; off[1] = h - aa; off[2] = -(h - aa); off[3] = -(h + aa);
+    v = lg__prim(4 * n, (n - 1) * 18, 0, &idx, &base);
+    for (i = 0; i < n; i++) {
+        /* the side direction here: the average of the two pieces' sides, long enough that both edges move by 1 */
+        float nx = 0, ny = 0, d2;
+        int s;
+        for (s = -1; s <= 0; s++) {
+            int a = i + s, b = i + s + 1;
+            float dx, dy, len;
+            if (a < 0 || b >= n) continue;
+            dx = p[2 * b] - p[2 * a]; dy = p[2 * b + 1] - p[2 * a + 1]; len = lg__sqrt(dx * dx + dy * dy);
+            if (len > 0) { nx += -dy / len; ny += dx / len; }
+        }
+        if (i > 0 && i < n - 1) { nx *= 0.5f; ny *= 0.5f; }
+        d2 = nx * nx + ny * ny;
+        if (d2 > 0.000001f) { float inv = 1 / d2; if (inv > 4) inv = 4; nx *= inv; ny *= inv; }
+        for (k = 0; k < 4; k++)
+            lg__vert(v + 4 * i + k, p[2 * i] + nx * off[k], p[2 * i + 1] + ny * off[k], wu, wv, k == 0 || k == 3 ? clear : col);
+    }
+    for (i = 0; i + 1 < n; i++) {
+        unsigned int a = base + 4 * (unsigned int)i, b = a + 4;
+        for (k = 0; k < 3; k++, a++, b++) { *idx++ = a; *idx++ = b; *idx++ = b + 1; *idx++ = a; *idx++ = b + 1; *idx++ = a + 1; }
     }
 }
 /* a line of thickness t along the inside of the path */
@@ -2591,14 +2671,46 @@ LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) {
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba) {
-    lg__tri(x0, y0, x1, y1, x2, y2, rgba);
+    float p[6];
+    p[0] = x0; p[1] = y0; p[2] = x1; p[3] = y1; p[4] = x2; p[5] = y2;
+    if (lg__clockwise(p, 3)) lg__poly_fill(p, 3, rgba);
 }
 LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float t, unsigned int rgba) {
-    float dx = x1 - x0, dy = y1 - y0, len = lg__sqrt(dx * dx + dy * dy), nx, ny;
-    if (len <= 0) return;
-    nx = -dy / len * t * 0.5f; ny = dx / len * t * 0.5f;
-    lg__tri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, rgba);
-    lg__tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, rgba);
+    float p[4];
+    if (x0 == x1 && y0 == y1) return;
+    p[0] = x0; p[1] = y0; p[2] = x1; p[3] = y1;
+    lg__strip(p, 2, t, rgba);
+}
+LGDEF void lg_draw_polyline(const float *points, int count, float t, unsigned int rgba) {
+    if (points) lg__strip(points, count, t, rgba);
+}
+LGDEF void lg_draw_gradient(float x, float y, float w, float h, unsigned int top, unsigned int bottom) {
+    lg_vertex *v;
+    unsigned int *i, b;
+    if (lg__offscreen(lg__r(x, y, w, h)) || (!(top & 255) && !(bottom & 255))) return;
+    v = lg__prim(4, 6, 0, &i, &b);
+    lg__vert(v, x, y, lg__wu(), lg__wv(), top);              lg__vert(v + 1, x + w, y, lg__wu(), lg__wv(), top);
+    lg__vert(v + 2, x + w, y + h, lg__wu(), lg__wv(), bottom); lg__vert(v + 3, x, y + h, lg__wu(), lg__wv(), bottom);
+    i[0] = b; i[1] = b + 1; i[2] = b + 2; i[3] = b; i[4] = b + 2; i[5] = b + 3;
+}
+LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float rad, unsigned int top, unsigned int bottom) {
+    float p[2 * LG__PATH_MAX], aa = 0.5f / lg__c.pixel_scale;
+    unsigned int cols[LG__PATH_MAX];
+    lg__rect r = lg__r(x, y, w, h);
+    int i, n;
+    rad = lg__min(rad, lg__min(w, h) / 2);
+    if (rad < 0.5f) { lg_draw_gradient(x, y, w, h, top, bottom); return; }
+    if (lg__offscreen(r)) return;
+    n = lg__round_path(r, rad, 15, p);
+    for (i = 0; i < n; i++) cols[i] = lg_mix(top, bottom, h > 0 ? lg__clamp((p[2 * i + 1] - y) / h, 0, 1) : 0);
+    lg__poly_fill_ex(p, n, cols, 0, aa, aa);
+}
+LGDEF void lg_draw_shadow(float x, float y, float w, float h, float rad, float size, unsigned int rgba) {
+    float p[2 * LG__PATH_MAX];
+    lg__rect r = lg__r(x, y, w, h);
+    if (size <= 0 || lg__offscreen(lg__r(x - size, y - size, w + 2 * size, h + 2 * size))) return;
+    rad = lg__min(rad, lg__min(w, h) / 2);
+    lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
 }
 /* how many straight pieces make a round edge look round: about one every 3 pixels */
 static int lg__arc_steps(float radius, float turn) {
@@ -2606,30 +2718,32 @@ static int lg__arc_steps(float radius, float turn) {
     return n < 6 ? 6 : n > 256 ? 256 : n;
 }
 LGDEF void lg_draw_arc(float cx, float cy, float r, float from, float to, float t, unsigned int rgba) {
-    float a0 = from * LG__PI / 180, turn = (to - from) * LG__PI / 180, ri = r - t * 0.5f, ro = r + t * 0.5f;
-    float c0, s0, c1, s1;
-    int i, n = lg__arc_steps(r, turn);
+    float p[2 * (LG__PATH_MAX + 1)], a0 = from * LG__PI / 180, turn = (to - from) * LG__PI / 180;
+    int i, n = lg__arc_steps(r, turn), whole = turn >= 2 * LG__PI - 0.0001f || turn <= -2 * LG__PI + 0.0001f;
     if (r <= 0 || t <= 0) return;
-    if (ri < 0) ri = 0;
-    c0 = lg__cos(a0); s0 = lg__sin(a0);
-    for (i = 1; i <= n; i++) {        /* each piece is a quad between the inner and the outer edge */
+    if (n > LG__PATH_MAX) n = LG__PATH_MAX;
+    for (i = 0; i <= n; i++) {        /* the middle of the stroke, one point per step */
         float a = a0 + turn * (float)i / (float)n;
-        c1 = lg__cos(a); s1 = lg__sin(a);
-        lg__tri(cx + c0 * ri, cy + s0 * ri, cx + c0 * ro, cy + s0 * ro, cx + c1 * ro, cy + s1 * ro, rgba);
-        lg__tri(cx + c0 * ri, cy + s0 * ri, cx + c1 * ro, cy + s1 * ro, cx + c1 * ri, cy + s1 * ri, rgba);
-        c0 = c1; s0 = s1;
+        p[2 * i] = cx + lg__cos(a) * r; p[2 * i + 1] = cy + lg__sin(a) * r;
     }
+    if (whole) {                      /* a whole ring: the soft outline of a closed path, so it has no seam */
+        float ro = r + t * 0.5f, q[2 * LG__PATH_MAX];
+        for (i = 0; i < n; i++) { float a = a0 + turn * (float)i / (float)n; q[2 * i] = cx + lg__cos(a) * ro; q[2 * i + 1] = cy + lg__sin(a) * ro; }
+        if (lg__clockwise(q, n)) lg__poly_line(q, n, t, rgba);
+        return;
+    }
+    lg__strip(p, n + 1, t, rgba);
 }
 LGDEF void lg_draw_circle(float cx, float cy, float r, unsigned int rgba) {
-    float c0 = 1, s0 = 0, c1, s1;
+    float p[2 * LG__PATH_MAX];
     int i, n = lg__arc_steps(r, 2 * LG__PI);
     if (r <= 0) return;
-    for (i = 1; i <= n; i++) {        /* a fan of thin triangles from the centre */
+    if (n > LG__PATH_MAX) n = LG__PATH_MAX;
+    for (i = 0; i < n; i++) {        /* clockwise on screen: the angle grows downwards */
         float a = 2 * LG__PI * (float)i / (float)n;
-        c1 = lg__cos(a); s1 = lg__sin(a);
-        lg__tri(cx, cy, cx + c0 * r, cy + s0 * r, cx + c1 * r, cy + s1 * r, rgba);
-        c0 = c1; s0 = s1;
+        p[2 * i] = cx + lg__cos(a) * r; p[2 * i + 1] = cy + lg__sin(a) * r;
     }
+    lg__poly_fill(p, n, rgba);
 }
 LGDEF void lg_draw_text(float x, float y, const char *text, unsigned int rgba) { lg__text(x, y, text, text + strlen(text), rgba); }
 LGDEF void lg_draw_image(void *texture, float x, float y, float w, float h, unsigned int rgba) {
@@ -3496,6 +3610,10 @@ static void lg__open_popup(unsigned int id, float x, float y, float min_w) {
 static void lg__add_overlay(lg__rect r) {
     lg__ctx *c = &lg__c;
     float x0, y0, x1, y1;
+    /* only what is on the screen (a shadow may reach past its edge) */
+    x0 = lg__floor(lg__max(r.x, 0)); y0 = lg__floor(lg__max(r.y, 0));
+    x1 = lg__floor(lg__min(r.x + r.w, c->w) + 0.999f); y1 = lg__floor(lg__min(r.y + r.h, c->h) + 0.999f);
+    r = lg__r(x0, y0, x1 - x0, y1 - y0);
     if (r.w <= 0 || r.h <= 0) return;
     if (!c->has_overlay) { c->overlay = r; c->has_overlay = 1; return; }
     x0 = lg__min(c->overlay.x, r.x); y0 = lg__min(c->overlay.y, r.y);
@@ -3531,7 +3649,8 @@ static int lg__begin_popup(unsigned int id) {
     w = lg__max(w, c->popup_min_w[d]);
     b->rect = lg__r(lg__floor(lg__clamp(c->popup_x[d], 0, lg__max(0, c->w - w))),
                     lg__floor(c->popup_y[d] + h > c->h ? lg__max(0, c->h - h) : c->popup_y[d]), lg__floor(w), lg__floor(h));
-    if (!fresh) lg__add_overlay(b->rect);
+    if (!fresh) lg__add_overlay(s->shadow > 0 ? lg__r(b->rect.x - s->shadow, b->rect.y - s->shadow * 0.75f,
+                                                      b->rect.w + 2 * s->shadow, b->rect.h + 2 * s->shadow) : b->rect);
     b->is_window = b->is_popup = 1;
     b->parent = 0;
     b->pad = pad;
@@ -3543,6 +3662,7 @@ static int lg__begin_popup(unsigned int id) {
     c->win = b;
     c->layer = b->z;
     lg__push_clip_raw(fresh ? lg__r(0, 0, 0, 0) : lg__r(0, 0, c->w, c->h));
+    if (s->shadow > 0) lg_draw_shadow(b->rect.x, b->rect.y + s->shadow * 0.25f, b->rect.w, b->rect.h, s->rounding, s->shadow, lg__col(LG_COL_SHADOW));
     lg__fillr(b->rect, lg__col(LG_COL_WINDOW));
     lg__box_begin(b, lg__r(b->rect.x + bd, b->rect.y + bd, b->rect.w - 2 * bd, b->rect.h - 2 * bd), 0);
     c->pdepth++;
@@ -3587,6 +3707,11 @@ LGDEF void lg_tooltip(const char *text) {
     c->layer = 0x7FFFFFF0;
     lg__add_overlay(lg__r(x, y, w, h));
     lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
+    if (s->shadow > 0) {
+        float sh = s->shadow * 0.6f;
+        lg__add_overlay(lg__r(x - sh, y - sh * 0.75f, w + 2 * sh, h + 2 * sh));
+        lg_draw_shadow(x, y + sh * 0.25f, w, h, s->rounding, sh, lg__col(LG_COL_SHADOW));
+    }
     lg__fillr(lg__r(x, y, w, h), lg__col(LG_COL_WINDOW));
     lg__outliner(lg__r(x, y, w, h), s->border, lg__col(LG_COL_BORDER));
     for (p = text, y += s->padding_y;; p = e + 1, y += lh) {
@@ -4699,10 +4824,29 @@ static float lg__soft_font(const lg_font *f, float u, float v) {
     return (top * (1 - fy) + bottom * fy) / 255.0f;
 }
 static void lg__soft_blend(unsigned char *p, float r, float g, float b, float al) {
-    p[0] = (unsigned char)(p[0] + (r - p[0]) * al);
-    p[1] = (unsigned char)(p[1] + (g - p[1]) * al);
-    p[2] = (unsigned char)(p[2] + (b - p[2]) * al);
-    p[3] = (unsigned char)(p[3] + (255 - p[3]) * al);
+    p[0] = (unsigned char)(p[0] + (r - p[0]) * al + 0.5f);     /* rounded, so a solid colour stays exact */
+    p[1] = (unsigned char)(p[1] + (g - p[1]) * al + 0.5f);
+    p[2] = (unsigned char)(p[2] + (b - p[2]) * al + 0.5f);
+    p[3] = (unsigned char)(p[3] + (255 - p[3]) * al + 0.5f);
+}
+/* the colour of a picture at (u, v), counted in its pixels; blends the four nearest */
+static void lg__soft_image_at(const lg_soft_image *im, float u, float v, float *out) {
+    float fx = u - 0.5f, fy = v - 0.5f;
+    int x0 = (int)lg__floor(fx), y0 = (int)lg__floor(fy), x1, y1, k;
+    const unsigned char *p00, *p10, *p01, *p11;
+    fx -= (float)x0; fy -= (float)y0;
+    x1 = x0 + 1; y1 = y0 + 1;
+    x0 = x0 < 0 ? 0 : x0 >= im->width ? im->width - 1 : x0;  x1 = x1 < 0 ? 0 : x1 >= im->width ? im->width - 1 : x1;
+    y0 = y0 < 0 ? 0 : y0 >= im->height ? im->height - 1 : y0; y1 = y1 < 0 ? 0 : y1 >= im->height ? im->height - 1 : y1;
+    p00 = im->rgba + ((size_t)y0 * (size_t)im->width + (size_t)x0) * 4; p10 = im->rgba + ((size_t)y0 * (size_t)im->width + (size_t)x1) * 4;
+    p01 = im->rgba + ((size_t)y1 * (size_t)im->width + (size_t)x0) * 4; p11 = im->rgba + ((size_t)y1 * (size_t)im->width + (size_t)x1) * 4;
+    /* weighted by alpha, so a see-through pixel's colour does not bleed into its neighbours */
+    {
+        float w00 = (1 - fx) * (1 - fy) * p00[3], w10 = fx * (1 - fy) * p10[3], w01 = (1 - fx) * fy * p01[3], w11 = fx * fy * p11[3];
+        float wsum = w00 + w10 + w01 + w11;
+        out[3] = wsum / 255.0f;
+        for (k = 0; k < 3; k++) out[k] = wsum > 0 ? (p00[k] * w00 + p10[k] * w10 + p01[k] * w01 + p11[k] * w11) / wsum : 0;
+    }
 }
 /* the first pixel whose middle is at or after v */
 static int lg__soft_first(float v) { return -(int)lg__floor(0.5f - v); }
@@ -4716,6 +4860,7 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
     unsigned int k;
     for (ci = 0; ci < d->cmd_count; ci++) {
         const lg_cmd *cmd = &d->cmds[ci];
+        const lg_soft_image *im = (const lg_soft_image *)cmd->texture;
         int cx0 = lg__soft_first(lg__max(0, cmd->clip_x * sx)), cy0 = lg__soft_first(lg__max(0, cmd->clip_y * sy));
         int cx1 = lg__soft_first(lg__min((float)w, (cmd->clip_x + cmd->clip_w) * sx));
         int cy1 = lg__soft_first(lg__min((float)h, (cmd->clip_y + cmd->clip_h) * sy));
@@ -4723,7 +4868,8 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
             const unsigned int *ix = d->indices + cmd->first_index + k;
             const lg_vertex *a = &d->vertices[ix[0]], *b = &d->vertices[ix[1]], *c = &d->vertices[ix[2]];
             float ax = a->x * sx, ay = a->y * sy, bx = b->x * sx, by = b->y * sy, px = c->x * sx, py = c->y * sy, area;
-            int x0, y0, x1, y1, flat = cmd->texture || (a->u == b->u && a->u == c->u && a->v == b->v && a->v == c->v);
+            int x0, y0, x1, y1, flat = im || (a->u == b->u && a->u == c->u && a->v == b->v && a->v == c->v);
+            if (im && (!im->rgba || im->width <= 0 || im->height <= 0)) continue;
 
             /* two triangles that make an upright box of one colour - nearly everything in an
                interface, every letter too - are filled directly, with no edge tests */
@@ -4731,7 +4877,8 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
                 const lg_vertex *e = &d->vertices[ix[5]];
                 if (a->y == b->y && b->x == c->x && c->y == e->y && e->x == a->x && a->x < b->x && a->y < c->y &&
                     memcmp(&a->r, &b->r, 4) == 0 && memcmp(&a->r, &c->r, 4) == 0 && memcmp(&a->r, &e->r, 4) == 0) {
-                    float al = a->a / 255.0f, du = (c->u - a->u) * fw / (px - ax), dv = (c->v - a->v) * fh / (py - ay);
+                    float tw = im ? (float)im->width : fw, th = im ? (float)im->height : fh;
+                    float al = a->a / 255.0f, du = (c->u - a->u) * tw / (px - ax), dv = (c->v - a->v) * th / (py - ay);
                     x0 = lg__soft_first(ax); x1 = lg__soft_first(px); y0 = lg__soft_first(ay); y1 = lg__soft_first(py);
                     if (x0 < cx0) x0 = cx0;
                     if (y0 < cy0) y0 = cy0;
@@ -4739,9 +4886,17 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
                     if (y1 > cy1) y1 = cy1;
                     for (y = y0; y < y1; y++) {
                         unsigned char *p = rgba + ((size_t)y * (size_t)w + (size_t)x0) * 4;
-                        float v = a->v * fh + ((float)y + 0.5f - ay) * dv;
+                        float v = a->v * th + ((float)y + 0.5f - ay) * dv;
                         for (x = x0; x < x1; x++, p += 4) {
-                            float m = flat ? al : al * lg__soft_font(f, a->u * fw + ((float)x + 0.5f - ax) * du, v);
+                            float m;
+                            if (im) {
+                                float t[4];
+                                lg__soft_image_at(im, a->u * tw + ((float)x + 0.5f - ax) * du, v, t);
+                                m = al * t[3];
+                                if (m > 0) lg__soft_blend(p, a->r * t[0] / 255.0f, a->g * t[1] / 255.0f, a->b * t[2] / 255.0f, m > 1 ? 1 : m);
+                                continue;
+                            }
+                            m = flat ? al : al * lg__soft_font(f, a->u * fw + ((float)x + 0.5f - ax) * du, v);
                             if (m >= 1) { p[0] = a->r; p[1] = a->g; p[2] = a->b; p[3] = 255; }
                             else if (m > 0) lg__soft_blend(p, a->r, a->g, a->b, m);
                         }
@@ -4770,6 +4925,16 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
                         (w2 == 0 && !lg__owns(ax, ay, bx, by))) continue;
                     w0 /= area; w1 /= area; w2 /= area;
                     al = (w0 * a->a + w1 * b->a + w2 * c->a) / 255.0f;
+                    if (im) {
+                        float t[4];
+                        lg__soft_image_at(im, (w0 * a->u + w1 * b->u + w2 * c->u) * (float)im->width,
+                                          (w0 * a->v + w1 * b->v + w2 * c->v) * (float)im->height, t);
+                        al *= t[3];
+                        if (al <= 0) continue;
+                        lg__soft_blend(rgba + ((size_t)y * (size_t)w + (size_t)x) * 4, (w0 * a->r + w1 * b->r + w2 * c->r) * t[0] / 255.0f,
+                                       (w0 * a->g + w1 * b->g + w2 * c->g) * t[1] / 255.0f, (w0 * a->b + w1 * b->b + w2 * c->b) * t[2] / 255.0f, al > 1 ? 1 : al);
+                        continue;
+                    }
                     if (!flat) al *= lg__soft_font(f, (w0 * a->u + w1 * b->u + w2 * c->u) * fw, (w0 * a->v + w1 * b->v + w2 * c->v) * fh);
                     if (al <= 0) continue;
                     lg__soft_blend(rgba + ((size_t)y * (size_t)w + (size_t)x) * 4, w0 * a->r + w1 * b->r + w2 * c->r,
