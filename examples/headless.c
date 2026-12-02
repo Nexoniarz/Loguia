@@ -864,6 +864,141 @@ static int inside(int i, const char *name, int role) {    /* node i is somewhere
     for (i = i >= 0 ? a[i].parent : -1; i >= 0; i = a[i].parent) if (a[i].role == role && strcmp(a[i].name, name) == 0) return 1;
     return 0;
 }
+
+/* drag and drop: rows from one list to another, a click that is not a drag, Escape, and drags
+   from other programs (as the window code passes them on) */
+static int dd_left[4] = {1, 2, 3, 0}, dd_right[4], dd_nright, dd_clicked, dd_ended, dd_seen_outside;
+static char dd_text[256];
+static float dd_rows_y;
+static void dd_frame(void) {
+    int i, k, first = 1;
+    char name[32];
+    lg_begin_frame(W, H, 1.0f / 60);
+    lg_begin("Left", 10, 10, 220, 300, 0);
+    for (i = 0; i < 4; i++) {
+        if (!dd_left[i]) continue;
+        snprintf(name, sizeof name, "Row %d", dd_left[i]);
+        if (lg_selectable(name, 0)) dd_clicked = dd_left[i];
+        if (first) lg_item_rect(0, &dd_rows_y, 0, 0);
+        first = 0;      /* where the first row is */
+        if (lg_begin_drag(LG_DRAG_MOVE)) {
+            lg_drag_offer("application/x-row", &dd_left[i], sizeof dd_left[i]);
+            lg_drag_offer("text/plain", name, -1);
+            lg_drag_label(name);
+            lg_end_drag();
+        }
+        if ((k = lg_drag_ended()) == LG_DROP_MOVE) dd_left[i] = 0;
+        if (k) dd_ended = k;
+    }
+    lg_end();
+    lg_begin("Right", 300, 10, 220, 300, 0);
+    lg_text(dd_nright ? "Rows here:" : "Drop rows here");
+    for (i = 0; i < dd_nright; i++) { snprintf(name, sizeof name, "Moved %d", dd_right[i]); lg_text(name); }
+    {
+        float x, y, w, h;
+        lg_reserve(200, 120, &x, &y);
+        lg_item_rect(&x, &y, &w, &h);
+        if (lg_begin_drop_rect(x, y, w, h)) {
+            const lg_payload *p = lg_accept_drop("application/x-row", LG_DROP_MOVE);
+            if (!p) p = lg_accept_drop("text/uri-list", 0);
+            if (p && p->dropped) {
+                if (!strcmp(p->type, "application/x-row") && dd_nright < 4) dd_right[dd_nright++] = *(const int *)p->data;
+                else { snprintf(dd_text, sizeof dd_text, "%s", (const char *)p->data); dd_seen_outside = p->outside; }
+            }
+            lg_end_drop();
+        }
+    }
+    lg_end();
+    lg_end_frame();
+}
+static void drag_and_drop(const char *dir) {
+    int i, rows = 0;
+    const char *types[4];
+    float row_y;
+    lg_style_dark();
+    dd_frame(); dd_frame();
+    row_y = dd_rows_y + 8;
+
+    /* a click on a row is a click, and drags nothing */
+    lg_input_mouse_pos(60, row_y); dd_frame();
+    lg_input_mouse_button(0, 1); dd_frame();
+    lg_input_mouse_pos(61, row_y + 1); dd_frame();             /* a wobble, not a drag */
+    CHECK(!lg_dragging(0));
+    lg_input_mouse_button(0, 0); dd_frame();
+    CHECK(dd_clicked == 1);
+
+    /* drag Row 1 to the other list: it moves there, and leaves this one */
+    dd_clicked = 0;
+    lg_input_mouse_pos(60, row_y); dd_frame();
+    lg_input_mouse_button(0, 1); dd_frame();
+    for (i = 1; i <= 10; i++) { lg_input_mouse_pos(60 + 34.0f * i, row_y + 6 * i); dd_frame(); }
+    CHECK(lg_dragging("application/x-row") && lg_dragging("text/plain") && !lg_dragging("image/png"));
+    rows = lg_drag_types(types, 4);
+    CHECK(rows == 2 && !strcmp(types[0], "application/x-row"));
+    CHECK(lg_drag_allows_move());
+    { int n = 0; const char *t = (const char *)lg_drag_data("text/plain", &n); CHECK(t && n == 5 && !strcmp(t, "Row 1")); }
+    { int a = 0; const char *w = lg_drop_wanted(&a); CHECK(w && !strcmp(w, "application/x-row") && a == LG_DROP_MOVE); }
+    shot(dir, "17-drag");
+    lg_input_mouse_button(0, 0); dd_frame();
+    CHECK(dd_clicked == 0);                                    /* let go over nothing clickable: and over itself, not a click */
+    CHECK(dd_nright == 1 && dd_right[0] == 1);
+    dd_frame();
+    CHECK(dd_left[0] == 0 && dd_ended == LG_DROP_MOVE);
+    CHECK(!lg_dragging(0));
+
+    /* Escape lets go of a drag: nothing is dropped */
+    dd_frame();
+    lg_input_mouse_pos(60, row_y); dd_frame();                 /* Row 2 is the first row now */
+    lg_input_mouse_button(0, 1); dd_frame();
+    for (i = 1; i <= 10; i++) { lg_input_mouse_pos(60 + 34.0f * i, row_y + 6 * i); dd_frame(); }
+    CHECK(lg_dragging(0));
+    key(LG_KEY_ESCAPE);
+    CHECK(!lg_dragging(0));
+    lg_input_mouse_pos(400, 120); dd_frame(); dd_frame();
+    CHECK(!lg_dragging(0));                                    /* held still: it does not start again */
+    lg_input_mouse_button(0, 0); dd_frame();
+    CHECK(dd_nright == 1);
+
+    /* from another program: files offered, the target says it takes them, then the data comes */
+    {
+        const char *offered[] = { "text/x-moz-url", "text/uri-list" };
+        const char *w;
+        lg_input_drag_enter(offered, 2);
+        lg_input_mouse_pos(400, 140); dd_frame();
+        w = lg_drop_wanted(0);
+        CHECK(w && !strcmp(w, "text/uri-list"));
+        lg_input_mouse_pos(100, 140); dd_frame();              /* over the other list: nobody wants it there */
+        CHECK(lg_drop_wanted(0) == 0);
+        lg_input_mouse_pos(400, 140); dd_frame();
+        lg_input_drop("text/uri-list", "file:///home/ada/notes.txt\r\n", 28);
+        dd_frame();
+        CHECK(!strcmp(dd_text, "file:///home/ada/notes.txt\r\n") && dd_seen_outside);
+        dd_frame();
+        CHECK(!lg_dragging(0));
+        lg_input_drag_enter(offered, 2);
+        dd_frame();
+        lg_input_drag_leave();
+        dd_frame();
+        CHECK(!lg_dragging(0));
+    }
+    /* a drag from here that went to another program, which moved it */
+    dd_frame();
+    lg_input_mouse_pos(60, row_y); dd_frame();
+    lg_input_mouse_button(0, 1); dd_frame();
+    for (i = 1; i <= 6; i++) { lg_input_mouse_pos(60 - 20.0f * i, row_y); dd_frame(); }
+    CHECK(lg_dragging(0));
+    lg_drag_outside();
+    dd_frame();
+    CHECK(!lg_dragging(0) && lg_drag_types(0, 0) == 2);       /* still offered to the other program */
+    lg_input_mouse_button(0, 0);
+    lg_drag_outside_done(LG_DROP_MOVE);
+    dd_ended = 0;
+    dd_frame();
+    CHECK(dd_ended == LG_DROP_MOVE && dd_left[1] == 0);
+    CHECK(lg_drag_types(0, 0) == 0);
+    lg_style_dark();
+}
+
 static void accessibility(const char *dir) {
     int i, j, n, clicks = st.clicks, check = st.check, before;
     unsigned int id;
@@ -1209,6 +1344,7 @@ int main(int argc, char **argv) {
     v05(dir);
     v06(dir);
     accessibility(dir);
+    drag_and_drop(dir);
     styles(dir);
 #ifdef LOGUIA_TEST_LUA
     lua_sandbox(dir);

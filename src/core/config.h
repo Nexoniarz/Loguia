@@ -34,6 +34,9 @@
 #ifndef LOGUIA_MAX_DOCKS
 #define LOGUIA_MAX_DOCKS 32
 #endif
+#ifndef LOGUIA_DRAG_TYPES
+#define LOGUIA_DRAG_TYPES 8         /* types one drag can offer */
+#endif
 #ifndef LOGUIA_UNDO_LEVELS
 #define LOGUIA_UNDO_LEVELS 64
 #endif

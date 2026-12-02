@@ -110,6 +110,7 @@ extern "C" {
 
 #include "header/core.h"
 #include "header/access.h"
+#include "header/drag.h"
 #include "header/output.h"
 #include "header/modules.h"
 
@@ -142,6 +143,7 @@ extern "C" {
 #include "core/tables.c"
 #include "core/text.c"
 #include "core/widgets.c"
+#include "core/drag.c"
 #include "core/edit.c"
 #include "core/dock_text.c"
 

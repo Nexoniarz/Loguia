@@ -41,6 +41,7 @@ What is not there yet, so you can decide honestly:
 | | Loguia now | Coming |
 |---|---|---|
 | Screen readers | Linux and BSD (AT-SPI: Orca and others) | Windows (UI Automation), macOS (NSAccessibility) |
+| Drag and drop between programs | X11 (XDND) | Wayland, Windows (OLE), macOS |
 | Text | left to right, any script a font has, every input method | right-to-left (Arabic, Hebrew) and shaping of joined scripts |
 | Drawing | software, OpenGL 1.1 | Vulkan, Metal, Direct3D through painters of your own today |
 | Native look | its own looks and style packs | |
@@ -169,6 +170,29 @@ Chinese, Japanese, Korean and every other language typed through an input method
 ### Keyboard
 
 Tab and Shift+Tab (or Up and Down) walk through the widgets, Enter or Space presses, Left and Right move sliders and open or close tree nodes, Escape closes a popup. In text: arrows, Home, End, PageUp and PageDown move, Shift selects, Ctrl+A, C, X and V do what they always do, Ctrl+Z takes a change back and Ctrl+Y brings it again. On macOS, Command does what Ctrl does.
+
+### Drag and drop
+
+Anything can be dragged: after a widget, `lg_begin_drag` says it is being dragged, and it offers what it carries as one or more types. Standard MIME types like `text/plain` and `text/uri-list` (files, as file managers drag them), or a name of your own like `application/x-my-row` for things only your program understands. After another widget (or any rectangle, with `lg_begin_drop_rect`), `lg_begin_drop` and `lg_accept_drop` take it.
+
+```c
+lg_selectable(name, 0);
+if (lg_begin_drag(LG_DRAG_MOVE)) {
+    lg_drag_offer("application/x-my-row", &row, sizeof row);
+    lg_drag_offer("text/plain", name, -1);
+    lg_drag_label(name);                      /* follows the pointer */
+    lg_end_drag();
+}
+if (lg_drag_ended() == LG_DROP_MOVE) remove_row(row);   /* it was moved somewhere */
+
+if (lg_begin_drop()) {
+    const lg_payload *p = lg_accept_drop("text/uri-list", 0);
+    if (p && p->dropped) open_files(p->data);
+    lg_end_drop();
+}
+```
+
+With `LOGUIA_WINDOW`, the same code drags between programs in each system's standard way: drop files from a file manager into your program, or drag a row out of it into a text editor. On X11 this is XDND, tested against GTK in both directions; Wayland, Windows and macOS follow. A drag can be a copy or a move, Escape lets go of it, and a widget that was dragged is never also clicked. With window code of your own, `lg_input_drag_enter`, `lg_drop_wanted` and `lg_input_drop` bring drags in, and `lg_drag_types`, `lg_drag_data` and `lg_drag_outside_done` take them out.
 
 ### Accessibility
 

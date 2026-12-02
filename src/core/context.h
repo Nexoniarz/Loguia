@@ -93,6 +93,25 @@ typedef struct {
     void *painter_user;
     lg__saved saved[LOGUIA_MAX_POPUPS];
     lg__table table;
+    struct {                        /* drag and drop */
+        int on;                     /* 1: a drag from here, 2: one from another program over us */
+        int out;                    /* the drag from here went to other programs: their window code carries it */
+        unsigned int source;        /* the widget dragged */
+        int source_seen, flags, ntypes, offering;
+        char *types[LOGUIA_DRAG_TYPES];
+        char *data[LOGUIA_DRAG_TYPES];      /* a drag from here: everything offered; from outside: the type taken, once let go */
+        int size[LOGUIA_DRAG_TYPES];
+        int want, want_action;      /* this frame: the type the target under the pointer takes (-1: none) */
+        int wanted, wanted_action;  /* the same, last frame: what lg_drop_wanted answers */
+        int deliver;                /* a drop from outside: its data is here, the target takes it this frame */
+        int taken, taken_action;    /* a target took it this frame */
+        unsigned int ended;         /* the source a drop just ended for, and what became of it */
+        int ended_action, ended_frame;
+        unsigned int cancelled;     /* Escape: this source does not start again until the mouse is let go */
+        int in, layer;              /* between lg_begin_drop and lg_end_drop; the layer lg_begin_drag left */
+        lg__rect rect;              /* the target's place */
+        lg_payload payload;
+    } drag;
     unsigned int click_id;
     double click_time;
 
@@ -174,3 +193,5 @@ static lg__ctx lg__c;
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);
+static void lg__drag_clear(void);              /* drag and drop: see lg_begin_drag */
+static void lg__drag_end_frame(void);

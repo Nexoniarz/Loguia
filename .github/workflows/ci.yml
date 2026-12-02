@@ -6,7 +6,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: loguia.h is joined from src/
         run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
       - name: libraries
@@ -26,13 +26,13 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ilammy/msvc-dev-cmd@v1
       - name: build with MSVC
         run: cd examples && cl /nologo /W3 /O2 demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: build with clang
         run: cd examples && cc -std=c99 -Wall -Wextra -O2 demo_window.c -o demo -framework Cocoa

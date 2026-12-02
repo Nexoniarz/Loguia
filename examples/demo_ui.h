@@ -26,6 +26,7 @@ typedef struct {
     char layout[4096];          /* what View > Remember the layout wrote */
     int style_shown, more_shown;
     int calm;                   /* "Less motion" */
+    char dropped[512];          /* what was last dropped on "Drop here" */
 } demo_state;
 
 static void demo_init(demo_state *s) {
@@ -164,8 +165,17 @@ static void demo_style(demo_state *s) {
     lg_slider("rounding", &lg_get_style()->rounding, 0, 12);
     lg_separator();
     lg_text("A list:");
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < 4; i++) {
         if (lg_selectable(files[i], s->selected == i)) s->selected = i;
+        if (lg_begin_drag(0)) {             /* drag a name: to "Drop here", or to another program */
+            char uri[64];
+            snprintf(uri, sizeof uri, "file:///tmp/%s\r\n", files[i]);
+            lg_drag_offer("text/uri-list", uri, -1);
+            lg_drag_offer("text/plain", files[i], -1);
+            lg_drag_label(files[i]);
+            lg_end_drag();
+        }
+    }
     lg_separator();
     lg_text("For people who need it:");                     /* accessibility */
     if (lg_button("High contrast")) lg_style_high_contrast(!s->light);
@@ -200,6 +210,23 @@ static void demo_more(demo_state *s) {
         lg_textf("picked: %s", menu[s->menu_pick]);
         lg_text_wrapped("No mouse needed: Tab and Shift+Tab (or Up and Down) walk through the widgets, "
                         "Enter or Space presses, Left and Right move sliders.");
+        {   /* drag and drop: files from a file manager, text from anywhere, a name from the list in "Style" */
+            float x, y, w, h;
+            lg_reserve(380, 64, &x, &y);
+            lg_item_rect(&x, &y, &w, &h);
+            lg_draw_outline(x, y, w, h, 1, lg_dragging(0) ? lg_get_style()->colors[LG_COL_ACCENT] : lg_get_style()->colors[LG_COL_BORDER]);
+            lg_draw_text(x + 8, y + 6, s->dropped[0] ? s->dropped : "Drop files or text here", lg_get_style()->colors[LG_COL_TEXT_DIM]);
+            if (lg_begin_drop_rect(x, y, w, h)) {
+                const lg_payload *p = lg_accept_drop("text/uri-list", 0);
+                if (!p) p = lg_accept_drop("text/plain", 0);
+                if (p && p->dropped) {
+                    char *end;
+                    snprintf(s->dropped, sizeof s->dropped, "%s: %s", p->type, (const char *)p->data);
+                    if ((end = strpbrk(s->dropped, "\r\n")) != 0) *end = 0;     /* the first line is enough */
+                }
+                lg_end_drop();
+            }
+        }
     } else if (s->tab == 1) {
         /* the lines between the columns can be dragged; a click on a heading sorts by that column */
         lg_begin_table("files", 3, widths, LG_TABLE_BORDERS | LG_TABLE_STRIPES | LG_TABLE_HEADER | LG_TABLE_RESIZE | LG_TABLE_SORT);

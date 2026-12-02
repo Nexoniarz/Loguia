@@ -22,6 +22,19 @@ static struct {
     int bgr;
     int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
+    struct {                        /* drag and drop, XDND (version 5) */
+        Atom aware, enter, position, status, leave, drop, finished, selection, type_list, copy, move, got;
+        /* a drag from another program over us */
+        Window from;
+        int status_due;             /* it asked whether it can be let go here: answered after the next frame */
+        Atom atoms[LOGUIA_DRAG_TYPES];      /* what each type we told Loguia about is called in X */
+        int natoms;
+        /* a drag from us over other programs */
+        int out, to_version, accepted, finishing;
+        Window to;
+        Atom action;
+        Time time;
+    } dnd;
 } lg__x;
 
 /* Xlib ends the program on any error by default. The ones that can happen here are harmless:
@@ -138,20 +151,278 @@ static void lg__x_give(XSelectionRequestEvent *q) {
     } else ev.xselection.property = None;
     XSendEvent(lg__x.dpy, q->requestor, False, 0, &ev);
 }
+
+/* ---- drag and drop (XDND): https://freedesktop.org/wiki/Specifications/XDND */
+static void lg__x_dnd_send(Window to, Atom what, long l1, long l2, long l3, long l4) {
+    XEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = to;
+    ev.xclient.message_type = what;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = (long)lg__x.win;
+    ev.xclient.data.l[1] = l1; ev.xclient.data.l[2] = l2; ev.xclient.data.l[3] = l3; ev.xclient.data.l[4] = l4;
+    XSendEvent(lg__x.dpy, to, False, NoEventMask, &ev);
+}
+static int lg__x_is_text(const char *name) {        /* what other programs call plain UTF-8 text */
+    return !strcmp(name, "UTF8_STRING") || !strcmp(name, "text/plain;charset=utf-8") || !strcmp(name, "text/plain;charset=UTF-8");
+}
+/* XDND names the drop's actions with atoms */
+static int lg__x_action(Atom a) { return a == lg__x.dnd.move ? LG_DROP_MOVE : a ? LG_DROP_COPY : 0; }
+
+/* in: another program's drag came in. Its types go to Loguia under the names Loguia's programs use. */
+static void lg__x_dnd_enter(XClientMessageEvent *m) {
+    Atom list[64], *types = list, type;
+    unsigned char *data = 0;
+    unsigned long n = 0, left, i;
+    int format, k, text = -1;
+    const char *names[LOGUIA_DRAG_TYPES];
+    char *owned[LOGUIA_DRAG_TYPES];
+    lg__x.dnd.from = (Window)m->data.l[0];
+    lg__x.dnd.natoms = 0;
+    if (m->data.l[1] & 1) {             /* more than three: they are in a list on its window */
+        if (XGetWindowProperty(lg__x.dpy, lg__x.dnd.from, lg__x.dnd.type_list, 0, 64, False, XA_ATOM, &type, &format, &n, &left, &data) == Success && data)
+            types = (Atom *)data;
+        else n = 0;
+    } else for (i = 0; i < 3; i++) if (m->data.l[2 + i]) list[n++] = (Atom)m->data.l[2 + i];
+    for (i = 0; i < n && lg__x.dnd.natoms < LOGUIA_DRAG_TYPES; i++) {
+        char *name = XGetAtomName(lg__x.dpy, types[i]);
+        if (!name) continue;
+        k = lg__x.dnd.natoms;
+        if (lg__x_is_text(name) || !strcmp(name, "text/plain") || !strcmp(name, "STRING")) {
+            if (text >= 0) {            /* one text/plain is enough: the UTF-8 one is the best */
+                if (lg__x_is_text(name)) lg__x.dnd.atoms[text] = types[i];
+                XFree(name);
+                continue;
+            }
+            text = k;
+            owned[k] = 0;
+            names[k] = "text/plain";
+            XFree(name);
+        } else names[k] = owned[k] = name;
+        lg__x.dnd.atoms[k] = types[i];
+        lg__x.dnd.natoms++;
+    }
+    lg_input_drag_enter(names, lg__x.dnd.natoms);
+    for (k = 0; k < lg__x.dnd.natoms; k++) if (names[k] != (const char *)"text/plain" && owned[k]) XFree(owned[k]);
+    if (data) XFree(data);
+}
+static Atom lg__x_dnd_atom_of(const char *name) {
+    int k;
+    for (k = 0; k < lg__x.dnd.natoms; k++) {
+        char *n = XGetAtomName(lg__x.dpy, lg__x.dnd.atoms[k]);
+        int same = n && (!strcmp(n, name) || (!strcmp(name, "text/plain") && (lg__x_is_text(n) || !strcmp(n, "STRING"))));
+        if (n) XFree(n);
+        if (same) return lg__x.dnd.atoms[k];
+    }
+    return None;
+}
+static void lg__x_dnd_position(XClientMessageEvent *m) {
+    int x = 0, y = 0;
+    Window child;
+    if ((Window)m->data.l[0] != lg__x.dnd.from) return;
+    XTranslateCoordinates(lg__x.dpy, DefaultRootWindow(lg__x.dpy), lg__x.win, (int)((unsigned long)m->data.l[2] >> 16), (int)(m->data.l[2] & 0xFFFF), &x, &y, &child);
+    lg_input_mouse_pos((float)x / lg__w.scale, (float)y / lg__w.scale);
+    lg__x.dnd.status_due = 1;
+    lg__w.idle = 1;
+}
+/* after a frame: can it be let go where the pointer is? */
+static void lg__x_dnd_answer(void) {
+    int action = 0;
+    const char *want;
+    if (!lg__x.dnd.from || !lg__x.dnd.status_due) return;
+    want = lg_drop_wanted(&action);
+    lg__x_dnd_send(lg__x.dnd.from, lg__x.dnd.status, want ? 3 : 2, 0, 0, (long)(!want ? None : action == LG_DROP_MOVE ? lg__x.dnd.move : lg__x.dnd.copy));
+    lg__x.dnd.status_due = 0;
+}
+static void lg__x_dnd_drop(XClientMessageEvent *m) {
+    const char *want = lg_drop_wanted(0);
+    Atom a = want ? lg__x_dnd_atom_of(want) : None;
+    if ((Window)m->data.l[0] != lg__x.dnd.from) return;
+    if (a == None) {                    /* let go where nothing takes it */
+        lg__x_dnd_send(lg__x.dnd.from, lg__x.dnd.finished, 0, None, 0, 0);
+        lg__x.dnd.from = 0;
+        lg_input_drag_leave();
+        return;
+    }
+    XConvertSelection(lg__x.dpy, lg__x.dnd.selection, a, lg__x.dnd.got, lg__x.win, (Time)m->data.l[2]);
+}
+/* the dropped data arrived */
+static void lg__x_dnd_got(XSelectionEvent *e) {
+    Atom type;
+    int format, action = 0;
+    unsigned long n = 0, left;
+    unsigned char *data = 0;
+    const char *want = lg_drop_wanted(&action);
+    if (e->property != None &&
+        XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.dnd.got, 0, 1 << 22, True, AnyPropertyType, &type, &format, &n, &left, &data) == Success && data && want)
+        lg_input_drop(want, data, (int)(n * (unsigned long)(format / 8)));
+    else lg_input_drag_leave();
+    if (data) XFree(data);
+    if (lg__x.dnd.from)
+        lg__x_dnd_send(lg__x.dnd.from, lg__x.dnd.finished, want && e->property != None ? 1 : 0,
+                       (long)(want && e->property != None ? (action == LG_DROP_MOVE ? lg__x.dnd.move : lg__x.dnd.copy) : None), 0, 0);
+    lg__x.dnd.from = 0;
+}
+
+/* out: the window under the pointer that speaks XDND, and its version (0: none) */
+static Window lg__x_dnd_target(int rx, int ry, int *version) {
+    Window root = DefaultRootWindow(lg__x.dpy), w = root, child = None;
+    int x, y, depth;
+    *version = 0;
+    for (depth = 0; depth < 16; depth++) {
+        Atom type;
+        int format;
+        unsigned long n, left;
+        unsigned char *data = 0;
+        if (!XTranslateCoordinates(lg__x.dpy, root, w, rx, ry, &x, &y, &child) || child == None) return None;
+        w = child;
+        if (XGetWindowProperty(lg__x.dpy, w, lg__x.dnd.aware, 0, 1, False, XA_ATOM, &type, &format, &n, &left, &data) == Success && data) {
+            if (n) *version = (int)*(Atom *)data;
+            XFree(data);
+            if (*version) return w;
+        } else if (data) XFree(data);
+    }
+    return None;
+}
+/* the types a drag from here offers, as X names them (text also under the names others look for) */
+static int lg__x_dnd_offer(Atom *atoms, int max) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    int n = lg_drag_types(types, LOGUIA_DRAG_TYPES), i, k = 0;
+    for (i = 0; i < n && k < max; i++) {
+        if (!strcmp(types[i], "text/plain") && k + 4 <= max) {
+            atoms[k++] = lg__x.utf8;
+            atoms[k++] = XInternAtom(lg__x.dpy, "text/plain;charset=utf-8", False);
+            atoms[k++] = XInternAtom(lg__x.dpy, "text/plain", False);
+            atoms[k++] = XA_STRING;
+        } else atoms[k++] = XInternAtom(lg__x.dpy, types[i], False);
+    }
+    return k;
+}
+static void lg__x_dnd_motion(int rx, int ry, Time time) {
+    int version = 0, inside;
+    Window to;
+    if (lg_drag_types(0, 0) == 0) return;
+    inside = rx >= 0;
+    if (inside) {                       /* over our own window? */
+        int x, y;
+        Window child;
+        XTranslateCoordinates(lg__x.dpy, DefaultRootWindow(lg__x.dpy), lg__x.win, rx, ry, &x, &y, &child);
+        inside = x >= 0 && y >= 0 && x < lg__w.w && y < lg__w.h;
+    }
+    if (!lg__x.dnd.out) {
+        if (inside) return;
+        lg__x.dnd.out = 1;              /* it left: other programs may take it now */
+        lg__x.dnd.to = None;
+        lg_drag_outside();
+        XSetSelectionOwner(lg__x.dpy, lg__x.dnd.selection, lg__x.win, time);
+        {
+            Atom atoms[LOGUIA_DRAG_TYPES + 3];
+            int n = lg__x_dnd_offer(atoms, LOGUIA_DRAG_TYPES + 3);
+            XChangeProperty(lg__x.dpy, lg__x.win, lg__x.dnd.type_list, XA_ATOM, 32, PropModeReplace, (unsigned char *)atoms, n);
+        }
+    }
+    to = inside ? None : lg__x_dnd_target(rx, ry, &version);
+    if (to == lg__x.win) to = None;
+    if (to != lg__x.dnd.to) {
+        if (lg__x.dnd.to) lg__x_dnd_send(lg__x.dnd.to, lg__x.dnd.leave, 0, 0, 0, 0);
+        lg__x.dnd.to = to;
+        lg__x.dnd.accepted = 0;
+        lg__x.dnd.action = None;
+        if (to) {
+            Atom atoms[LOGUIA_DRAG_TYPES + 3];
+            int n = lg__x_dnd_offer(atoms, LOGUIA_DRAG_TYPES + 3);
+            lg__x.dnd.to_version = version < 5 ? version : 5;
+            lg__x_dnd_send(to, lg__x.dnd.enter, ((long)lg__x.dnd.to_version << 24) | (n > 3 ? 1 : 0),
+                           n > 0 ? (long)atoms[0] : 0, n > 1 ? (long)atoms[1] : 0, n > 2 ? (long)atoms[2] : 0);
+        }
+    }
+    if (inside) {                       /* back over us: our own targets have it again */
+        lg__x.dnd.out = 0;
+        lg_drag_returned();
+        return;
+    }
+    if (to) lg__x_dnd_send(to, lg__x.dnd.position, 0, ((long)rx << 16) | (ry & 0xFFFF), (long)time,
+                           (long)(lg_drag_allows_move() ? lg__x.dnd.move : lg__x.dnd.copy));
+    lg__x.dnd.time = time;
+}
+static void lg__x_dnd_release(Time time) {
+    if (!lg__x.dnd.out) return;
+    if (lg__x.dnd.to && lg__x.dnd.accepted) {
+        lg__x_dnd_send(lg__x.dnd.to, lg__x.dnd.drop, 0, (long)time, 0, 0);
+        lg__x.dnd.finishing = 1;        /* it asks for the data, then says it is finished */
+    } else {
+        if (lg__x.dnd.to) lg__x_dnd_send(lg__x.dnd.to, lg__x.dnd.leave, 0, 0, 0, 0);
+        lg_drag_outside_done(0);
+        lg__x.dnd.to = None;
+    }
+    lg__x.dnd.out = 0;
+}
+/* another program asks for what we drag */
+static void lg__x_dnd_give(XSelectionRequestEvent *q) {
+    XEvent ev;
+    char *name = XGetAtomName(lg__x.dpy, q->target);
+    const void *data = 0;
+    int size = 0;
+    memset(&ev, 0, sizeof ev);
+    ev.xselection.type = SelectionNotify;
+    ev.xselection.requestor = q->requestor; ev.xselection.selection = q->selection;
+    ev.xselection.target = q->target; ev.xselection.time = q->time;
+    ev.xselection.property = q->property ? q->property : q->target;
+    if (q->target == lg__x.targets) {
+        Atom atoms[LOGUIA_DRAG_TYPES + 4];
+        int n = lg__x_dnd_offer(atoms + 1, LOGUIA_DRAG_TYPES + 3);
+        atoms[0] = lg__x.targets;
+        XChangeProperty(lg__x.dpy, q->requestor, ev.xselection.property, XA_ATOM, 32, PropModeReplace, (unsigned char *)atoms, n + 1);
+    } else {
+        if (name) data = lg_drag_data(name, &size);
+        if (!data && name && (lg__x_is_text(name) || !strcmp(name, "STRING"))) data = lg_drag_data("text/plain", &size);
+        if (data) XChangeProperty(lg__x.dpy, q->requestor, ev.xselection.property, q->target, 8, PropModeReplace, (const unsigned char *)data, size);
+        else ev.xselection.property = None;
+    }
+    if (name) XFree(name);
+    XSendEvent(lg__x.dpy, q->requestor, False, 0, &ev);
+}
+static int lg__x_dnd_message(XClientMessageEvent *m) {
+    Atom t = m->message_type;
+    if (t != lg__x.dnd.enter && t != lg__x.dnd.position && t != lg__x.dnd.leave && t != lg__x.dnd.drop && t != lg__x.dnd.status && t != lg__x.dnd.finished) return 0;
+    if (m->message_type == lg__x.dnd.enter) lg__x_dnd_enter(m);
+    else if (m->message_type == lg__x.dnd.position) lg__x_dnd_position(m);
+    else if (m->message_type == lg__x.dnd.leave) { if ((Window)m->data.l[0] == lg__x.dnd.from) { lg__x.dnd.from = 0; lg_input_drag_leave(); } }
+    else if (m->message_type == lg__x.dnd.drop) lg__x_dnd_drop(m);
+    else if (m->message_type == lg__x.dnd.status) {
+        if ((Window)m->data.l[0] == lg__x.dnd.to) { lg__x.dnd.accepted = (int)(m->data.l[1] & 1); lg__x.dnd.action = (Atom)m->data.l[4]; }
+    } else if (m->message_type == lg__x.dnd.finished) {
+        if ((Window)m->data.l[0] == lg__x.dnd.to && lg__x.dnd.finishing) {
+            int ok = lg__x.dnd.to_version < 5 || (m->data.l[1] & 1);
+            Atom a = lg__x.dnd.to_version >= 5 ? (Atom)m->data.l[2] : lg__x.dnd.action;
+            lg_drag_outside_done(ok ? (lg__x_action(a) ? lg__x_action(a) : LG_DROP_COPY) : 0);
+            lg__x.dnd.to = None;
+            lg__x.dnd.finishing = 0;
+        }
+    }
+    return 1;
+}
 static void lg__x_event(XEvent *ev) {
     lg__w.idle = 3;
     switch (ev->type) {
-    case ClientMessage: if ((Atom)ev->xclient.data.l[0] == lg__x.wm_delete) lg__w.open = 0; break;
+    case ClientMessage:
+        if (!lg__x_dnd_message(&ev->xclient) && (Atom)ev->xclient.data.l[0] == lg__x.wm_delete) lg__w.open = 0;
+        break;
     case ConfigureNotify:
         lg__x.moved = 1;
         if (ev->xconfigure.width != lg__w.w || ev->xconfigure.height != lg__w.h) lg__x_resize(ev->xconfigure.width, ev->xconfigure.height);
         break;
-    case MotionNotify: lg_input_mouse_pos((float)ev->xmotion.x / lg__w.scale, (float)ev->xmotion.y / lg__w.scale); break;
+    case MotionNotify:
+        lg_input_mouse_pos((float)ev->xmotion.x / lg__w.scale, (float)ev->xmotion.y / lg__w.scale);
+        if (ev->xmotion.state & Button1Mask) lg__x_dnd_motion(ev->xmotion.x_root, ev->xmotion.y_root, ev->xmotion.time);
+        break;
     case ButtonPress: case ButtonRelease: {
         int b = (int)ev->xbutton.button, down = ev->type == ButtonPress;
         lg_input_mouse_pos((float)ev->xbutton.x / lg__w.scale, (float)ev->xbutton.y / lg__w.scale);
         if (b == 4 || b == 5) { if (down) lg_input_scroll(0, b == 4 ? 1.0f : -1.0f); }      /* the wheel is buttons 4 and 5 */
         else if (b >= 1 && b <= 3) lg_input_mouse_button(b == 1 ? 0 : b == 3 ? 1 : 2, down);
+        if (b == 1 && !down) lg__x_dnd_release(ev->xbutton.time);
         break;
     }
     case KeyPress: {
@@ -176,7 +447,11 @@ static void lg__x_event(XEvent *ev) {
         lg_input_key(LG_KEY_CTRL, 0); lg_input_key(LG_KEY_SHIFT, 0);
         if (lg__x.ic) XUnsetICFocus(lg__x.ic);
         break;
-    case SelectionRequest: lg__x_give(&ev->xselectionrequest); break;
+    case SelectionRequest:
+        if (ev->xselectionrequest.selection == lg__x.dnd.selection) lg__x_dnd_give(&ev->xselectionrequest);
+        else lg__x_give(&ev->xselectionrequest);
+        break;
+    case SelectionNotify: if (ev->xselection.property == lg__x.dnd.got || (ev->xselection.selection == lg__x.dnd.selection)) lg__x_dnd_got(&ev->xselection); break;
     }
 }
 static void lg__x_set_clip(void *user, const char *text) {
@@ -242,6 +517,14 @@ static int lg__x_open(const char *title, int width, int height) {
     lg__x.utf8 = XInternAtom(d, "UTF8_STRING", False);
     lg__x.targets = XInternAtom(d, "TARGETS", False);
     lg__x.prop = XInternAtom(d, "LOGUIA_PASTE", False);
+    {
+        static const char *const names[12] = { "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop",
+            "XdndFinished", "XdndSelection", "XdndTypeList", "XdndActionCopy", "XdndActionMove", "LOGUIA_DROP" };
+        Atom *a = &lg__x.dnd.aware, version = 5;
+        int i;
+        for (i = 0; i < 12; i++) a[i] = XInternAtom(d, names[i], False);
+        XChangeProperty(d, lg__x.win, lg__x.dnd.aware, XA_ATOM, 32, PropModeReplace, (unsigned char *)&version, 1);    /* things can be dropped here */
+    }
     XSetWMProtocols(d, lg__x.win, &lg__x.wm_delete, 1);
     XStoreName(d, lg__x.win, title);
     if (lg__fixed_size) {               /* the same smallest and largest size: window managers then offer no resizing */
@@ -334,6 +617,7 @@ static int lg__x_begin_frame(void) {
 }
 static void lg__x_end_frame(unsigned int background_rgba) {
     lg__w_draw(background_rgba, lg__x.bgr);
+    lg__x_dnd_answer();
     XPutImage(lg__x.dpy, lg__x.win, lg__x.gc, lg__x.img, 0, 0, 0, 0, (unsigned int)lg__w.w, (unsigned int)lg__w.h);
     lg__x_ime();
     XFlush(lg__x.dpy);

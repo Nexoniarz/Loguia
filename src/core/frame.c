@@ -16,6 +16,7 @@ LGDEF void lg_shutdown(void) {
     LOGUIA_FREE(lg__c.own_pixels); LOGUIA_FREE(lg__c.own_pixels2); LOGUIA_FREE(lg__c.v); LOGUIA_FREE(lg__c.idx);
     LOGUIA_FREE(lg__c.cmds); LOGUIA_FREE(lg__c.cmd_layer);
     lg__ax_free();
+    lg__drag_clear();
     memset(&lg__c, 0, sizeof lg__c);
 }
 
@@ -85,15 +86,15 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->focus_seen = c->focus_keep = 0;
     c->in_bar = c->main_bar = 0;
     lg__dock_frame();
-    /* the window under the mouse is the top one that was shown last frame */
-    if (!c->active) {
+    /* the window under the mouse is the top one that was shown last frame (while dragging too: it is where things are dropped) */
+    if (!c->active || c->drag.on) {
         c->hover_win = 0;
         for (i = 0; i < LOGUIA_MAX_BOXES; i++) {
             lg__box *b = &c->boxes[i];
             if (b->id && b->is_window && b->last_frame == c->frame - 1 && lg__in(b->rect, c->mx, c->my) &&
                 (!c->hover_win || lg__level(b) > lg__level(c->hover_win))) c->hover_win = b;
         }
-        if (c->hover_win && c->mpressed[0] && !c->hover_win->is_popup && c->hover_win->z != c->top_z) {
+        if (!c->active && c->hover_win && c->mpressed[0] && !c->hover_win->is_popup && c->hover_win->z != c->top_z) {
             c->hover_win->z = ++c->top_z;
             if (c->hover_win->dock && lg__dock_root(c->hover_win->dock - 1)) c->docks[lg__dock_root(c->hover_win->dock - 1)].z = c->top_z;     /* its whole group comes up */
         }
@@ -154,6 +155,7 @@ LGDEF void lg_end_frame(void) {
     else if (c->nav_req < 0 || c->nav_wrap) c->nav_id = c->nav_last;
     if (c->nav_req || c->nav_wrap) { c->nav_arrived = c->nav_id; c->nav_scroll = 1; }
     c->popup_closed = 0;
+    lg__drag_end_frame();
     if (!c->mdown[0]) c->active = 0;
     if ((c->mpressed[0] && !c->focus_keep) || !c->focus_seen) c->focus = 0;
     c->wheel = 0;

@@ -10,7 +10,7 @@ static int lg__behavior(unsigned int id, lg__rect r, int *hovered, int *held) {
     c->item_id = id;
     c->item_pressed = c->item_key = 0;
     if (hov && c->mpressed[0] && !c->active) { c->active = id; c->item_pressed = 1; c->press_x = c->mx; c->press_y = c->my; }
-    if (c->active == id && c->mreleased[0]) clicked = hov;
+    if (c->active == id && c->mreleased[0]) clicked = hov && !(c->drag.on == 1 && c->drag.source == id);   /* dragged, not clicked */
     c->item_hovered = hov;
     if (hovered) *hovered = hov;
     if (held) *held = c->active == id && (c->mdown[0] || c->item_pressed);
