@@ -142,7 +142,8 @@ typedef struct lg_style {
     float scrollbar_size;
     float border;                       /* outline thickness, 0 for none */
     float rounding;                     /* corner radius, 0 for square corners */
-    float font_scale;                   /* 1 = the size the font was made for */
+    float font_scale;                   /* 1 = the size the font was made for; a loaded font draws its
+                                           characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
     lg_material material;               /* how parts are drawn (see lg_material) */
 } lg_style;
@@ -2217,24 +2218,29 @@ static int lg__tt_grow(lg__tt *f) {
         }
     return 1;
 }
-static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int cp) {
+/* A character drawn at another size than the font's (style.font_scale) is kept as its own glyph:
+   its key is the character with the size above it, in eighths (LG__ZOOM_SHIFT). */
+#define LG__ZOOM_SHIFT 21
+static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     lg__path p;
     lg_glyph g;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
+    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = key >> LG__ZOOM_SHIFT;
+    float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
     for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;      /* this font, or the ones behind it */
     if (!gid || !src || f->full) return 0;
     memset(&p, 0, sizeof p);
     memset(&g, 0, sizeof g);
-    p.k = f->pixels * f->scale / (float)src->units;
+    p.k = f->pixels * f->scale * zoom / (float)src->units;
     if (src->cff) lg__cff_outline(src, gid, &p);
     else { static const float id[6] = { 1, 0, 0, 1, 0, 0 }; lg__glyf_outline(src, gid, &p, id, 0); }
     for (i = 0; i < p.n; i++) {
         x0 = lg__min(x0, lg__min(p.seg[4 * i], p.seg[4 * i + 2])); x1 = lg__max(x1, lg__max(p.seg[4 * i], p.seg[4 * i + 2]));
         y0 = lg__min(y0, lg__min(p.seg[4 * i + 1], p.seg[4 * i + 3])); y1 = lg__max(y1, lg__max(p.seg[4 * i + 1], p.seg[4 * i + 3]));
     }
-    g.cp = cp;
+    g.cp = key;
     g.adv = (unsigned short)lg__floor((float)lg__t16(src, src->hmtx + 4 * (unsigned int)(gid < src->hmetrics ? gid : src->hmetrics - 1)) * p.k + 0.5f);
     if (p.n) {
         x0 = lg__floor(x0); y0 = lg__floor(y0);
@@ -2264,7 +2270,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int cp) {
         }
         g.x = (unsigned short)(f->pen_x + 1); g.y = (unsigned short)(f->pen_y + 1);
         g.w = (unsigned short)w; g.h = (unsigned short)h;
-        g.xo = (short)x0; g.yo = (short)(y0 + f->top);
+        g.xo = (short)x0; g.yo = (short)(y0 + lg__floor(f->top * zoom + 0.5f));
         f->pen_x += w + 2;
         if (h + 2 > f->row_h) f->row_h = h + 2;
     }
@@ -2393,11 +2399,23 @@ LGDEF void lg_set_pixel_scale(float scale) {
 #endif
     if (c->font.source && ((lg__tt *)c->font.source)->scale != c->pixel_scale) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
 }
+/* The size a loaded font draws its characters at, over its own: style.font_scale in eighths
+   (1 to 31 times). The built-in font is a fixed picture, so 1 for it. */
+static unsigned int lg__zoom_eighths(void) {
+    float z = lg__c.style.font_scale;
+    if (!lg__c.font.source || (z > 0.99f && z < 1.01f)) return 0;
+    z = lg__floor(z * 8 + 0.5f);
+    return z < 1 ? 1 : z > 255 ? 255 : (unsigned int)z;
+}
 /* font picture pixels to interface units */
-static float lg__fs(void) { return lg__c.style.font_scale / (lg__c.font.scale > 0 ? lg__c.font.scale : 1); }
+static float lg__fs(void) {
+    unsigned int z = lg__zoom_eighths();
+    return lg__c.style.font_scale / (lg__c.font.scale > 0 ? lg__c.font.scale : 1) / (z ? (float)z / 8 : 1);
+}
 
 static const lg_glyph *lg__find_glyph(unsigned int cp) {
     int lo = 0, hi = lg__c.font.glyph_count - 1;
+    cp |= lg__zoom_eighths() << LG__ZOOM_SHIFT;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         unsigned int m = lg__c.font.glyphs[mid].cp;
@@ -2449,7 +2467,9 @@ static float lg__text_w(const char *s, const char *end) {
     }
     return w * lg__fs();
 }
-static float lg__line_h(void) { return lg__floor(lg__c.font.line_height * lg__fs() + 0.5f); }
+static float lg__line_h(void) {         /* the font's line height is at its own size */
+    return lg__floor(lg__c.font.line_height * lg__c.style.font_scale / (lg__c.font.scale > 0 ? lg__c.font.scale : 1) + 0.5f);
+}
 LGDEF float lg_text_width(const char *text) { return lg__text_w(text, text + strlen(text)); }
 LGDEF float lg_line_height(void) { return lg__line_h(); }
 
