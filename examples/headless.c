@@ -321,6 +321,12 @@ static void newer(const char *dir) {
         CHECK(px[(4 * 40 + 4) * 4 + 3] < 60);                                       /* the corner is round */
     }
 
+    /* the state of a key */
+    lg_input_key(LG_KEY_SHIFT, 1);
+    CHECK(lg_key_down(LG_KEY_SHIFT) && !lg_key_down(LG_KEY_CTRL) && !lg_key_down(-1));
+    lg_input_key(LG_KEY_SHIFT, 0);
+    CHECK(!lg_key_down(LG_KEY_SHIFT));
+
     /* the state of a mouse button, seen while a frame is described */
     lg_input_mouse_button(0, 1);
     lg_begin_frame(W, H, 1.0f / 60);
@@ -628,7 +634,7 @@ static char v06_secret[32], v06_copied[32];
 static float v06_w;
 static void v06_copy(void *user, const char *text) { (void)user; strncpy(v06_copied, text, sizeof v06_copied - 1); }
 static char v06_name[32];
-static int v06_focus_name;
+static int v06_focus_name, v06_keep, v06_entered;
 static void v06_ui(void) {
     lg_begin_frame(W, H, 1.0f / 60);
     if (lg_begin("##v06", 0, 0, W, H, LG_WINDOW_FILL | LG_WINDOW_NO_TITLE)) {
@@ -636,7 +642,8 @@ static void v06_ui(void) {
         lg_set_next_width(300);
         lg_input_password("##v06pass", "Password", v06_secret, sizeof v06_secret);
         if (v06_focus_name) { lg_set_keyboard_focus_here(); v06_focus_name = 0; }
-        lg_input_text("##v06name", v06_name, sizeof v06_name);
+        if (v06_keep) lg_set_next_edit_flags(LG_EDIT_KEEP_FOCUS);
+        if (lg_input_text("##v06name", v06_name, sizeof v06_name) & LG_INPUT_ENTER) v06_entered++;
         lg_end();
     }
     lg_end_frame();
@@ -665,6 +672,14 @@ static void v06(const char *dir) {
     v06_focus_name = 1; v06_ui(); v06_ui();                  /* the keyboard goes to the name field */
     lg_input_char('x'); v06_ui();
     CHECK(strcmp(v06_name, "x") == 0 && strcmp(v06_secret, "hunter2") == 0);
+    v06_keep = 1;                                            /* a search box: Enter keeps the keyboard */
+    lg_input_key(LG_KEY_ENTER, 1); v06_ui(); lg_input_key(LG_KEY_ENTER, 0); v06_ui();
+    lg_input_char('y'); v06_ui();
+    CHECK(v06_entered == 1 && strcmp(v06_name, "xy") == 0);
+    v06_keep = 0;                                            /* an ordinary field lets it go */
+    lg_input_key(LG_KEY_ENTER, 1); v06_ui(); lg_input_key(LG_KEY_ENTER, 0); v06_ui();
+    lg_input_char('z'); v06_ui();
+    CHECK(v06_entered == 2 && strcmp(v06_name, "xy") == 0);
     lg_set_clipboard(0, 0, 0);
 }
 

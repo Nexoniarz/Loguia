@@ -216,6 +216,7 @@ LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Un
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
 LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
+LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
    text is shown at the caret: pass it here, with the caret as a byte offset into it, and NULL
    or "" when the composing ends. The finished text arrives through lg_input_char as usual.
@@ -349,7 +350,8 @@ enum {
     LG_EDIT_WRAP            = 1,     /* long lines are folded to the width of the editor */
     LG_EDIT_READ_ONLY       = 2,     /* the text can be selected and copied, not changed */
     LG_EDIT_NO_LINE_NUMBERS = 4,
-    LG_EDIT_PASSWORD        = 8      /* one-line fields: every character shows as a dot, nothing is copied */
+    LG_EDIT_PASSWORD        = 8,     /* one-line fields: every character shows as a dot, nothing is copied */
+    LG_EDIT_KEEP_FOCUS      = 16     /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
 };
 
 LGDEF void lg_text(const char *text);
@@ -365,6 +367,8 @@ LGDEF int lg_checkbox(const char *label, int *value);                /* 1 when c
 LGDEF int lg_slider(const char *label, float *value, float lo, float hi);
 LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi);
 LGDEF int lg_input_text(const char *label, char *buffer, int capacity);   /* LG_INPUT_* bits */
+/* LG_EDIT_* flags for the next text field only: lg_set_next_edit_flags(LG_EDIT_KEEP_FOCUS). */
+LGDEF void lg_set_next_edit_flags(int flags);
 /* The same, showing hint in a quiet colour while the field is empty: "Search", "Your name". */
 LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, int capacity);
 /* A field for a password: the text shows as dots, it cannot be copied or cut, and no undo copy
@@ -1425,6 +1429,7 @@ typedef struct {
     lg__box *box, *win, *hover_win, *scroll_box;
     int top_z, layer;
     float next_w, next_h;
+    int next_edit_flags;            /* lg_set_next_edit_flags */
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
     const char *edit_hint;
@@ -3147,6 +3152,7 @@ LGDEF void lg_set_clipboard(const char *(*get)(void *), void (*set)(void *, cons
 }
 LGDEF int lg_wants_mouse(void) { return lg__c.hover_win != 0 || lg__c.active != 0; }
 LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show || lg__c.npopups > 0; }
+LGDEF int lg_key_down(int key) { return key >= 0 && key < LG_KEY_COUNT && lg__c.key_down[key]; }
 LGDEF void lg_set_keyboard_nav(int on) { lg__c.nav_off = !on; if (!on) lg__c.nav_show = 0; }
 
 static void lg__close_popups(int keep) {
@@ -3363,6 +3369,7 @@ LGDEF void lg_same_line(void) { if (lg__c.box && lg__c.box->lay.has_item) lg__c.
 LGDEF void lg_set_next_width(float w) { lg__c.next_w = w; }
 LGDEF void lg_set_keyboard_focus_here(void) { lg__c.nav_take = 1; lg__c.nav_req = 0; }
 LGDEF void lg_set_next_height(float h) { lg__c.next_h = h; }
+LGDEF void lg_set_next_edit_flags(int flags) { lg__c.next_edit_flags = flags; }
 LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y; lg__c.has_next_pos = 1; }
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }
 LGDEF void lg_indent(float w) { if (lg__c.box) lg__c.box->lay.indent += w > 0 ? w : lg__c.style.indent; }
@@ -4600,7 +4607,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             c->undo_kind = 0; result |= LG_INPUT_CHANGED;
         }
         len = (int)strlen(buf);
-        if (!multi && !by_key && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) { result |= LG_INPUT_ENTER; c->focus = 0; }
+        if (!multi && !by_key && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) { result |= LG_INPUT_ENTER; if (!(flags & LG_EDIT_KEEP_FOCUS)) c->focus = 0; }
         if (c->key_pressed[LG_KEY_ESCAPE]) c->focus = 0;
     }
 
@@ -4701,18 +4708,20 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     lg__ring(multi ? b->rect : r);
     return result;
 }
-LGDEF int lg_input_text(const char *label, char *buf, int cap) { return lg__edit(lg__id(label), label, buf, cap, 0, 0, 0, 0); }
+/* the flags lg_set_next_edit_flags asked for, once */
+static int lg__next_edit_flags(void) { int f = lg__c.next_edit_flags; lg__c.next_edit_flags = 0; return f; }
+LGDEF int lg_input_text(const char *label, char *buf, int cap) { return lg__edit(lg__id(label), label, buf, cap, lg__next_edit_flags(), 0, 0, 0); }
 LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buf, int cap) {
     int result;
     lg__c.edit_hint = hint;
-    result = lg__edit(lg__id(label), label, buf, cap, 0, 0, 0, 0);
+    result = lg__edit(lg__id(label), label, buf, cap, lg__next_edit_flags(), 0, 0, 0);
     lg__c.edit_hint = 0;
     return result;
 }
 LGDEF int lg_input_password(const char *label, const char *hint, char *buf, int cap) {
     int result;
     lg__c.edit_hint = hint;
-    result = lg__edit(lg__id(label), label, buf, cap, LG_EDIT_PASSWORD, 0, 0, 0);
+    result = lg__edit(lg__id(label), label, buf, cap, LG_EDIT_PASSWORD | lg__next_edit_flags(), 0, 0, 0);
     lg__c.edit_hint = 0;
     return result;
 }
