@@ -155,6 +155,12 @@ Tab and Shift+Tab (or Up and Down) walk through the widgets, Enter or Space pres
 ## Make it yours
 
 - **Look**: `lg_get_style()` returns every colour and size: padding, spacing, indent, borders, corner rounding, font scale. `lg_style_dark()` and `lg_style_light()` are starting points. Colours are written `0xRRGGBBAA`.
+- **Materials and style packs**: `lg_get_style()->material` says how parts are drawn: an outline, a bevel (light along the top, shade along the bottom), a sheen over faces, fields sunk in, the shadow raised parts cast, pill-round ends, hard 3D edges, and `motion`: how long popups and menus take to unroll and hover takes to fade. Every widget follows it. All zero is the plain look. Three ready looks live in `styles/`, one header each, included after `loguia.h` (their code comes with `LOGUIA_IMPLEMENTATION`, as for `loguia.h`):
+  - `styles/icyus.h`: `lg_style_icyus(dark, brand)`, cool and glassy, with crisp corners, bevels and a sheen of the brand colour;
+  - `styles/soft.h`: `lg_style_soft(dark, brand)`, flat and friendly, with pill buttons in a tint of the brand colour;
+  - `styles/classic.h`: `lg_style_classic(dark)`, grey faces with hard 3D edges and square corners, as on desktops of the late nineties.
+
+  Each sets the sizes, the colours and the material; change any of them after. `brand` is a colour like `0x80C0DFFF`, or 0 for the pack's own.
 - **HiDPI**: `lg_set_pixel_scale(1.5)` keeps text and curves sharp on scaled screens. The window and GLFW modules set it themselves.
 - **Memory**: `LOGUIA_MALLOC`, `LOGUIA_REALLOC`, `LOGUIA_FREE`.
 - **Size**: `LOGUIA_NO_DEFAULT_FONT`, `LOGUIA_NO_FONT_2X` and `LOGUIA_NO_STDIO` leave parts out; `LOGUIA_STATIC` keeps everything private to one file.

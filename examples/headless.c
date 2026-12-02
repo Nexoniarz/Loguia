@@ -7,6 +7,9 @@
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
 #include "../loguia.h"
+#include "../styles/icyus.h"
+#include "../styles/soft.h"
+#include "../styles/classic.h"
 #include "demo_ui.h"
 
 #include <stdio.h>
@@ -705,6 +708,67 @@ static void v06(const char *dir) {
     lg_set_clipboard(0, 0, 0);
 }
 
+/* style packs: the same few parts in each look, with a menu open */
+static char sty_text[64] = "Some text";
+static int sty_check = 1, sty_pick = 1;
+static float sty_value = 40;
+static int sty_menu_open;
+static void sty_ui(float x0) {
+    static const char *const items[3] = {"Small", "Medium", "Large"};
+    lg_begin_frame(W, H, 1.0f / 60);
+    if (lg_begin("Style##sty", x0, 20, 340, 300, LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE)) {
+        lg_button("Restore defaults");
+        lg_same_line();
+        lg_button("Done");
+        lg_checkbox("Show titles", &sty_check);
+        lg_input_text("Name", sty_text, sizeof sty_text);
+        lg_slider("Size", &sty_value, 0, 100);
+        lg_combo("Kind", &sty_pick, items, 3);
+        lg_progress(0.6f, "60%");
+        if (sty_menu_open) { lg_open_popup_at("##stymenu", x0 + 120, 60); sty_menu_open = 0; }
+        if (lg_begin_popup("##stymenu")) {
+            lg_menu_item("New tab", "Ctrl+T", 0);
+            lg_menu_item("New window", "Ctrl+N", 0);
+            lg_separator();
+            lg_menu_item("Settings", 0, 1);
+            lg_end_popup();
+        }
+        lg_end();
+    }
+    lg_end_frame();
+}
+static void styles(const char *dir) {
+    int look, dark, i;
+    char name[64];
+    /* the plain looks keep no material */
+    lg_style_icyus(1, 0);
+    lg_style_dark();
+    CHECK(lg_get_style()->material.lift == 0 && lg_get_style()->material.outline == 0 && !lg_get_style()->material.bevel);
+    for (look = 0; look < 3; look++) {
+        for (dark = 0; dark < 2; dark++) {
+            if (look == 0) lg_style_icyus(dark, 0);
+            else if (look == 1) lg_style_soft(dark, 0);
+            else lg_style_classic(dark);
+            lg_close_popups();
+            sty_menu_open = 1;
+            for (i = 0; i < 40; i++) sty_ui(20);
+            CHECK(lg_overlay_rect(0, 0, 0, 0));                 /* the menu is open */
+            snprintf(name, sizeof name, "19-style-%s-%s", look == 0 ? "icyus" : look == 1 ? "soft" : "classic", dark ? "dark" : "light");
+            shot(dir, name);
+        }
+    }
+    /* with motion, a menu unrolls: the next frame is wanted until it is fully open */
+    lg_style_icyus(1, 0);
+    lg_close_popups();
+    sty_menu_open = 1;
+    sty_ui(20); sty_ui(20); sty_ui(20);
+    CHECK(lg_wants_frame());
+    for (i = 0; i < 30; i++) sty_ui(20);
+    CHECK(!lg_wants_frame());
+    lg_close_popups();
+    lg_style_dark();
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -854,6 +918,7 @@ int main(int argc, char **argv) {
 
     v05(dir);
     v06(dir);
+    styles(dir);
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }

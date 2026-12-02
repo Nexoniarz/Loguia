@@ -113,6 +113,26 @@ enum {
     LG_COL_COUNT
 };
 
+/* How parts are drawn: the "material" of a look. All zero (what lg_style_dark and lg_style_light
+   give) is Loguia's plain look: flat faces. A look of your own, or one of the style packs in
+   styles/ (Icyus, Soft, Classic), fills it in, and every button, field, check box, slider,
+   list, menu, popup and tooltip follows. Colours are 0xRRGGBBAA; 0 means none. */
+typedef struct lg_material {
+    unsigned int outline;       /* a line just outside raised parts and fields */
+    unsigned int edge;          /* the line on a raised part's own edge */
+    unsigned int highlight;     /* light along the top inside edge of raised parts */
+    unsigned int lowlight;      /* shade along the bottom inside edge of raised parts */
+    unsigned int sheen_top;     /* laid over raised faces: this at the top ... */
+    unsigned int sheen_bottom;  /* ... fading to this at the bottom */
+    unsigned int inset;         /* shade inside fields, from their top edge down: they look sunk in */
+    unsigned int ledge;         /* a light line under fields: the lip of the hole they sit in */
+    float lift;                 /* how far the shadow under raised parts reaches, 0 for none */
+    float press;                /* how far a held button's face and text sink, in pixels */
+    int bevel;                  /* 1: hard 3D edges, highlight top and left, lowlight bottom and right */
+    int pill;                   /* 1: buttons and fields fully round at their ends */
+    float motion;               /* seconds popups and menus take to open and hover takes to fade, 0: at once */
+} lg_material;
+
 typedef struct lg_style {
     unsigned int colors[LG_COL_COUNT];  /* 0xRRGGBBAA */
     float padding_x, padding_y;         /* space inside a widget, around its text */
@@ -124,6 +144,7 @@ typedef struct lg_style {
     float rounding;                     /* corner radius, 0 for square corners */
     float font_scale;                   /* 1 = the size the font was made for */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
+    lg_material material;               /* how parts are drawn (see lg_material) */
 } lg_style;
 
 LGDEF lg_style *lg_get_style(void);
@@ -1423,6 +1444,7 @@ typedef struct {
     unsigned int popups[LOGUIA_MAX_POPUPS], popup_nav[LOGUIA_MAX_POPUPS], popup_closed;
     float popup_x[LOGUIA_MAX_POPUPS], popup_y[LOGUIA_MAX_POPUPS], popup_min_w[LOGUIA_MAX_POPUPS];
     int popup_seen[LOGUIA_MAX_POPUPS], npopups, pdepth;
+    double popup_shown[LOGUIA_MAX_POPUPS];     /* when it was first drawn: it unrolls from then */
     lg__saved saved[LOGUIA_MAX_POPUPS];
     lg__table table;
     unsigned int click_id;
@@ -1550,6 +1572,7 @@ static void lg__metrics(void) {
     lg_style *s = &lg__c.style;
     s->padding_x = 8; s->padding_y = 4; s->spacing_x = 8; s->spacing_y = 6;
     s->window_padding = 10; s->indent = 18; s->scrollbar_size = 10; s->border = 1; s->rounding = 4; s->shadow = 10;
+    memset(&s->material, 0, sizeof s->material);        /* the plain look */
     if (s->font_scale <= 0) s->font_scale = 1;
 }
 LGDEF void lg_style_dark(void) {
@@ -2743,6 +2766,69 @@ LGDEF void lg_draw_shadow(float x, float y, float w, float h, float rad, float s
     rad = lg__min(rad, lg__min(w, h) / 2);
     lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
 }
+/* ---- the material: how raised parts and fields are drawn (see lg_material) */
+
+static float lg__anim_key(unsigned int key, float target, float seconds);
+/* how hot a widget is, 0 to 1: it follows the mouse at once, or fades with the material's motion */
+static float lg__hot(unsigned int id, int hot) {
+    float m = lg__c.style.material.motion;
+    if (m <= 0) return hot ? 1.0f : 0.0f;
+    return lg__anim_key(lg__hash("#hot", 4, id), hot ? 1.0f : 0.0f, m);
+}
+/* the corner radius of a part h tall: the style's, or half its height for a pill */
+static float lg__part_round(float h) {
+    return lg__c.style.material.pill ? lg__floor(h / 2) : lg__c.style.rounding;
+}
+/* the four edges of a box, each a line t thick: a, the top and left; b, the bottom and right */
+static void lg__bevel_lines(lg__rect r, float t, unsigned int a, unsigned int b) {
+    if (a & 255) { lg__fill(lg__r(r.x, r.y, r.w, t), a); lg__fill(lg__r(r.x, r.y + t, t, r.h - t), a); }
+    if (b & 255) { lg__fill(lg__r(r.x, r.y + r.h - t, r.w, t), b); lg__fill(lg__r(r.x + r.w - t, r.y, t, r.h - t), b); }
+}
+/* a raised part: a button's face, a popup, a tooltip. held: pressed in. lift: its shadow's reach */
+static void lg__raised_lift(lg__rect r, unsigned int fill, float rad, int held, float lift) {
+    lg_material *m = &lg__c.style.material;
+    float bd = lg__max(lg__c.style.border, 1), in;
+    rad = lg__min(rad, lg__min(r.w, r.h) / 2);
+    if (lift > 0 && !held)
+        lg_draw_shadow(r.x, r.y + lift * 0.35f, r.w, r.h, rad, lift, lg__col(LG_COL_SHADOW));
+    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
+    lg__fill_round(r, fill, rad, 15);
+    if (m->bevel) {                 /* hard edges: light from the top left, pressed the other way round */
+        lg__bevel_lines(r, 1, held ? m->outline : m->highlight, held ? m->highlight : m->outline);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, held ? m->lowlight : 0, held ? 0 : m->lowlight);
+        return;
+    }
+    if ((m->sheen_top & 255) || (m->sheen_bottom & 255))
+        lg_draw_rounded_gradient(r.x, r.y, r.w, r.h, rad, held ? m->sheen_bottom : m->sheen_top, held ? m->sheen_top : m->sheen_bottom);
+    in = lg__floor(rad * 0.6f) + bd;
+    if ((m->highlight & 255) && !held && r.w > 2 * in) lg__fill(lg__r(r.x + in, r.y + bd, r.w - 2 * in, 1), m->highlight);
+    if ((m->lowlight & 255) && !held && r.w > 2 * in) lg__fill(lg__r(r.x + in, r.y + r.h - bd - 1, r.w - 2 * in, 1), m->lowlight);
+    if (m->edge & 255) lg__outline_round(r, lg__c.style.border > 0 ? lg__c.style.border : 1, m->edge, rad, 15);
+}
+static void lg__raised(lg__rect r, unsigned int fill, float rad, int held) {
+    lg__raised_lift(r, fill, rad, held, lg__c.style.material.lift);
+}
+/* a sunken part: a text field, a check box, a slider's groove. The caller draws its edge line. */
+static void lg__sunken(lg__rect r, unsigned int fill, float rad) {
+    lg_material *m = &lg__c.style.material;
+    rad = lg__min(rad, lg__min(r.w, r.h) / 2);
+    if (m->bevel) {                 /* hard edges, shaded the other way round from a button */
+        lg__fill(r, fill);
+        lg__bevel_lines(r, 1, m->lowlight, m->highlight);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, m->outline, 0);
+        return;
+    }
+    if (m->ledge & 255) lg__fill_round(lg__r(r.x, r.y + 1, r.w, r.h), m->ledge, rad, 15);
+    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
+    lg__fill_round(r, fill, rad, 15);
+    if (m->inset & 255) lg_draw_rounded_gradient(r.x, r.y, r.w, lg__min(r.h, 10), lg__min(rad, 5), m->inset, m->inset & 0xFFFFFF00u);
+}
+/* the edge line of a field, unless hard bevelled edges have drawn it already */
+static void lg__field_edge(lg__rect r, float rad, unsigned int col) {
+    if (!lg__c.style.material.bevel) lg__outline_round(r, lg__c.style.border, col, rad, 15);
+    else if (col == lg__col(LG_COL_ACCENT)) lg__outline(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, col);
+}
+
 /* how many straight pieces make a round edge look round: about one every 3 pixels */
 static int lg__arc_steps(float radius, float turn) {
     int n = (int)(radius * (turn < 0 ? -turn : turn) / 3) + 1;
@@ -2784,8 +2870,11 @@ LGDEF void lg_mouse(float *x, float *y) { if (x) *x = lg__c.mx; if (y) *y = lg__
 LGDEF float lg_mouse_wheel(void) { return lg__c.wheel; }
 LGDEF int lg_wants_frame(void) { return lg__c.again; }
 
+static float lg__anim_key(unsigned int key, float target, float seconds);
 LGDEF float lg_anim(const char *id, float target, float seconds) {
-    unsigned int key = lg__hash("#anim", 5, lg__id(id));
+    return lg__anim_key(lg__hash("#anim", 5, lg__id(id)), target, seconds);
+}
+static float lg__anim_key(unsigned int key, float target, float seconds) {
     int bits, *slot;
     float value;
     memcpy(&bits, &target, sizeof bits);
@@ -3690,6 +3779,7 @@ static void lg__open_popup(unsigned int id, float x, float y, float min_w) {
     if (d >= LOGUIA_MAX_POPUPS) return;
     lg__close_popups(d);
     c->popups[d] = id; c->popup_x[d] = x; c->popup_y[d] = y; c->popup_min_w[d] = min_w;
+    c->popup_shown[d] = -1;
     c->popup_seen[d] = c->frame;
     c->popup_nav[d] = c->nav_id;        /* the keyboard comes back here when the popup closes */
     c->npopups = d + 1;
@@ -3722,7 +3812,7 @@ static int lg__begin_popup(unsigned int id) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     int d = c->pdepth, is_new, fresh;
-    float pad = s->padding_y + 2, bd = s->border, w, h, max_h;
+    float pad = s->padding_y + 2, bd = s->border, w, h, max_h, unroll;
     lg__saved *sv;
     lg__box *b;
     if (d >= c->npopups || c->popups[d] != id) return 0;
@@ -3750,9 +3840,20 @@ static int lg__begin_popup(unsigned int id) {
     sv->item_hovered = c->item_hovered; sv->item_pressed = c->item_pressed; sv->item_key = c->item_key;
     c->win = b;
     c->layer = b->z;
-    lg__push_clip_raw(fresh ? lg__r(0, 0, 0, 0) : lg__r(0, 0, c->w, c->h));
+    /* With the material's motion it unrolls downward from its top edge as it opens. */
+    unroll = 1;
+    if (!fresh && s->material.motion > 0) {
+        if (c->popup_shown[d] < 0) c->popup_shown[d] = c->time;
+        unroll = (float)((c->time - c->popup_shown[d]) / s->material.motion);
+        if (unroll < 1) c->again = 1;
+        unroll = 1 - lg__clamp(unroll, 0, 1);
+        unroll = 1 - unroll * unroll * unroll;      /* fast at first, settling softly */
+    }
+    lg__push_clip_raw(fresh ? lg__r(0, 0, 0, 0)
+                            : unroll < 1 ? lg__r(0, 0, c->w, lg__floor(b->rect.y + 2 + (b->rect.h + s->shadow) * unroll))
+                                         : lg__r(0, 0, c->w, c->h));
     if (s->shadow > 0) lg_draw_shadow(b->rect.x, b->rect.y + s->shadow * 0.25f, b->rect.w, b->rect.h, s->rounding, s->shadow, lg__col(LG_COL_SHADOW));
-    lg__fillr(b->rect, lg__col(LG_COL_WINDOW));
+    lg__raised_lift(b->rect, lg__col(LG_COL_WINDOW), s->rounding, 0, 0);
     lg__box_begin(b, lg__r(b->rect.x + bd, b->rect.y + bd, b->rect.w - 2 * bd, b->rect.h - 2 * bd), 0);
     c->pdepth++;
     return 1;
@@ -3801,8 +3902,8 @@ LGDEF void lg_tooltip(const char *text) {
         lg__add_overlay(lg__r(x - sh, y - sh * 0.75f, w + 2 * sh, h + 2 * sh));
         lg_draw_shadow(x, y + sh * 0.25f, w, h, s->rounding, sh, lg__col(LG_COL_SHADOW));
     }
-    lg__fillr(lg__r(x, y, w, h), lg__col(LG_COL_WINDOW));
-    lg__outliner(lg__r(x, y, w, h), s->border, lg__col(LG_COL_BORDER));
+    lg__raised_lift(lg__r(x, y, w, h), lg__col(LG_COL_WINDOW), s->rounding, 0, 0);
+    if (!s->material.bevel) lg__outliner(lg__r(x, y, w, h), s->border, lg__col(LG_COL_BORDER));
     for (p = text, y += s->padding_y;; p = e + 1, y += lh) {
         e = strchr(p, '\n');
         if (!e) e = p + strlen(p);
@@ -4008,10 +4109,13 @@ LGDEF int lg_button(const char *label) {
     const char *e = lg__label_end(label);
     float tw = lg__text_w(label, e);
     lg__rect r = lg__place(lg__width(tw + 2 * s->padding_x), lg__line_h() + 2 * s->padding_y);
-    int hov, held, clicked = lg__widget(lg__id(label), r, &hov, &held);
-    lg__fillr(r, lg__col(held && hov ? LG_COL_BUTTON_ACTIVE : hov ? LG_COL_BUTTON_HOVER : LG_COL_BUTTON));
+    unsigned int id = lg__id(label);
+    int hov, held, clicked = lg__widget(id, r, &hov, &held), down = held && hov;
+    float hot = lg__hot(id, hov || held), sink = down ? s->material.press : 0;
+    lg__raised(r, down ? lg__col(LG_COL_BUTTON_ACTIVE) : lg_mix(lg__col(LG_COL_BUTTON), lg__col(LG_COL_BUTTON_HOVER), hot),
+               lg__part_round(r.h), down);
     lg__push_clip(r);
-    lg__text(r.x + lg__max(s->padding_x, (r.w - tw) / 2), r.y + lg__floor((r.h - lg__line_h()) / 2), label, e, lg__col(LG_COL_TEXT));
+    lg__text(r.x + lg__max(s->padding_x, (r.w - tw) / 2), r.y + lg__floor((r.h - lg__line_h()) / 2) + sink, label, e, lg__col(LG_COL_TEXT));
     lg__pop_clip();
     lg__ring(r);
     return clicked;
@@ -4022,10 +4126,12 @@ LGDEF int lg_checkbox(const char *label, int *value) {
     const char *e = lg__label_end(label);
     float size = lg__line_h(), rad = lg__min(s->rounding, 3);
     lg__rect r = lg__place(size + (e > label ? s->spacing_x + lg__text_w(label, e) : 0), size), box = lg__r(r.x, r.y, size, size);
-    int hov, clicked = lg__widget(lg__id(label), r, &hov, 0);
+    unsigned int id = lg__id(label);
+    int hov, clicked = lg__widget(id, r, &hov, 0);
+    float hot = lg__hot(id, hov);
     if (clicked) *value = !*value;
-    lg__fill_round(box, lg__col(hov ? LG_COL_FRAME_HOVER : LG_COL_FRAME), rad, 15);
-    lg__outline_round(box, s->border, lg__col(hov ? LG_COL_ACCENT : LG_COL_BORDER), rad, 15);
+    lg__sunken(box, lg_mix(lg__col(LG_COL_FRAME), lg__col(LG_COL_FRAME_HOVER), hot), rad);
+    lg__field_edge(box, rad, lg_mix(lg__col(LG_COL_BORDER), lg__col(LG_COL_ACCENT), hot));
     if (*value) lg__icon(0x2713, box.x, box.y, size, lg__col(LG_COL_ACCENT));
     lg__text(r.x + size + s->spacing_x, r.y, label, e, lg__col(LG_COL_TEXT));
     lg__ring(box);
@@ -4122,10 +4228,13 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     t = hi != lo ? lg__clamp((*value - lo) / (hi - lo), 0, 1) : 0;
     /* the handle stays inside the frame, so its corners never stick out of the frame's round ones */
     knob = lg__r(r.x + in + lg__floor(t * lg__max(span, 0)), r.y + in, grab, r.h - 2 * in);
-    lg__fillr(r, lg__col(hov || held ? LG_COL_FRAME_HOVER : LG_COL_FRAME));
+    lg__sunken(r, lg__col(hov || held ? LG_COL_FRAME_HOVER : LG_COL_FRAME), s->rounding);
     lg__fill_round(lg__r(r.x, r.y, knob.x + grab / 2 - r.x, r.h), (lg__col(LG_COL_ACCENT) & 0xFFFFFF00u) | 0x50, s->rounding, 9);   /* the filled part, see-through */
-    lg__fill_round(knob, lg__col(LG_COL_ACCENT), lg__max(0, s->rounding - in), 15);
-    lg__outliner(r, s->border, lg__col(held ? LG_COL_ACCENT : LG_COL_BORDER));
+    if (s->material.bevel || (s->material.sheen_top & 255) || (s->material.highlight & 255))
+        lg__raised_lift(knob, lg__col(LG_COL_ACCENT), lg__max(0, s->rounding - in), held, 0);
+    else
+        lg__fill_round(knob, lg__col(LG_COL_ACCENT), lg__max(0, s->rounding - in), 15);
+    lg__field_edge(r, s->rounding, lg__col(held ? LG_COL_ACCENT : LG_COL_BORDER));
     n = lg__ftoa(*value, whole ? 0 : 2, buf);
     lg__push_clip(r);
     lg__text(r.x + (r.w - lg__text_w(buf, buf + n)) / 2, r.y + s->padding_y, buf, buf + n, lg__col(LG_COL_TEXT));
@@ -4145,9 +4254,10 @@ LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi) {
 LGDEF void lg_progress(float fraction, const char *text) {
     lg_style *s = &lg__c.style;
     lg__rect r = lg__place(lg__width(0), lg__line_h() + 2 * s->padding_y);
-    lg__fillr(r, lg__col(LG_COL_FRAME));
-    lg__fillr(lg__r(r.x, r.y, lg__floor(r.w * lg__clamp(fraction, 0, 1)), r.h), lg__col(LG_COL_ACCENT));
-    lg__outliner(r, s->border, lg__col(LG_COL_BORDER));
+    lg__sunken(r, lg__col(LG_COL_FRAME), lg__part_round(r.h));
+    if (fraction > 0) lg__raised_lift(lg__r(r.x, r.y, lg__max(lg__floor(r.w * lg__clamp(fraction, 0, 1)), lg__min(r.w, 2 * lg__part_round(r.h))), r.h),
+                                      lg__col(LG_COL_ACCENT), lg__part_round(r.h), 0, 0);
+    lg__field_edge(r, lg__part_round(r.h), lg__col(LG_COL_BORDER));
     if (text) {
         lg__push_clip(r);
         lg__text(r.x + (r.w - lg_text_width(text)) / 2, r.y + s->padding_y, text, text + strlen(text), lg__col(LG_COL_TEXT));
@@ -4327,8 +4437,8 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     int hov, open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid, pressed;
     lg__widget(id, r, &hov, 0);
     pressed = c->item_pressed || c->item_key;
-    lg__fillr(r, lg__col(hov || open ? LG_COL_FRAME_HOVER : LG_COL_FRAME));
-    lg__outliner(r, s->border, lg__col(open ? LG_COL_ACCENT : LG_COL_BORDER));
+    lg__sunken(r, lg_mix(lg__col(LG_COL_FRAME), lg__col(LG_COL_FRAME_HOVER), lg__hot(id, hov || open)), lg__part_round(r.h));
+    lg__field_edge(r, lg__part_round(r.h), lg__col(open ? LG_COL_ACCENT : LG_COL_BORDER));
     lg__push_clip(lg__r(r.x, r.y, r.w - r.h, r.h));
     lg__text(r.x + s->padding_x, r.y + s->padding_y, preview, preview + strlen(preview), lg__col(LG_COL_TEXT));
     lg__pop_clip();
@@ -4680,8 +4790,9 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     scroll = focused ? lg__floor(c->edit_scroll) : 0;
 
     if (!multi) {
-        lg__fillr(r, lg__col(hov || focused ? LG_COL_FRAME_HOVER : LG_COL_FRAME));
-        lg__outliner(r, s->border, lg__col(focused ? LG_COL_ACCENT : LG_COL_BORDER));
+        float hot = lg__hot(id, hov || focused), rad = lg__part_round(r.h);
+        lg__sunken(r, lg_mix(lg__col(LG_COL_FRAME), lg__col(LG_COL_FRAME_HOVER), hot), rad);
+        lg__field_edge(r, rad, focused ? lg__col(LG_COL_ACCENT) : lg_mix(lg__col(LG_COL_BORDER), lg__col(LG_COL_ACCENT), hot * 0.4f));
     }
     cl = lg__clip();
     if (gutter > 0) {       /* line numbers: one for every line, not for the folded pieces of a line */
