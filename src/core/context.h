@@ -1,0 +1,176 @@
+typedef struct { float x, y, w, h; } lg__rect;
+
+typedef struct {
+    float x0, x1;                   /* left and right edge of the contents */
+    float cy;                       /* top of the next line */
+    float line_x, line_y, line_h;   /* right end, top and height of the line being filled */
+    float indent, max_x, max_y;
+    int same_line, has_item;
+} lg__layout;
+
+typedef struct lg__box {            /* a window or a panel */
+    unsigned int id;
+    lg__rect rect, inner;
+    float scroll, content_w, content_h, pad;
+    int z, flags, last_frame, is_window, is_popup, has_bar;
+    int placed;                     /* it has been given its first position */
+    int back;                       /* stays behind floating windows: 1 fills the screen, 2 docked or the main menu bar */
+    int dock, order, hidden;        /* the place it is docked in (number + 1), its turn among the tabs, behind another tab */
+    int bar;                        /* the frame in which it last asked for a menu bar */
+    float fw, fh, tab_w, bar_y, bar_h;      /* its size while floating, the width of its tab, where its menu bar is */
+    lg__layout lay;
+    struct lg__box *parent;
+} lg__box;
+
+/* The screen is cut into places for docked windows: a tree, where a place is either split
+   into two (side by side, or one above the other) or holds windows as tabs. One place is
+   the hole: the middle that is left to the program. */
+enum { LG__D_FREE, LG__D_HOLE, LG__D_LEAF, LG__D_COLS, LG__D_ROWS };
+typedef struct {
+    int kind, parent, a, b, live, centre;   /* a, b: the halves of a split. live: something in it is shown. centre: a leaf that was the hole */
+    float share;                    /* how much of a split goes to a */
+    unsigned int tab, want;         /* the window in front, and the one that was asked to come to the front */
+    lg__rect rect;
+    lg__rect fr;                    /* a group that floats (a tree of its own: parent -1, not place 0): where it is */
+    int z;                          /* ...and how far up, counted like the windows' z */
+} lg__dock;
+
+typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it was, for undo */
+
+typedef struct {                    /* what a popup interrupts */
+    lg__box *box, *win;
+    int layer, nids, nclips, item_hovered, item_pressed, item_key, ax_last;
+    unsigned int item_id;
+    lg__rect item_rect;
+} lg__saved;
+
+typedef struct {
+    int on, cols, col, row, flags, bg;
+    float x0, x1, indent, top, row_y, bottom;
+    float colx[LOGUIA_MAX_COLUMNS + 1];
+    unsigned int id;
+} lg__table;
+
+typedef struct {
+    lg_style style;
+    lg_font font;
+    unsigned char *own_pixels, *own_pixels2;
+    float pixel_scale;
+    float w, h, dt;
+    double time;
+    int frame;
+
+    float mx, my, pmx, pmy, wheel;
+    int again;                          /* this frame left something for the next one to show */
+    float grab_x, grab_y;       /* where the held thing was grabbed, so a drag never drifts from the mouse */
+    float press_x, press_y;     /* where the mouse was when the button went down */
+    int mdown[3], mpressed[3], mreleased[3];
+    unsigned char key_down[LG_KEY_COUNT], key_pressed[LG_KEY_COUNT];
+    unsigned char key_ctrl[LG_KEY_COUNT], key_shift[LG_KEY_COUNT];     /* Ctrl / Shift was held at the moment the key went down */
+    unsigned int chars[32];
+    int nchars;
+    const char *(*clip_get)(void *);
+    void (*clip_set)(void *, const char *);
+    void *clip_user;
+
+    unsigned int ids[LOGUIA_ID_STACK];
+    int nids;
+    unsigned int active, focus;
+    int focus_keep, focus_seen;
+    unsigned int item_id;
+    lg__rect item_rect;
+    int item_hovered, item_pressed, item_key;
+
+    /* keyboard navigation: nav_id is the marked widget, nav_req asks for the next (+1) or previous (-1) one */
+    unsigned int nav_id, nav_first, nav_last, nav_arrived;
+    int nav_off, nav_show, nav_req, nav_take, nav_wrap, nav_scroll, nav_auto;
+
+    unsigned int popups[LOGUIA_MAX_POPUPS], popup_nav[LOGUIA_MAX_POPUPS], popup_closed;
+    float popup_x[LOGUIA_MAX_POPUPS], popup_y[LOGUIA_MAX_POPUPS], popup_min_w[LOGUIA_MAX_POPUPS];
+    int popup_seen[LOGUIA_MAX_POPUPS], npopups, pdepth;
+    double popup_shown[LOGUIA_MAX_POPUPS];     /* when it was first drawn: it unrolls from then */
+    lg_painter painter;                         /* draws parts itself, see lg_set_painter */
+    void *painter_user;
+    lg__saved saved[LOGUIA_MAX_POPUPS];
+    lg__table table;
+    unsigned int click_id;
+    double click_time;
+
+    lg__box boxes[LOGUIA_MAX_BOXES];
+    lg__box *box, *win, *hover_win, *scroll_box;
+    int top_z, layer;
+    float next_w, next_h;
+    int next_edit_flags;            /* lg_set_next_edit_flags */
+    unsigned int edit_menu;         /* the text field whose right-click menu is open */
+    int edit_cmd;                   /* what was picked in it: done next frame, as its Ctrl+key would be */
+    const char *const *edit_words;  /* lg_set_edit_menu_words */
+    lg__box *edit_menu_box;         /* the window of that field */
+    int edit_menu_flags;            /* 1: the field is read-only, 2: it holds a password */
+    float next_x, next_y;           /* where lg_set_cursor puts the next widget */
+    int has_next_pos;
+    const char *edit_hint;
+    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */          /* lg_input_text_hint's hint, while its field is being made */
+    lg__rect overlay;               /* around the popups and tooltips of this frame */
+    int has_overlay;
+
+    lg__rect clips[LOGUIA_CLIP_STACK];
+    int nclips;
+
+    lg_vertex *v;       int nv, capv;
+    unsigned int *idx;  int ni, capi;
+    lg_cmd *cmds;       int *cmd_layer; int ncmd, capcmd;
+    lg_draw_list list;
+
+    unsigned int st_key[LOGUIA_STATE_SLOTS];
+    int st_val[LOGUIA_STATE_SLOTS];
+
+    int caret, sel, edit_multi;     /* the text field being edited */
+    float edit_scroll;
+    lg__snap undo[LOGUIA_UNDO_LEVELS], redo[LOGUIA_UNDO_LEVELS];
+    int nundo, nredo, undo_kind;
+    unsigned int undo_id;
+    double undo_time;
+
+    char compose[256];              /* what an input method is composing, and where its caret is */
+    int compose_caret, ime_frame;
+    lg__rect ime;                   /* the caret of the field being typed into */
+
+    unsigned int num_id, num_wait;  /* the slider whose number is being typed; the one whose number was pressed */
+    int num_frame;
+    char num[32];
+
+    lg__dock docks[LOGUIA_MAX_DOCKS];
+    int dock_order;
+    unsigned int drop_id;           /* a window the mouse docked (drop_side 1..5, into drop_node) or pulled out (-1) */
+    unsigned int drop_other;        /* drop_node -1: it was dropped onto this floating window */
+    int drop_node, drop_side;
+
+    unsigned int menu_pid;          /* the open menu of a menu bar */
+    int in_bar, main_bar, bar_frame;
+    float bar_h;                    /* the height of the main menu bar */
+    lg__layout bar_lay;
+
+    /* accessibility: this frame's nodes, and the last frame's to see what changed */
+    int ax_on, ax_focus, ax_last, reduced_motion;
+    lg_access_node *ax, *ax_old;
+    int nax, capax, nax_old, capax_old;
+    int *ax_soff, capsoff;          /* where each node's name, description, text and shortcut are in ax_txt, while the frame is made */
+    char *ax_txt, *ax_txt_old;
+    int ntxt, captxt, captxt_old;
+    struct { int node, anon; } ax_stack[64];     /* the open containers; anon numbers the parts without an id */
+    int nax_stack, ax_top_anon, ax_bar_mark, ax_cell_mark, ax_table_mark, ax_tabs_mark;
+    int ax_popup_owner, ax_popup_mark[LOGUIA_MAX_POPUPS];
+    int *ax_map, *ax_map_old;       /* id -> index + 1, open addressing */
+    int capmap, capmap_old;
+    unsigned int *ax_gone, *ax_gone_in;
+    int ngone, capgone, capgone_in;
+    struct { unsigned int id; int action, frame; float value; char *text; } ax_do[8];
+    int nax_do;
+    char ax_say[512];
+    int ax_said, ax_urgent;
+} lg__ctx;
+
+static lg__ctx lg__c;
+static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
+static void lg__ax_end_frame(void);
+static void lg__ax_free(void);

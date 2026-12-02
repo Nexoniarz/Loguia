@@ -1,9 +1,10 @@
 /* bake_font: turns a .ttf into the font block embedded in loguia.h.
  *
  *   cc -O2 -I<dir with stb_truetype.h> tools/bake_font.c -lm -o bake_font
- *   ./bake_font font.ttf 15 loguia.h "Font name, licence"
+ *   ./bake_font font.ttf 15 src/core/font_data.h "Font name, licence"
+ *   ./join                                        (puts it into loguia.h)
  *
- * It rewrites everything between LG_FONT_BEGIN and LG_FONT_END in loguia.h, and the same
+ * It rewrites everything between LG_FONT_BEGIN and LG_FONT_END in the given file, and the same
  * font at twice the size (for HiDPI screens) between LG_FONT2X_BEGIN and LG_FONT2X_END.
  * Only needed when you want a different font or size; using Loguia never needs it.
  */
@@ -131,7 +132,7 @@ static int bake(stbtt_fontinfo *font, float size, int ATLAS_W, const char *tag, 
 }
 
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: bake_font font.ttf size loguia.h \"font credit\"\n"); return 1; }
+    if (argc < 5) { fprintf(stderr, "usage: bake_font font.ttf size src/core/font_data.h \"font credit\"\n"); return 1; }
     float size = (float)atof(argv[2]);
 
     FILE *f = fopen(argv[1], "rb");

@@ -1,0 +1,38 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: loguia.h is joined from src/
+        run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
+      - name: libraries
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev
+      - name: tests (with address and undefined-behaviour checks)
+        run: |
+          cd examples
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined headless.c -o headless
+          mkdir -p out && ./headless out
+      - name: windows build (X11, Wayland, C++, GLFW)
+        run: |
+          cd examples
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_window.c -o demo -lX11
+          cc -std=c99 -Wall -Wextra -Werror -O2 -DLOGUIA_WAYLAND demo_window.c -o demo_wl -lwayland-client -lxkbcommon -lX11
+          c++ -x c++ -Wall -Wextra -O1 demo_window.c -o demo_cpp -lX11
+          cc -std=c99 -Wall -Wextra -O1 demo_glfw.c -o demo_glfw -lglfw -lGL
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: build with MSVC
+        run: cd examples && cl /nologo /W3 /O2 demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build with clang
+        run: cd examples && cc -std=c99 -Wall -Wextra -O2 demo_window.c -o demo -framework Cocoa

@@ -92,6 +92,15 @@
 #if defined(LOGUIA_IMPLEMENTATION) && (defined(LOGUIA_WINDOW) || defined(LOGUIA_ATSPI)) && !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
 #define _DEFAULT_SOURCE     /* LOGUIA_WINDOW reads the clock, LOGUIA_ATSPI uses sockets: with -std=c99 that needs this, before any system header */
 #endif
+
+/* ======================================================================================
+   THE SOURCE
+   Loguia is written as the files in src/, one per subject; src/loguia.h lists them in order.
+   tools/join puts them together into the one loguia.h that people copy. To change Loguia,
+   change those files (the comments in loguia.h say which part came from which), then:
+       cc tools/join.c -o join && ./join          (./join --check: is loguia.h up to date?)
+   While working, src/loguia.h can be included instead of loguia.h: it finds the parts.
+   ====================================================================================== */
 #ifndef LOGUIA_H
 #define LOGUIA_H
 
@@ -99,6 +108,7 @@
 extern "C" {
 #endif
 
+/* -------- src/header/core.h */
 #ifndef LGDEF
 #if defined(LOGUIA_STATIC) && defined(__GNUC__)
 #define LGDEF static __attribute__((unused))
@@ -503,7 +513,7 @@ LGDEF int lg_mouse_down(int button);           /* the button is held now */
    returns 0 when there were none. Useful when part of your screen is covered by something
    Loguia cannot draw over, such as another program's window: show this part above it. */
 LGDEF int lg_overlay_rect(float *x, float *y, float *w, float *h);
-
+/* -------- src/header/access.h */
 /* ---------------------------------------------------------------- accessibility */
 /* Screen readers, and other help for people who cannot see the screen or use a mouse. While
    lg_access_enable(1) is on (the window module turns it on when a screen reader may listen),
@@ -595,7 +605,7 @@ LGDEF void lg_access_end_group(void);
    people whom motion makes ill). Animations of your own can ask lg_reduced_motion(). */
 LGDEF void lg_set_reduced_motion(int on);
 LGDEF int lg_reduced_motion(void);
-
+/* -------- src/header/output.h */
 /* ---------------------------------------------------------------- output */
 
 typedef struct lg_vertex { float x, y, u, v; unsigned char r, g, b, a; } lg_vertex;
@@ -615,7 +625,7 @@ typedef struct lg_draw_list {
 } lg_draw_list;
 
 LGDEF const lg_draw_list *lg_get_draw_list(void);     /* valid after lg_end_frame */
-
+/* -------- src/header/modules.h */
 /* ---------------------------------------------------------------- optional modules */
 
 /* With LOGUIA_STATIC only the modules that are switched on are declared. */
@@ -701,6 +711,7 @@ LGDEF void lg_atspi_close(void);
 #if defined(LOGUIA_IMPLEMENTATION) && !defined(LOGUIA_IMPLEMENTATION_DONE)
 #define LOGUIA_IMPLEMENTATION_DONE
 
+/* -------- src/core/config.h */
 #include <string.h>
 #ifndef LOGUIA_NO_STDIO
 #include <stdio.h>
@@ -743,7 +754,7 @@ LGDEF void lg_atspi_close(void);
 #if defined(LOGUIA_WINDOW) && !defined(LOGUIA_SOFTWARE)
 #define LOGUIA_SOFTWARE
 #endif
-
+/* -------- src/core/font_data.h */
 #ifndef LOGUIA_NO_DEFAULT_FONT
 /* LG_FONT_BEGIN: made by tools/bake_font.c, do not edit by hand.
    Font: JetBrains Mono (SIL Open Font License 1.1), 15 px. */
@@ -1509,7 +1520,7 @@ static const char *const lg__font2_rle[] = {
 0 };
 /* LG_FONT2X_END */
 #endif
-
+/* -------- src/core/context.h */
 typedef struct { float x, y, w, h; } lg__rect;
 
 typedef struct {
@@ -1686,7 +1697,7 @@ static lg__ctx lg__c;
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);
-
+/* -------- src/core/helpers.c */
 /* ---------------------------------------------------------------- small helpers */
 
 static float lg__min(float a, float b) { return a < b ? a : b; }
@@ -1745,7 +1756,7 @@ static int *lg__state(unsigned int id, int initial) {
     memset(lg__c.st_key, 0, sizeof lg__c.st_key);       /* full: forget everything and start again */
     return lg__state(id, initial);
 }
-
+/* -------- src/core/style.c */
 /* ---------------------------------------------------------------- style */
 
 static void lg__metrics(void) {
@@ -1831,7 +1842,7 @@ LGDEF unsigned int lg_mix(unsigned int a, unsigned int b, float amount) {
     }
     return out;
 }
-
+/* -------- src/core/font.c */
 /* ---------------------------------------------------------------- font */
 
 #ifndef LOGUIA_NO_DEFAULT_FONT
@@ -1881,7 +1892,7 @@ static void lg__default_font(int big) {
     c->font.line_height = LG__FONT_LINE; c->font.scale = 1;
 }
 #endif
-
+/* -------- src/core/truetype.c */
 /* ---------------------------------------------------------------- fonts from TrueType and OpenType files */
 
 /* a piece of the file, and a place in it; reading past its end gives zeros */
@@ -2653,7 +2664,7 @@ static float lg__line_h(void) {         /* the font's line height is at its own 
 }
 LGDEF float lg_text_width(const char *text) { return lg__text_w(text, text + strlen(text)); }
 LGDEF float lg_line_height(void) { return lg__line_h(); }
-
+/* -------- src/core/draw.c */
 /* ---------------------------------------------------------------- drawing */
 
 static lg__rect lg__clip(void) {
@@ -3132,7 +3143,7 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }
-
+/* -------- src/core/dock.c */
 /* ---------------------------------------------------------------- docking */
 
 #define LG__SPLIT 4         /* the gap between two docked windows; it can be dragged */
@@ -3423,7 +3434,7 @@ static void lg__dock_targets(lg__box *b) {
     lg__pop_clip();
     c->layer = layer;
 }
-
+/* -------- src/core/frame.c */
 /* ---------------------------------------------------------------- setup, input, frames */
 
 LGDEF void lg_init(void) {
@@ -3593,7 +3604,7 @@ LGDEF void lg_end_frame(void) {
     lg__ax_end_frame();
 }
 LGDEF const lg_draw_list *lg_get_draw_list(void) { return &lg__c.list; }
-
+/* -------- src/core/access.c */
 /* ---------------------------------------------------------------- accessibility */
 
 static int lg__ax_grow(void **p, int *cap, int need, int size) {
@@ -3887,7 +3898,7 @@ LGDEF void lg_access_begin_group(int role, const char *name, float x, float y, f
 LGDEF void lg_access_end_group(void) { lg__ax_pop_to(lg__c.nax_stack - 1); }
 LGDEF void lg_set_reduced_motion(int on) { lg__c.reduced_motion = on != 0; }
 LGDEF int lg_reduced_motion(void) { return lg__c.reduced_motion; }
-
+/* -------- src/core/interact.c */
 /* ---------------------------------------------------------------- interaction */
 
 static int lg__hover(lg__rect r) {
@@ -3962,7 +3973,7 @@ LGDEF void lg_item_rect(float *x, float *y, float *w, float *h) {
     if (w) *w = lg__c.item_rect.w;
     if (h) *h = lg__c.item_rect.h;
 }
-
+/* -------- src/core/layout.c */
 /* ---------------------------------------------------------------- layout */
 
 static float lg__next_x(void) {
@@ -4046,7 +4057,7 @@ LGDEF int lg_interact(const char *name, float x, float y, float w, float h) {
 LGDEF void lg_push_id(int n) { lg__push(lg__hash(&n, (int)sizeof n, lg__seed())); }
 LGDEF void lg_push_id_str(const char *s) { lg__push(lg__id(s)); }
 LGDEF void lg_pop_id(void) { if (lg__c.nids) lg__c.nids--; }
-
+/* -------- src/core/windows.c */
 /* ---------------------------------------------------------------- windows and panels */
 
 static lg__box *lg__get_box(unsigned int id, int *is_new) {
@@ -4326,7 +4337,7 @@ static void lg__end_panel(void) {
     lg__c.box = b->parent;
 }
 LGDEF void lg_end_panel(void) { lg__ax_pop_to(lg__c.nax_stack - 1); lg__end_panel(); }
-
+/* -------- src/core/popups.c */
 /* ---------------------------------------------------------------- popups */
 
 static void lg__open_popup(unsigned int id, float x, float y, float min_w) {
@@ -4484,7 +4495,7 @@ LGDEF void lg_tooltip(const char *text) {
     lg__pop_clip();
     c->layer = layer;
 }
-
+/* -------- src/core/tables.c */
 /* ---------------------------------------------------------------- tables */
 
 static void lg__table_row_end(void) {
@@ -4611,7 +4622,7 @@ LGDEF int lg_table_sort(int *column, int *descending) {
     if (descending) *descending = v & 1;
     return v != 0;
 }
-
+/* -------- src/core/text.c */
 /* ---------------------------------------------------------------- text */
 
 LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
@@ -4678,7 +4689,7 @@ LGDEF void lg_text_wrapped(const char *text) {
         lg__text(r.x, y, s, e, lg__col(LG_COL_TEXT));
     }
 }
-
+/* -------- src/core/widgets.c */
 /* ---------------------------------------------------------------- widgets */
 
 /* text after a field or a slider: "the label" */
@@ -5143,7 +5154,7 @@ LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *c
     lg_pop_id();
     return changed;
 }
-
+/* -------- src/core/edit.c */
 /* ---------------------------------------------------------------- text fields */
 
 static int lg__prev_char(const char *s, int i) { do i--; while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80); return i < 0 ? 0 : i; }
@@ -5573,7 +5584,7 @@ LGDEF int lg_input_password(const char *label, const char *hint, char *buf, int 
 LGDEF int lg_input_text_multiline(const char *label, char *buf, int cap, float w, float h, int flags) {
     return lg__edit(lg__id(label), label, buf, cap, (flags & 0xFF) | LG__EDIT_MULTI, w, h, 0);
 }
-
+/* -------- src/core/dock_text.c */
 /* ---------------------------------------------------------------- the docked layout as text */
 
 /* One line per place ("N") and per window ("W"), each a list of whole numbers. */
@@ -5693,10 +5704,11 @@ LGDEF void lg_dock_load(const char *text) {
     lg__dock_layout();
 }
 
+#ifdef LOGUIA_SOFTWARE
+/* -------- src/modules/software.c */
 /* ======================================================================================
    LOGUIA_SOFTWARE: draw into a pixel buffer
    ====================================================================================== */
-#ifdef LOGUIA_SOFTWARE
 static float lg__edge(float ax, float ay, float bx, float by, float px, float py) {
     return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 }
@@ -5838,12 +5850,12 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
         }
     }
 }
-#endif /* LOGUIA_SOFTWARE */
-
+#endif
+#ifdef LOGUIA_GL
+/* -------- src/modules/gl.c */
 /* ======================================================================================
    LOGUIA_GL: draw with OpenGL 1.1
    ====================================================================================== */
-#ifdef LOGUIA_GL
 #if defined(LOGUIA_GL_HEADER)
 #include LOGUIA_GL_HEADER
 #elif defined(__APPLE__)
@@ -5906,12 +5918,12 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
     glPopClientAttrib();
     glPopAttrib();
 }
-#endif /* LOGUIA_GL */
-
+#endif
+#ifdef LOGUIA_GLFW
+/* -------- src/modules/glfw.c */
 /* ======================================================================================
    LOGUIA_GLFW: input from a GLFW window
    ====================================================================================== */
-#ifdef LOGUIA_GLFW
 #ifndef GLFW_VERSION_MAJOR
 #include <GLFW/glfw3.h>
 #endif
@@ -5982,8 +5994,9 @@ LGDEF void lg_glfw_begin_frame(void) {
     lg_begin_frame((float)fw / scale, (float)fh / scale, (float)(now - lg__glfw_time));
     lg__glfw_time = now;
 }
-#endif /* LOGUIA_GLFW */
-
+#endif
+#ifdef LOGUIA_ATSPI
+/* -------- src/modules/atspi.c */
 /* ======================================================================================
    LOGUIA_ATSPI: screen readers on Linux and BSD
    AT-SPI is how programs there tell screen readers (Orca and others) what they show and let
@@ -5992,7 +6005,6 @@ LGDEF void lg_glfw_begin_frame(void) {
    bus once the desktop says assistive technology is on (as other toolkits do): until then it
    costs nothing but one quiet socket.
    ====================================================================================== */
-#ifdef LOGUIA_ATSPI
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -7225,12 +7237,13 @@ LGDEF void lg_atspi_close(void) {
     memset(&lg__at, 0, sizeof lg__at);
     lg__at.session.fd = lg__at.bus.fd = -1;
 }
-#endif /* LOGUIA_ATSPI */
+#endif
 
+#ifdef LOGUIA_WINDOW
+/* -------- src/window/common.c */
 /* ======================================================================================
    LOGUIA_WINDOW: a native window, drawn with the software module
    ====================================================================================== */
-#ifdef LOGUIA_WINDOW
 static struct {
     int open, w, h;             /* w, h: the window in pixels */
     int idle;                   /* frames still to draw before it may sleep */
@@ -7263,8 +7276,8 @@ static void lg__w_begin(float dt) {
 }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
-
 #if defined(_WIN32)
+/* -------- src/window/win32.c */
 /* ---------------------------------------------------------------- Win32 */
 #include <windows.h>
 #include <imm.h>
@@ -7456,8 +7469,8 @@ LGDEF void lg_window_close(void) {
     memset(&lg__w32, 0, sizeof lg__w32);
     lg_shutdown();
 }
-
 #elif defined(__APPLE__)
+/* -------- src/window/cocoa.c */
 /* ---------------------------------------------------------------- macOS (Cocoa, called through the Objective-C runtime, so this stays C) */
 #include <objc/objc.h>
 #include <objc/runtime.h>
@@ -7748,8 +7761,8 @@ LGDEF void lg_window_close(void) {
     memset(&lg__mac, 0, sizeof lg__mac);
     lg_shutdown();
 }
-
 #else
+/* -------- src/window/unix.c */
 #include <poll.h>
 #include <time.h>
 
@@ -7759,8 +7772,8 @@ static void lg__w_keep(const char *text, size_t n) {
     memcpy(lg__w.clip, text, n);
     lg__w.clip[n] = 0;
 }
-
 #ifdef LOGUIA_WAYLAND
+/* -------- src/window/wayland.c */
 /* ---------------------------------------------------------------- Wayland (Linux, BSD) */
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -8391,9 +8404,9 @@ static void lg__wl_end_frame(unsigned int background_rgba) {
     lg__wl_ime();
     wl_display_flush(lg__wl.display);
 }
-#endif /* LOGUIA_WAYLAND */
-
+#endif
 #ifndef LOGUIA_NO_X11
+/* -------- src/window/x11.c */
 /* ---------------------------------------------------------------- X11 (Linux, BSD; under Wayland through XWayland) */
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -8745,8 +8758,8 @@ static void lg__x_close(void) {
     }
     memset(&lg__x, 0, sizeof lg__x);
 }
-#endif /* X11 */
-
+#endif
+/* -------- src/window/unix_open.c */
 /* Wayland when it was asked for and is there, X11 otherwise */
 LGDEF int lg_window_open(const char *title, int width, int height) {
     memset(&lg__w, 0, sizeof lg__w);

@@ -1,0 +1,47 @@
+/* Wayland when it was asked for and is there, X11 otherwise */
+LGDEF int lg_window_open(const char *title, int width, int height) {
+    memset(&lg__w, 0, sizeof lg__w);
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl_open(title, width, height)) return 1;
+#endif
+#ifndef LOGUIA_NO_X11
+    return lg__x_open(title, width, height);
+#else
+    (void)title; (void)width; (void)height;
+    return 0;
+#endif
+}
+LGDEF int lg_window_begin_frame(void) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return lg__wl_begin_frame();
+#endif
+#ifndef LOGUIA_NO_X11
+    return lg__x_begin_frame();
+#else
+    return 0;
+#endif
+}
+LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) { lg__wl_end_frame(background_rgba); return; }
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_end_frame(background_rgba);
+#else
+    (void)background_rgba;
+#endif
+}
+LGDEF void lg_window_close(void) {
+#ifdef LOGUIA_WAYLAND
+    lg__wl_close();
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_close();
+#endif
+#ifdef LOGUIA_ATSPI
+    lg_atspi_close();
+#endif
+    LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
+    memset(&lg__w, 0, sizeof lg__w);
+    lg_shutdown();
+}

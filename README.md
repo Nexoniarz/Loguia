@@ -212,6 +212,17 @@ cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no wind
 
 `headless.c` is also Loguia's test suite. Give it font files as further arguments to test fonts too.
 
+## Working on Loguia
+
+`loguia.h` is made from the files in `src/`, one per subject: `src/core/` is the heart (drawing, layout, widgets, text fields, docking, accessibility), `src/modules/` the optional modules, `src/window/` the native window on each system, and `src/header/` what programs see. `src/loguia.h` lists them in order. Change those files, never `loguia.h` itself, then join them:
+
+```sh
+cc tools/join.c -o join && ./join     # writes loguia.h
+./join --check                        # is loguia.h up to date? (CI runs this)
+```
+
+While working, include `src/loguia.h` instead of `loguia.h`: it finds the parts by itself, so there is nothing to join until you commit. In `loguia.h`, a line like `/* -------- src/core/widgets.c */` says where each part came from.
+
 ## Licence
 
 Apache License 2.0, see [LICENSE](LICENSE). The built-in font is JetBrains Mono, under the SIL Open Font License 1.1.

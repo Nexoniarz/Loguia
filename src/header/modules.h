@@ -1,0 +1,73 @@
+/* ---------------------------------------------------------------- optional modules */
+
+/* With LOGUIA_STATIC only the modules that are switched on are declared. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_GL)
+/* LOGUIA_GL */
+LGDEF void lg_gl_init(void);                                    /* needs a current GL context */
+LGDEF void lg_gl_render(int framebuffer_w, int framebuffer_h);
+LGDEF void lg_gl_shutdown(void);
+#endif
+
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_GLFW)
+/* LOGUIA_GLFW */
+struct GLFWwindow;
+LGDEF void lg_glfw_init(struct GLFWwindow *window);            /* installs GLFW callbacks */
+LGDEF void lg_glfw_begin_frame(void);                          /* instead of lg_begin_frame */
+#endif
+
+/* LOGUIA_SOFTWARE: blends the interface over a w*h picture, 4 bytes (R,G,B,A) per pixel.
+   The picture may be bigger than the interface (HiDPI): the interface is stretched to fill it.
+   A texture (for lg_image and lg_draw_image) is a pointer to an lg_soft_image: a picture of
+   width*height pixels, 4 bytes (R,G,B,A, not premultiplied) each. It is drawn tinted by the
+   colour given with it (0xFFFFFFFF for the picture as it is). */
+typedef struct lg_soft_image {
+    int width, height;
+    const unsigned char *rgba;
+} lg_soft_image;
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_SOFTWARE) || defined(LOGUIA_WINDOW)
+LGDEF void lg_soft_render(unsigned char *rgba, int w, int h);
+#endif
+
+/* LOGUIA_WINDOW: a window, its input, the clipboard and the drawing, with nothing but the
+   system's own library.
+       if (!lg_window_open("Title", 900, 600)) return 1;      (calls lg_init itself)
+       while (lg_window_begin_frame()) {
+           ... the interface ...
+           lg_window_end_frame(0x0E1116FF);                   (background colour)
+       }
+       lg_window_close();
+   lg_window_begin_frame sleeps while nothing happens, so an idle program uses no CPU.
+   Linking: -lX11 on Linux and BSD, -lgdi32 on Windows, -framework Cocoa on macOS.
+   With LOGUIA_WAYLAND also -lwayland-client -lxkbcommon: the window is then a real Wayland
+   window (sharp on screens scaled to 125 % or 150 %), and an X11 one only when there is no
+   Wayland or the compositor does not draw title bars for its programs (GNOME). */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_WINDOW)
+LGDEF void lg_window_fixed_size(int fixed);                    /* before lg_window_open: 1 = the user cannot resize it */
+LGDEF int lg_window_open(const char *title, int width, int height);
+LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
+LGDEF void lg_window_end_frame(unsigned int background_rgba);
+LGDEF void lg_window_close(void);
+#endif
+
+/* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window
+   module does all of it by itself (LOGUIA_NO_ATSPI leaves it out). With a window of your own:
+       lg_atspi_open("Program", "Window title");      after lg_init: 0 when there is no desktop bus
+       in your loop, wait for lg_atspi_fd() to be readable as well as for your window's events
+       (ask for the fd every time: it changes once a screen reader is switched on), and then
+       call lg_atspi_read(): 1 means a screen reader asked for something, so draw a frame;
+       after each lg_end_frame: lg_atspi_frame(), which tells screen readers what changed;
+       lg_atspi_window(x, y, scale, active) when the window moves on the screen (in pixels),
+       its pixel scale changes, or it gets or loses the keyboard.
+   It joins the accessibility bus only once the desktop says assistive technology is on; until
+   then nothing is described and it costs nothing. LOGUIA_ACCESSIBILITY=1 in the environment
+   joins anyway, LOGUIA_ACCESSIBILITY=0 never does. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_ATSPI)
+LGDEF int lg_atspi_open(const char *app_name, const char *window_title);
+LGDEF void lg_atspi_title(const char *window_title);          /* the window's title changed */
+LGDEF int lg_atspi_fd(void);                                  /* -1 when there is nothing to wait for */
+LGDEF int lg_atspi_read(void);
+LGDEF void lg_atspi_frame(void);
+LGDEF void lg_atspi_window(float x, float y, float scale, int active);
+LGDEF int lg_atspi_listening(void);                           /* 1 while on the accessibility bus */
+LGDEF void lg_atspi_close(void);
+#endif
