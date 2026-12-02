@@ -41,7 +41,7 @@
            return true
        end
 
-   Under the zlib licence, as Loguia. */
+   Under the Apache License 2.0, as Loguia. */
 #ifndef LOGUIA_LUA_H
 #define LOGUIA_LUA_H
 
@@ -63,6 +63,10 @@ LGDEF int lg_lua_run(lua_State *L, const char *text, size_t length, const char *
    1 when it ran and gave back true. Errors go to lg_lua_last_error. */
 LGDEF int lg_lua_call(lua_State *L, const char *name, int with_table);
 LGDEF const char *lg_lua_last_error(lua_State *L);
+/* lua_pcall within the step budget: every call into a script should go through it (or the calls
+   above), or a script that loops forever hangs the program. 1 when it ran; on an error nothing
+   is left on the stack and the reason is in lg_lua_last_error. */
+LGDEF int lg_lua_pcall(lua_State *L, int args, int results);
 /* A painter for lg_set_painter, with the lua_State as its user pointer. */
 LGDEF int lg_lua_painter(void *L, const lg_part_state *part);
 
@@ -248,6 +252,8 @@ static int lg__lua_pcall(lua_State *L, int args, int results) {
     lua_pop(L, 1);
     return 0;
 }
+
+LGDEF int lg_lua_pcall(lua_State *L, int args, int results) { return lg__lua_pcall(L, args, results); }
 
 LGDEF int lg_lua_run(lua_State *L, const char *text, size_t length, const char *name, char *error, int error_size) {
     lg__lua_extra *x = lg__lua_x(L);
