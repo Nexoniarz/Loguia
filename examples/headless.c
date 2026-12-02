@@ -312,6 +312,13 @@ static void newer(const char *dir) {
         memset(px, 0, sizeof px);
         lg_soft_render(px, 40, 40);
         CHECK(px[0] == 255 && px[2] == 0 && px[(39 * 40) * 4 + 2] == 255 && px[(39 * 40) * 4] == 0);   /* red above, blue below */
+        lg_begin_frame(40, 40, 1.0f / 60);
+        lg_draw_rounded_outline(4, 4, 32, 32, 8, 2, 0xFFFFFFFF);
+        lg_end_frame();
+        memset(px, 0, sizeof px);
+        lg_soft_render(px, 40, 40);
+        CHECK(px[(20 * 40 + 4) * 4 + 3] > 200 && px[(20 * 40 + 20) * 4 + 3] == 0);   /* an edge, empty inside */
+        CHECK(px[(4 * 40 + 4) * 4 + 3] < 60);                                       /* the corner is round */
     }
 
     /* the state of a mouse button, seen while a frame is described */

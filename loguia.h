@@ -403,6 +403,8 @@ LGDEF int lg_interact(const char *name, float x, float y, float w, float h);   /
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba);
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba);
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float thickness, unsigned int rgba);
+/* The edge of a box with round corners, thickness pixels wide along the inside of it. */
+LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float thickness, unsigned int rgba);
 LGDEF void lg_push_clip(float x, float y, float w, float h);   /* drawing stays inside, and inside the clip around it */
 LGDEF void lg_pop_clip(void);
 LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float thickness, unsigned int rgba);
@@ -2683,6 +2685,9 @@ static void lg__icon(unsigned int cp, float x, float y, float size, unsigned int
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) { lg__fill(lg__r(x, y, w, h), rgba); }
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
+LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float t, unsigned int rgba) {
+    lg__outline_round(lg__r(x, y, w, h), t, rgba, radius, 15);
+}
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba) {
     float p[6];
     p[0] = x0; p[1] = y0; p[2] = x1; p[3] = y1; p[4] = x2; p[5] = y2;
