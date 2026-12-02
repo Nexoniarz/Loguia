@@ -369,6 +369,9 @@ LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi);
 LGDEF int lg_input_text(const char *label, char *buffer, int capacity);   /* LG_INPUT_* bits */
 /* LG_EDIT_* flags for the next text field only: lg_set_next_edit_flags(LG_EDIT_KEEP_FOCUS). */
 LGDEF void lg_set_next_edit_flags(int flags);
+/* A right click on a text field opens its menu: Undo, Cut, Copy, Paste, Delete, Select all.
+   Its words, in that order, for another language (Loguia keeps the pointers; NULL: English). */
+LGDEF void lg_set_edit_menu_words(const char *const words[6]);
 /* The same, showing hint in a quiet colour while the field is empty: "Search", "Your name". */
 LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, int capacity);
 /* A field for a password: the text shows as dots, it cannot be copied or cut, and no undo copy
@@ -1430,6 +1433,11 @@ typedef struct {
     int top_z, layer;
     float next_w, next_h;
     int next_edit_flags;            /* lg_set_next_edit_flags */
+    unsigned int edit_menu;         /* the text field whose right-click menu is open */
+    int edit_cmd;                   /* what was picked in it: done next frame, as its Ctrl+key would be */
+    const char *const *edit_words;  /* lg_set_edit_menu_words */
+    lg__box *edit_menu_box;         /* the window of that field */
+    int edit_menu_flags;            /* 1: the field is read-only, 2: it holds a password */
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
     const char *edit_hint;
@@ -3196,6 +3204,12 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
         for (i = 0; i < c->npopups; i++) if (c->hover_win && c->hover_win->id == c->popups[i]) keep = i + 1;
         if (keep < c->npopups) { c->popup_closed = c->popups[keep]; lg__close_popups(keep); }
     } else if (c->key_pressed[LG_KEY_ESCAPE] && !c->focus) c->nav_show = 0;
+    if (c->edit_cmd) {          /* picked in a text field's menu: the field gets the keyboard back and the key */
+        c->focus = c->edit_menu;
+        c->key_pressed[c->edit_cmd]++;
+        if (c->edit_cmd != LG_KEY_DELETE) c->key_ctrl[c->edit_cmd] = 1;
+        c->edit_cmd = 0;
+    }
     c->pdepth = 0;
     c->table.on = 0;
     lg__dock_splits();
@@ -3370,6 +3384,7 @@ LGDEF void lg_set_next_width(float w) { lg__c.next_w = w; }
 LGDEF void lg_set_keyboard_focus_here(void) { lg__c.nav_take = 1; lg__c.nav_req = 0; }
 LGDEF void lg_set_next_height(float h) { lg__c.next_h = h; }
 LGDEF void lg_set_next_edit_flags(int flags) { lg__c.next_edit_flags = flags; }
+LGDEF void lg_set_edit_menu_words(const char *const words[6]) { lg__c.edit_words = words; }
 LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y; lg__c.has_next_pos = 1; }
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }
 LGDEF void lg_indent(float w) { if (lg__c.box) lg__c.box->lay.indent += w > 0 ? w : lg__c.style.indent; }
@@ -3559,6 +3574,31 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
     return front;
 }
 
+static int lg__begin_popup(unsigned int id);
+/* A text field's right-click menu (see lg__edit); shown while its window ends. */
+static void lg__edit_menu(void) {
+    lg__ctx *c = &lg__c;
+    static const char *const english[6] = {"Undo", "Cut", "Copy", "Paste", "Delete", "Select all"};
+    static const char *const keys[6] = {"Ctrl+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Del", "Ctrl+A"};
+    static const int cmds[6] = {LG_KEY_Z, LG_KEY_X, LG_KEY_C, LG_KEY_V, LG_KEY_DELETE, LG_KEY_A};
+    const char *const *words = c->edit_words ? c->edit_words : english;
+    int fixed = c->edit_menu_flags & 1, secret = c->edit_menu_flags & 2, i;
+    c->edit_menu_box = 0;
+    if (lg__begin_popup(lg__hash("#editmenu", 9, 0))) {
+        for (i = 0; i < 6; i++) {
+            char row[96];
+            size_t n = strlen(words[i]);
+            if ((fixed && i != 2 && i != 5) || (secret && (i == 1 || i == 2))) continue;   /* nothing to change; a password is not copied */
+            if ((i == 1 && !fixed) || i == 5) lg_separator();           /* Undo | Cut Copy Paste Delete | Select all */
+            if (n > sizeof row - 10) n = sizeof row - 10;
+            memcpy(row, words[i], n);
+            memcpy(row + n, "##lgedit", 8);                             /* each row its own id, whatever its words */
+            row[n + 8] = (char)('0' + i); row[n + 9] = 0;
+            if (lg_menu_item(row, keys[i], 0)) c->edit_cmd = cmds[i];
+        }
+        lg_end_popup();
+    } else if (!c->edit_cmd) c->edit_menu = 0;
+}
 LGDEF void lg_end(void) {
     lg__ctx *c = &lg__c;
     lg__box *b = c->box;
@@ -3566,6 +3606,7 @@ LGDEF void lg_end(void) {
     LOGUIA_ASSERT(b && b->is_window && !b->is_popup && "lg_end without lg_begin (or a panel or popup was left open)");
     LOGUIA_ASSERT(!c->table.on && "lg_begin_table without lg_end_table");
     LOGUIA_ASSERT(!c->in_bar && "lg_begin_menu_bar without lg_end_menu_bar");
+    if (c->edit_menu && c->edit_menu_box == b) lg__edit_menu();
     rad = b->back ? 0 : c->style.rounding;
     lg__box_end(b);
     if (!b->hidden && !(b->flags & LG_WINDOW_NO_RESIZE)) {
@@ -4486,6 +4527,11 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
 
     lg__widget(id, r, &hov, &held);
     by_key = c->item_key;
+    if (hov && c->mpressed[1] && !c->active) {     /* a right click: the field's menu, at the mouse */
+        if (c->focus != id) { c->focus = id; c->edit_multi = multi; c->edit_scroll = 0; c->sel = c->caret = len; }
+        c->edit_menu = id;
+        lg__open_popup(lg__hash("#editmenu", 9, 0), c->mx, c->my, 0);
+    }
     if (secret) c->mask_cp = lg__find_glyph(0x2022) ? 0x2022 : '*';      /* a bullet, when the font has one */
     if (c->nav_arrived == id || by_key) {       /* the keyboard came here: start typing */
         c->nav_arrived = 0;
@@ -4706,6 +4752,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     c->item_id = id;
     lg__ring(multi ? b->rect : r);
+    if (c->edit_menu == id) {   /* its menu is drawn when its window ends (lg__edit_menu), in the window's own style */
+        c->edit_menu_box = c->win;
+        c->edit_menu_flags = (fixed ? 1 : 0) | (secret ? 2 : 0);
+    }
     return result;
 }
 /* the flags lg_set_next_edit_flags asked for, once */

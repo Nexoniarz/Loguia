@@ -680,6 +680,28 @@ static void v06(const char *dir) {
     lg_input_key(LG_KEY_ENTER, 1); v06_ui(); lg_input_key(LG_KEY_ENTER, 0); v06_ui();
     lg_input_char('z'); v06_ui();
     CHECK(v06_entered == 2 && strcmp(v06_name, "xy") == 0);
+    /* a right click opens the field's menu; "Select all" then "Cut" act as their Ctrl+keys */
+    {
+        float nx = 20 + 150, ny = 20 + 40;
+        int frames;
+        lg_input_mouse_pos(nx, ny); v06_ui();
+        lg_input_mouse_button(1, 1); v06_ui(); lg_input_mouse_button(1, 0); v06_ui();
+        CHECK(lg_overlay_rect(0, 0, 0, 0));                     /* the menu is open */
+        shot(dir, "18-edit-menu");
+        lg_set_clipboard(0, v06_copy, 0);
+        memset(v06_copied, 0, sizeof v06_copied);
+        lg_input_mouse_pos(nx + 30, ny + 182); v06_ui();        /* "Select all" */
+        lg_input_mouse_button(0, 1); v06_ui(); lg_input_mouse_button(0, 0);
+        for (frames = 0; frames < 3; frames++) v06_ui();
+        CHECK(!lg_overlay_rect(0, 0, 0, 0));                    /* picking closed it */
+        lg_input_mouse_pos(nx, ny); v06_ui();
+        lg_input_mouse_button(1, 1); v06_ui(); lg_input_mouse_button(1, 0); v06_ui();
+        lg_input_mouse_pos(nx + 30, ny + 55); v06_ui();         /* "Cut" */
+        lg_input_mouse_button(0, 1); v06_ui(); lg_input_mouse_button(0, 0);
+        for (frames = 0; frames < 3; frames++) v06_ui();
+        CHECK(strcmp(v06_copied, "xy") == 0 && v06_name[0] == 0);   /* all of it cut, onto the clipboard */
+        lg_set_clipboard(0, 0, 0);
+    }
     lg_set_clipboard(0, 0, 0);
 }
 
