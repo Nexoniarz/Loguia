@@ -21,6 +21,7 @@ LGDEF void lg_style_dark(void) {
     c[LG_COL_SCROLLBAR] = 0x00000040;     c[LG_COL_SCROLL_THUMB] = 0x4A5266FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x6A7590FF; c[LG_COL_TEXT_SELECT] = 0x5B9DFF66;
     c[LG_COL_SHADOW] = 0x00000080;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = c[LG_COL_TEXT];
 }
 LGDEF void lg_style_light(void) {
     unsigned int *c = lg__c.style.colors;
@@ -36,6 +37,7 @@ LGDEF void lg_style_light(void) {
     c[LG_COL_SCROLLBAR] = 0x00000018;     c[LG_COL_SCROLL_THUMB] = 0xA9B1C4FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x8792ABFF; c[LG_COL_TEXT_SELECT] = 0x2F6FE055;
     c[LG_COL_SHADOW] = 0x1F263840;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = c[LG_COL_TEXT];
 }
 /* how light a colour looks, 0 to 1 (the eye's weights for red, green and blue, without the curve) */
 static float lg__light(unsigned int c) { return (0.2126f * (float)(c >> 24) + 0.7152f * (float)(c >> 16 & 255) + 0.0722f * (float)(c >> 8 & 255)) / 255; }
@@ -63,6 +65,7 @@ LGDEF void lg_style_high_contrast(int dark) {
     c[LG_COL_SCROLLBAR] = dark ? 0x262626FF : 0xE6E6E6FF; c[LG_COL_SCROLL_THUMB] = dark ? 0xC8C8C8FF : 0x3C3C3CFF;
     c[LG_COL_SCROLL_THUMB_HOVER] = fg;   c[LG_COL_TEXT_SELECT] = dark ? 0xFFD40070 : 0x0033CC50;
     c[LG_COL_SHADOW] = 0;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = fg;
 }
 LGDEF lg_style *lg_get_style(void) { return &lg__c.style; }
 LGDEF void lg_set_painter(lg_painter painter, void *user) { lg__c.painter = painter; lg__c.painter_user = user; }

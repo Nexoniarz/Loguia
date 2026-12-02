@@ -59,7 +59,10 @@ static void lg__box_end(lg__box *b) {
         }
         thumb = lg__r(track.x + 2, track.y + (range > 0 ? lg__floor(travel * b->scroll / range) : 0), size - 4, th);
         lg__fill(track, lg__col(LG_COL_SCROLLBAR));
-        lg__fillr(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB));
+        if (c->style.material.bevel) {          /* a raised block the whole width of the track */
+            thumb.x = track.x; thumb.w = size;
+            lg__raised_lift(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB), 0, 0, 0);
+        } else lg__fillr(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB));
     }
     lg__pop_clip();
     lg_pop_id();
@@ -150,11 +153,21 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
             lg__fill(lg__r(wr.x, wr.y, wr.w, th), lg__col(LG_COL_TITLE));
             lg__fill(tr, lg__col(b->z == c->top_z ? LG_COL_TITLE_ACTIVE : LG_COL_BUTTON));
             lg__fill(lg__r(tr.x, tr.y + th - 2, tr.w, 2), lg__col(LG_COL_ACCENT));
-        } else if (th > 0) lg__fill_round(tr, lg__col(b->z == c->top_z ? LG_COL_TITLE_ACTIVE : LG_COL_TITLE), rad, 3);
+        } else if (th > 0) {
+            int active = b->z == c->top_z;
+            unsigned int col = lg__col(active ? LG_COL_TITLE_ACTIVE : LG_COL_TITLE), fade = s->material.title_fade;
+            if (s->material.bevel > 1 && !b->back)      /* inside the window's two-line frame */
+                tr = lg__r(tr.x + bd + 1, tr.y + bd + 1, tr.w - 2 * bd - 2, th - bd - 1);
+            if (active && (fade & 255)) lg__fade_across(tr, col, fade);
+            else if (s->material.bevel > 1) lg__fill(tr, col);
+            else lg__fill_round(tr, col, rad, 3);
+        }
     } else if (hov) lg__fill(tr, lg__col(LG_COL_HOVER));
     if (th > 0) {
+        int own = tabs && b->z != c->top_z;             /* a tab behind: it sits on a button's colour */
         lg__push_clip(tr);
-        lg__text(tr.x + s->padding_x + (tabs ? 0 : bd), tr.y + s->padding_y, title, title_end, lg__col(front ? LG_COL_TEXT : LG_COL_TEXT_DIM));
+        lg__text(tr.x + s->padding_x + (tabs ? 0 : bd), tr.y + lg__floor((tr.h - lg__line_h()) / 2), title, title_end,
+                 lg__col(!front ? LG_COL_TEXT_DIM : own ? LG_COL_TEXT : LG_COL_TITLE_TEXT));
         lg__pop_clip();
     }
     if (!front) lg__push_clip_raw(lg__r(0, 0, 0, 0));       /* behind another tab: its contents are laid out, but nothing shows */
@@ -206,7 +219,12 @@ LGDEF void lg_end(void) {
         float in = 2 + rad * 0.3f, x = b->rect.x + b->rect.w - in, y = b->rect.y + b->rect.h - in;
         lg__tri(x, y - 10, x, y, x - 10, y, lg__col(LG_COL_BORDER));
     }
-    if (!b->hidden && !(b->flags & LG_WINDOW_NO_BACKGROUND)) lg__outline_round(b->rect, c->style.border, lg__col(LG_COL_BORDER), rad, 15);
+    if (b->hidden || (b->flags & LG_WINDOW_NO_BACKGROUND)) ;
+    else if (c->style.material.bevel > 1 && !b->back) {     /* a raised frame, two lines deep */
+        lg_material *m = &c->style.material;
+        lg__bevel_lines(b->rect, 1, m->light, m->outline);
+        lg__bevel_lines(lg__r(b->rect.x + 1, b->rect.y + 1, b->rect.w - 2, b->rect.h - 2), 1, m->highlight, m->lowlight);
+    } else lg__outline_round(b->rect, c->style.border, lg__col(LG_COL_BORDER), rad, 15);
     c->box = c->win = 0;
     c->layer = 0;
     c->nids = c->nclips = 0;

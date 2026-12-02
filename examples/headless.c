@@ -8,7 +8,6 @@
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
 #include "../loguia.h"
-#include "../styles/icyus.h"
 #include "../styles/soft.h"
 #include "../styles/classic.h"
 #include "demo_ui.h"
@@ -730,6 +729,9 @@ static void sty_ui(float x0) {
         lg_slider("Size", &sty_value, 0, 100);
         lg_combo("Kind", &sty_pick, items, 3);
         lg_progress(0.6f, "60%");
+        lg_selectable("A selected row", 1);
+        lg_selectable("Another row", 0);
+        if (lg_tree_begin("A tree", LG_TREE_DEFAULT_OPEN)) { lg_tree_begin("leaf", LG_TREE_LEAF); lg_tree_end(); }
         if (sty_menu_open) { lg_open_popup_at("##stymenu", x0 + 120, 60); sty_menu_open = 0; }
         if (lg_begin_popup("##stymenu")) {
             lg_menu_item("New tab", "Ctrl+T", 0);
@@ -746,24 +748,25 @@ static void styles(const char *dir) {
     int look, dark, i;
     char name[64];
     /* the plain looks keep no material */
-    lg_style_icyus(1, 0);
+    lg_style_soft(1, 0);
     lg_style_dark();
     CHECK(lg_get_style()->material.lift == 0 && lg_get_style()->material.outline == 0 && !lg_get_style()->material.bevel);
-    for (look = 0; look < 3; look++) {
+    for (look = 1; look < 3; look++) {
         for (dark = 0; dark < 2; dark++) {
-            if (look == 0) lg_style_icyus(dark, 0);
-            else if (look == 1) lg_style_soft(dark, 0);
+            if (look == 1) lg_style_soft(dark, 0);
             else lg_style_classic(dark);
             lg_close_popups();
             sty_menu_open = 1;
+            lg_input_mouse_pos(200, 80);                        /* over the menu's first row */
             for (i = 0; i < 40; i++) sty_ui(20);
             CHECK(lg_overlay_rect(0, 0, 0, 0));                 /* the menu is open */
-            snprintf(name, sizeof name, "19-style-%s-%s", look == 0 ? "icyus" : look == 1 ? "soft" : "classic", dark ? "dark" : "light");
+            snprintf(name, sizeof name, "19-style-%s-%s", look == 1 ? "soft" : "classic", dark ? "dark" : "light");
             shot(dir, name);
         }
     }
+    lg_input_mouse_pos(-100, -100);
     /* with motion, a menu unrolls: the next frame is wanted until it is fully open */
-    lg_style_icyus(1, 0);
+    lg_style_soft(1, 0);
     lg_close_popups();
     sty_menu_open = 1;
     sty_ui(20); sty_ui(20); sty_ui(20);

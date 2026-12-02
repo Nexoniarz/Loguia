@@ -134,12 +134,14 @@ enum {
     LG_COL_SCROLLBAR, LG_COL_SCROLL_THUMB, LG_COL_SCROLL_THUMB_HOVER,
     LG_COL_TEXT_SELECT,
     LG_COL_SHADOW,                             /* under popups and tooltips */
+    LG_COL_TITLE_TEXT,                         /* the words on a title bar */
+    LG_COL_SELECTED_TEXT,                      /* text on a selected row, and on the menu row under the pointer */
     LG_COL_COUNT
 };
 
 /* How parts are drawn: the "material" of a look. All zero (what lg_style_dark and lg_style_light
    give) is Loguia's plain look: flat faces. A look of your own, or one of the style packs in
-   styles/ (Icyus, Soft, Classic), fills it in, and every button, field, check box, slider,
+   styles/ (Soft, Classic), fills it in, and every button, field, check box, slider,
    list, menu, popup and tooltip follows. Colours are 0xRRGGBBAA; 0 means none. */
 typedef struct lg_material {
     unsigned int outline;       /* a line just outside raised parts and fields */
@@ -152,7 +154,12 @@ typedef struct lg_material {
     unsigned int ledge;         /* a light line under fields: the lip of the hole they sit in */
     float lift;                 /* how far the shadow under raised parts reaches, 0 for none */
     float press;                /* how far a held button's face and text sink, in pixels */
-    int bevel;                  /* 1: hard 3D edges, highlight top and left, lowlight bottom and right */
+    int bevel;                  /* 1: hard 3D edges, highlight top and left, lowlight bottom and right;
+                                   2: two lines deep, as on desktops of the late nineties (with light) */
+    unsigned int light;         /* bevel 2: the inner light line, under the highlight */
+    unsigned int title_fade;    /* the active title bar fades from LG_COL_TITLE_ACTIVE to this, left to right; 0: no fade */
+    int menu_lit;               /* 1: the menu row under the pointer is lit like a selected row (LG_COL_SELECTED,
+                                   LG_COL_SELECTED_TEXT); 0: it takes LG_COL_HOVER, as any row */
     int pill;                   /* 1: buttons and fields fully round at their ends */
     float motion;               /* seconds popups and menus take to open and hover takes to fade, 0: at once */
 } lg_material;
@@ -1756,6 +1763,7 @@ typedef struct {
 
     unsigned int menu_pid;          /* the open menu of a menu bar */
     int in_bar, main_bar, bar_frame;
+    int row_lit;                    /* the last row was drawn selected: its text takes LG_COL_SELECTED_TEXT */
     float bar_h;                    /* the height of the main menu bar */
     lg__layout bar_lay;
 
@@ -1868,6 +1876,7 @@ LGDEF void lg_style_dark(void) {
     c[LG_COL_SCROLLBAR] = 0x00000040;     c[LG_COL_SCROLL_THUMB] = 0x4A5266FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x6A7590FF; c[LG_COL_TEXT_SELECT] = 0x5B9DFF66;
     c[LG_COL_SHADOW] = 0x00000080;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = c[LG_COL_TEXT];
 }
 LGDEF void lg_style_light(void) {
     unsigned int *c = lg__c.style.colors;
@@ -1883,6 +1892,7 @@ LGDEF void lg_style_light(void) {
     c[LG_COL_SCROLLBAR] = 0x00000018;     c[LG_COL_SCROLL_THUMB] = 0xA9B1C4FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x8792ABFF; c[LG_COL_TEXT_SELECT] = 0x2F6FE055;
     c[LG_COL_SHADOW] = 0x1F263840;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = c[LG_COL_TEXT];
 }
 /* how light a colour looks, 0 to 1 (the eye's weights for red, green and blue, without the curve) */
 static float lg__light(unsigned int c) { return (0.2126f * (float)(c >> 24) + 0.7152f * (float)(c >> 16 & 255) + 0.0722f * (float)(c >> 8 & 255)) / 255; }
@@ -1910,6 +1920,7 @@ LGDEF void lg_style_high_contrast(int dark) {
     c[LG_COL_SCROLLBAR] = dark ? 0x262626FF : 0xE6E6E6FF; c[LG_COL_SCROLL_THUMB] = dark ? 0xC8C8C8FF : 0x3C3C3CFF;
     c[LG_COL_SCROLL_THUMB_HOVER] = fg;   c[LG_COL_TEXT_SELECT] = dark ? 0xFFD40070 : 0x0033CC50;
     c[LG_COL_SHADOW] = 0;
+    c[LG_COL_TITLE_TEXT] = c[LG_COL_SELECTED_TEXT] = fg;
 }
 LGDEF lg_style *lg_get_style(void) { return &lg__c.style; }
 LGDEF void lg_set_painter(lg_painter painter, void *user) { lg__c.painter = painter; lg__c.painter_user = user; }
@@ -3110,6 +3121,16 @@ static void lg__bevel_lines(lg__rect r, float t, unsigned int a, unsigned int b)
     if (a & 255) { lg__fill(lg__r(r.x, r.y, r.w, t), a); lg__fill(lg__r(r.x, r.y + t, t, r.h - t), a); }
     if (b & 255) { lg__fill(lg__r(r.x, r.y + r.h - t, r.w, t), b); lg__fill(lg__r(r.x + r.w - t, r.y, t, r.h - t), b); }
 }
+/* a box that fades from one colour on the left to another on the right */
+static void lg__fade_across(lg__rect r, unsigned int left, unsigned int right) {
+    lg_vertex *v;
+    unsigned int *i, b;
+    if (lg__offscreen(r)) return;
+    v = lg__prim(4, 6, 0, &i, &b);
+    lg__vert(v, r.x, r.y, lg__wu(), lg__wv(), left);                lg__vert(v + 1, r.x + r.w, r.y, lg__wu(), lg__wv(), right);
+    lg__vert(v + 2, r.x + r.w, r.y + r.h, lg__wu(), lg__wv(), right); lg__vert(v + 3, r.x, r.y + r.h, lg__wu(), lg__wv(), left);
+    i[0] = b; i[1] = b + 1; i[2] = b + 2; i[3] = b; i[4] = b + 2; i[5] = b + 3;
+}
 /* offers a part to the painter: 1 when it drew it */
 static int lg__paint(lg_part part, lg__rect r, float hover, int held, int focused, int checked, float open, float value) {
     lg_part_state st;
@@ -3125,13 +3146,15 @@ static void lg__raised_lift(lg__rect r, unsigned int fill, float rad, int held, 
     rad = lg__min(rad, lg__min(r.w, r.h) / 2);
     if (lift > 0 && !held)
         lg_draw_shadow(r.x, r.y + lift * 0.35f, r.w, r.h, rad, lift, lg__col(LG_COL_SHADOW));
-    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
-    lg__fill_round(r, fill, rad, 15);
     if (m->bevel) {                 /* hard edges: light from the top left, pressed the other way round */
+        unsigned int light = m->bevel > 1 ? m->light : 0;
+        lg__fill(r, fill);
         lg__bevel_lines(r, 1, held ? m->outline : m->highlight, held ? m->highlight : m->outline);
-        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, held ? m->lowlight : 0, held ? 0 : m->lowlight);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, held ? m->lowlight : light, held ? light : m->lowlight);
         return;
     }
+    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
+    lg__fill_round(r, fill, rad, 15);
     if ((m->sheen_top & 255) || (m->sheen_bottom & 255))
         lg_draw_rounded_gradient(r.x, r.y, r.w, r.h, rad, held ? m->sheen_bottom : m->sheen_top, held ? m->sheen_top : m->sheen_bottom);
     in = lg__floor(rad * 0.6f) + bd;
@@ -3149,7 +3172,7 @@ static void lg__sunken(lg__rect r, unsigned int fill, float rad) {
     if (m->bevel) {                 /* hard edges, shaded the other way round from a button */
         lg__fill(r, fill);
         lg__bevel_lines(r, 1, m->lowlight, m->highlight);
-        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, m->outline, 0);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, m->outline, m->bevel > 1 ? m->light : 0);
         return;
     }
     if (m->ledge & 255) lg__fill_round(lg__r(r.x, r.y + 1, r.w, r.h), m->ledge, rad, 15);
@@ -4132,6 +4155,7 @@ LGDEF void lg_separator(void) {
     r = lg__place(l->x1 - l->x0 - l->indent, 1);
     lg__ax_add(LG_ROLE_SEPARATOR, 0, r, 0, 0, 0);
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
+    if (lg__c.style.material.bevel > 1) lg__fill(lg__r(r.x, r.y + 1, r.w, 1), lg__c.style.material.highlight);   /* cut in */
 }
 LGDEF void lg_reserve(float w, float h, float *x, float *y) {
     lg__rect r = lg__place(lg__width(w), h);
@@ -4209,7 +4233,10 @@ static void lg__box_end(lg__box *b) {
         }
         thumb = lg__r(track.x + 2, track.y + (range > 0 ? lg__floor(travel * b->scroll / range) : 0), size - 4, th);
         lg__fill(track, lg__col(LG_COL_SCROLLBAR));
-        lg__fillr(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB));
+        if (c->style.material.bevel) {          /* a raised block the whole width of the track */
+            thumb.x = track.x; thumb.w = size;
+            lg__raised_lift(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB), 0, 0, 0);
+        } else lg__fillr(thumb, lg__col(hov || held ? LG_COL_SCROLL_THUMB_HOVER : LG_COL_SCROLL_THUMB));
     }
     lg__pop_clip();
     lg_pop_id();
@@ -4300,11 +4327,21 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
             lg__fill(lg__r(wr.x, wr.y, wr.w, th), lg__col(LG_COL_TITLE));
             lg__fill(tr, lg__col(b->z == c->top_z ? LG_COL_TITLE_ACTIVE : LG_COL_BUTTON));
             lg__fill(lg__r(tr.x, tr.y + th - 2, tr.w, 2), lg__col(LG_COL_ACCENT));
-        } else if (th > 0) lg__fill_round(tr, lg__col(b->z == c->top_z ? LG_COL_TITLE_ACTIVE : LG_COL_TITLE), rad, 3);
+        } else if (th > 0) {
+            int active = b->z == c->top_z;
+            unsigned int col = lg__col(active ? LG_COL_TITLE_ACTIVE : LG_COL_TITLE), fade = s->material.title_fade;
+            if (s->material.bevel > 1 && !b->back)      /* inside the window's two-line frame */
+                tr = lg__r(tr.x + bd + 1, tr.y + bd + 1, tr.w - 2 * bd - 2, th - bd - 1);
+            if (active && (fade & 255)) lg__fade_across(tr, col, fade);
+            else if (s->material.bevel > 1) lg__fill(tr, col);
+            else lg__fill_round(tr, col, rad, 3);
+        }
     } else if (hov) lg__fill(tr, lg__col(LG_COL_HOVER));
     if (th > 0) {
+        int own = tabs && b->z != c->top_z;             /* a tab behind: it sits on a button's colour */
         lg__push_clip(tr);
-        lg__text(tr.x + s->padding_x + (tabs ? 0 : bd), tr.y + s->padding_y, title, title_end, lg__col(front ? LG_COL_TEXT : LG_COL_TEXT_DIM));
+        lg__text(tr.x + s->padding_x + (tabs ? 0 : bd), tr.y + lg__floor((tr.h - lg__line_h()) / 2), title, title_end,
+                 lg__col(!front ? LG_COL_TEXT_DIM : own ? LG_COL_TEXT : LG_COL_TITLE_TEXT));
         lg__pop_clip();
     }
     if (!front) lg__push_clip_raw(lg__r(0, 0, 0, 0));       /* behind another tab: its contents are laid out, but nothing shows */
@@ -4356,7 +4393,12 @@ LGDEF void lg_end(void) {
         float in = 2 + rad * 0.3f, x = b->rect.x + b->rect.w - in, y = b->rect.y + b->rect.h - in;
         lg__tri(x, y - 10, x, y, x - 10, y, lg__col(LG_COL_BORDER));
     }
-    if (!b->hidden && !(b->flags & LG_WINDOW_NO_BACKGROUND)) lg__outline_round(b->rect, c->style.border, lg__col(LG_COL_BORDER), rad, 15);
+    if (b->hidden || (b->flags & LG_WINDOW_NO_BACKGROUND)) ;
+    else if (c->style.material.bevel > 1 && !b->back) {     /* a raised frame, two lines deep */
+        lg_material *m = &c->style.material;
+        lg__bevel_lines(b->rect, 1, m->light, m->outline);
+        lg__bevel_lines(lg__r(b->rect.x + 1, b->rect.y + 1, b->rect.w - 2, b->rect.h - 2), 1, m->highlight, m->lowlight);
+    } else lg__outline_round(b->rect, c->style.border, lg__col(LG_COL_BORDER), rad, 15);
     c->box = c->win = 0;
     c->layer = 0;
     c->nids = c->nclips = 0;
@@ -4601,7 +4643,7 @@ static void lg__table_row_end(void) {
         for (i = 0; i < t->cols; i++) {
             lg__rect cell = lg__r(t->colx[i] + 4, t->row_y, t->colx[i + 1] - t->colx[i] - 8, t->bottom - t->row_y);
             if (lg__behavior(lg__hash(&i, (int)sizeof i, key), cell, &hov, 0)) *sort = (*sort >> 1) == i + 1 ? *sort ^ 1 : (i + 1) << 1;
-            if (hov) lg__fill(cell, lg__col(LG_COL_HOVER));
+            if (hov) lg__fill(cell, lg__col(LG_COL_BUTTON_HOVER));
             if ((*sort >> 1) == i + 1)
                 lg__icon(*sort & 1 ? 0x25BC : 0x25B2, t->colx[i + 1] - size - 4, t->row_y + (t->bottom - t->row_y - size) / 2, size, lg__col(LG_COL_TEXT_DIM));
         }
@@ -4647,7 +4689,7 @@ LGDEF void lg_table_next(void) {
     lg__ax_pop_to(c->ax_cell_mark);
     t->col++;
     if (t->col == t->cols || t->row < 0) {          /* a new row */
-        int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? LG_COL_TITLE : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
+        int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? (c->style.material.bevel > 1 ? LG_COL_BUTTON : LG_COL_TITLE) : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
         if (t->row >= 0) lg__table_row_end();
         t->col = 0; t->row++; t->row_y = t->bottom;
         if (bg >= 0) {
@@ -4930,10 +4972,13 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     knob = lg__r(r.x + in + lg__floor(t * lg__max(span, 0)), r.y + in, grab, r.h - 2 * in);
     if (!lg__paint(LG_PART_SLIDER, r, lg__hot(id, hov || held), held, c->nav_show && c->nav_id == id, 0, 0, t)) {
         lg__sunken(r, lg__col(hov || held ? LG_COL_FRAME_HOVER : LG_COL_FRAME), s->rounding);
-        lg__fill_round(lg__r(r.x, r.y, knob.x + grab / 2 - r.x, r.h), (lg__col(LG_COL_ACCENT) & 0xFFFFFF00u) | 0x50, s->rounding, 9);   /* the filled part, see-through */
+        if (s->material.bevel < 2)
+            lg__fill_round(lg__r(r.x, r.y, knob.x + grab / 2 - r.x, r.h), (lg__col(LG_COL_ACCENT) & 0xFFFFFF00u) | 0x50, s->rounding, 9);   /* the filled part, see-through */
         lg__field_edge(r, s->rounding, lg__col(held ? LG_COL_ACCENT : LG_COL_BORDER));
     }
     if (lg__paint(LG_PART_SLIDER_KNOB, knob, lg__hot(id, hov || held), held, c->nav_show && c->nav_id == id, 0, 0, t)) ;
+    else if (s->material.bevel > 1)             /* a grey block, raised like a button */
+        lg__raised_lift(lg__r(knob.x - 2, r.y, knob.w + 4, r.h), lg__col(held ? LG_COL_BUTTON_ACTIVE : hov ? LG_COL_BUTTON_HOVER : LG_COL_BUTTON), 0, 0, 0);
     else if (s->material.bevel || (s->material.sheen_top & 255) || (s->material.highlight & 255))
         lg__raised_lift(knob, lg__col(LG_COL_ACCENT), lg__max(0, s->rounding - in), held, 0);
     else
@@ -5003,22 +5048,26 @@ static lg__rect lg__row(unsigned int id, float natural, int selected, int base_c
     r = lg__place(l->x1 - l->x0 - l->indent, lg__line_h() + lg__c.style.padding_y);
     l->max_x = lg__max(max_x, r.x + natural);
     *clicked = lg__widget(id, r, hov, 0);
+    if (selected < 0) selected = lg__c.style.material.menu_lit && *hov;      /* a menu row, lit like a selected one if the look says so */
     if (base_col >= 0) lg__fillr(r, lg__col(base_col));
     if (selected) lg__fillr(r, lg__col(LG_COL_SELECTED));
-    if (*hov) lg__fillr(r, lg__col(LG_COL_HOVER));
+    else if (*hov) lg__fillr(r, lg__col(LG_COL_HOVER));
+    lg__c.row_lit = selected != 0;
     return r;
 }
+/* the colour of text on the last row */
+static unsigned int lg__row_text(void) { return lg__col(lg__c.row_lit ? LG_COL_SELECTED_TEXT : LG_COL_TEXT); }
 
 LGDEF int lg_selectable(const char *label, int selected) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     int hov, clicked;
-    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x, selected, -1, &hov, &clicked);
     int in_menu = lg__ax_parent_role() == LG_ROLE_MENU || lg__ax_parent_role() == LG_ROLE_POPUP;
+    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x, selected ? 1 : in_menu ? -1 : 0, -1, &hov, &clicked);
     lg__ax_add(in_menu ? LG_ROLE_MENU_ITEM : LG_ROLE_LIST_ITEM, lg__c.item_id, r, label, e,
                LG_ACCESS_FOCUSABLE | (in_menu ? 0 : LG_ACCESS_SELECTABLE) | (selected ? LG_ACCESS_SELECTED : 0));
     lg__push_clip(r);
-    lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__col(LG_COL_TEXT));
+    lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__row_text());
     lg__pop_clip();
     lg__ring(r);
     if (clicked && lg__c.win && lg__c.win->is_popup) lg_close_popup();       /* picking from a menu closes it */
@@ -5044,8 +5093,11 @@ LGDEF int lg_begin_menu_bar(void) {
     strip = lg__r(b->inner.x, b->bar_y, b->inner.w, b->bar_h);
     c->bar_lay = b->lay;
     lg__push_clip_raw(strip);
-    lg__fill(strip, lg__col(LG_COL_TITLE));
-    lg__fill(lg__r(strip.x, strip.y + strip.h - 1, strip.w, 1), lg__col(LG_COL_BORDER));
+    if (c->style.material.bevel > 1) lg__fill(strip, lg__col(LG_COL_WINDOW));      /* the bar is part of the window's face */
+    else {
+        lg__fill(strip, lg__col(LG_COL_TITLE));
+        lg__fill(lg__r(strip.x, strip.y + strip.h - 1, strip.w, 1), lg__col(LG_COL_BORDER));
+    }
     memset(&b->lay, 0, sizeof b->lay);
     b->lay.x0 = b->lay.max_x = strip.x; b->lay.x1 = strip.x + strip.w;
     b->lay.cy = b->lay.max_y = strip.y;
@@ -5081,8 +5133,9 @@ LGDEF int lg_begin_menu(const char *label) {
         r = lg__place(tw + 2 * s->padding_x, c->box->bar_h - 1);
         s->spacing_x = gap;
         lg__widget(id, r, &hov, 0);
-        if (hov || open) lg__fill(r, lg__col(open ? LG_COL_SELECTED : LG_COL_HOVER));
-        lg__text(r.x + s->padding_x, r.y + s->padding_y, label, e, lg__col(LG_COL_TEXT));
+        if (open) lg__fill(r, lg__col(LG_COL_SELECTED));
+        else if (hov) lg__fill(r, lg__col(LG_COL_HOVER));
+        lg__text(r.x + s->padding_x, r.y + s->padding_y, label, e, lg__col(open ? LG_COL_SELECTED_TEXT : LG_COL_TEXT));
         lg__ring(r);
         /* a press opens it (a press on an open one has just closed it); with a menu open, moving over the next word is enough */
         if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
@@ -5091,9 +5144,9 @@ LGDEF int lg_begin_menu(const char *label) {
             c->menu_pid = pid;
         }
     } else {                                        /* in a menu: a row with an arrow, the menu opens beside it */
-        r = lg__row(id, tw + 2 * s->padding_x + lg__line_h(), open, -1, &hov, &clicked);
-        lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__col(LG_COL_TEXT));
-        lg__icon(0x25B6, r.x + r.w - r.h, r.y, r.h, lg__col(LG_COL_TEXT_DIM));
+        r = lg__row(id, tw + 2 * s->padding_x + lg__line_h(), open ? 1 : -1, -1, &hov, &clicked);
+        lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__row_text());
+        lg__icon(0x25B6, r.x + r.w - r.h, r.y, r.h, c->row_lit ? lg__row_text() : lg__col(LG_COL_TEXT_DIM));
         lg__ring(r);
         if ((hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
@@ -5109,14 +5162,14 @@ LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
     const char *e = lg__label_end(label);
     float sw = shortcut ? lg_text_width(shortcut) : 0, mark = lg__line_h(), x;
     int hov, clicked;
-    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x + (sw > 0 ? sw + 2 * s->padding_x : 0) + (checked ? mark : 0), 0, -1, &hov, &clicked);
+    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x + (sw > 0 ? sw + 2 * s->padding_x : 0) + (checked ? mark : 0), -1, -1, &hov, &clicked);
     x = r.x + r.w - s->padding_x;
     if (lg__ax_add(checked ? LG_ROLE_CHECK_MENU_ITEM : LG_ROLE_MENU_ITEM, c->item_id, r, label, e,
                    LG_ACCESS_FOCUSABLE | (checked ? LG_ACCESS_CHECKABLE | LG_ACCESS_CHECKED : 0)) >= 0 && shortcut)
         lg__ax_set_text(c->ax_last, 3, shortcut, 0);
-    lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__col(LG_COL_TEXT));
-    if (checked) { x -= mark; lg__icon(0x2713, x, r.y + (r.h - mark) / 2, mark, lg__col(LG_COL_ACCENT)); }
-    if (shortcut) lg__text(x - sw, r.y + lg__floor(s->padding_y / 2), shortcut, shortcut + strlen(shortcut), lg__col(LG_COL_TEXT_DIM));
+    lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__row_text());
+    if (checked) { x -= mark; lg__icon(0x2713, x, r.y + (r.h - mark) / 2, mark, c->row_lit ? lg__row_text() : lg__col(LG_COL_ACCENT)); }
+    if (shortcut) lg__text(x - sw, r.y + lg__floor(s->padding_y / 2), shortcut, shortcut + strlen(shortcut), c->row_lit ? lg__row_text() : lg__col(LG_COL_TEXT_DIM));
     lg__ring(r);
     if (hov && c->npopups > c->pdepth) lg__close_popups(c->pdepth);     /* a menu that was open beside another row closes */
     if (clicked) lg__close_popups(0);                                   /* picking closes the whole menu */
@@ -5145,7 +5198,7 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
     if (leaf) lg__fill(lg__r(r.x + lg__floor(size / 2) - 2, r.y + lg__floor(size / 2) - 2, 4, 4), lg__col(LG_COL_TEXT_DIM));
     else lg__icon(*open ? 0x25BC : 0x25B6, r.x, r.y, size, lg__col(LG_COL_TEXT_DIM));
     lg__push_clip(r);
-    lg__text(r.x + size + 2, r.y + lg__floor(c->style.padding_y / 2), label, e, lg__col(LG_COL_TEXT));
+    lg__text(r.x + size + 2, r.y + lg__floor(c->style.padding_y / 2), label, e, lg__row_text());
     lg__pop_clip();
     lg__ring(r);
     if (leaf || !*open) return 0;

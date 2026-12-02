@@ -355,6 +355,16 @@ static void lg__bevel_lines(lg__rect r, float t, unsigned int a, unsigned int b)
     if (a & 255) { lg__fill(lg__r(r.x, r.y, r.w, t), a); lg__fill(lg__r(r.x, r.y + t, t, r.h - t), a); }
     if (b & 255) { lg__fill(lg__r(r.x, r.y + r.h - t, r.w, t), b); lg__fill(lg__r(r.x + r.w - t, r.y, t, r.h - t), b); }
 }
+/* a box that fades from one colour on the left to another on the right */
+static void lg__fade_across(lg__rect r, unsigned int left, unsigned int right) {
+    lg_vertex *v;
+    unsigned int *i, b;
+    if (lg__offscreen(r)) return;
+    v = lg__prim(4, 6, 0, &i, &b);
+    lg__vert(v, r.x, r.y, lg__wu(), lg__wv(), left);                lg__vert(v + 1, r.x + r.w, r.y, lg__wu(), lg__wv(), right);
+    lg__vert(v + 2, r.x + r.w, r.y + r.h, lg__wu(), lg__wv(), right); lg__vert(v + 3, r.x, r.y + r.h, lg__wu(), lg__wv(), left);
+    i[0] = b; i[1] = b + 1; i[2] = b + 2; i[3] = b; i[4] = b + 2; i[5] = b + 3;
+}
 /* offers a part to the painter: 1 when it drew it */
 static int lg__paint(lg_part part, lg__rect r, float hover, int held, int focused, int checked, float open, float value) {
     lg_part_state st;
@@ -370,13 +380,15 @@ static void lg__raised_lift(lg__rect r, unsigned int fill, float rad, int held, 
     rad = lg__min(rad, lg__min(r.w, r.h) / 2);
     if (lift > 0 && !held)
         lg_draw_shadow(r.x, r.y + lift * 0.35f, r.w, r.h, rad, lift, lg__col(LG_COL_SHADOW));
-    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
-    lg__fill_round(r, fill, rad, 15);
     if (m->bevel) {                 /* hard edges: light from the top left, pressed the other way round */
+        unsigned int light = m->bevel > 1 ? m->light : 0;
+        lg__fill(r, fill);
         lg__bevel_lines(r, 1, held ? m->outline : m->highlight, held ? m->highlight : m->outline);
-        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, held ? m->lowlight : 0, held ? 0 : m->lowlight);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, held ? m->lowlight : light, held ? light : m->lowlight);
         return;
     }
+    if (m->outline & 255) lg__outline_round(lg__r(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 1, m->outline, rad + 1, 15);
+    lg__fill_round(r, fill, rad, 15);
     if ((m->sheen_top & 255) || (m->sheen_bottom & 255))
         lg_draw_rounded_gradient(r.x, r.y, r.w, r.h, rad, held ? m->sheen_bottom : m->sheen_top, held ? m->sheen_top : m->sheen_bottom);
     in = lg__floor(rad * 0.6f) + bd;
@@ -394,7 +406,7 @@ static void lg__sunken(lg__rect r, unsigned int fill, float rad) {
     if (m->bevel) {                 /* hard edges, shaded the other way round from a button */
         lg__fill(r, fill);
         lg__bevel_lines(r, 1, m->lowlight, m->highlight);
-        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, m->outline, 0);
+        lg__bevel_lines(lg__r(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 1, m->outline, m->bevel > 1 ? m->light : 0);
         return;
     }
     if (m->ledge & 255) lg__fill_round(lg__r(r.x, r.y + 1, r.w, r.h), m->ledge, rad, 15);

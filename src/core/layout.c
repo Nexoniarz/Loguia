@@ -66,6 +66,7 @@ LGDEF void lg_separator(void) {
     r = lg__place(l->x1 - l->x0 - l->indent, 1);
     lg__ax_add(LG_ROLE_SEPARATOR, 0, r, 0, 0, 0);
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
+    if (lg__c.style.material.bevel > 1) lg__fill(lg__r(r.x, r.y + 1, r.w, 1), lg__c.style.material.highlight);   /* cut in */
 }
 LGDEF void lg_reserve(float w, float h, float *x, float *y) {
     lg__rect r = lg__place(lg__width(w), h);

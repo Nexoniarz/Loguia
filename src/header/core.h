@@ -23,12 +23,14 @@ enum {
     LG_COL_SCROLLBAR, LG_COL_SCROLL_THUMB, LG_COL_SCROLL_THUMB_HOVER,
     LG_COL_TEXT_SELECT,
     LG_COL_SHADOW,                             /* under popups and tooltips */
+    LG_COL_TITLE_TEXT,                         /* the words on a title bar */
+    LG_COL_SELECTED_TEXT,                      /* text on a selected row, and on the menu row under the pointer */
     LG_COL_COUNT
 };
 
 /* How parts are drawn: the "material" of a look. All zero (what lg_style_dark and lg_style_light
    give) is Loguia's plain look: flat faces. A look of your own, or one of the style packs in
-   styles/ (Icyus, Soft, Classic), fills it in, and every button, field, check box, slider,
+   styles/ (Soft, Classic), fills it in, and every button, field, check box, slider,
    list, menu, popup and tooltip follows. Colours are 0xRRGGBBAA; 0 means none. */
 typedef struct lg_material {
     unsigned int outline;       /* a line just outside raised parts and fields */
@@ -41,7 +43,12 @@ typedef struct lg_material {
     unsigned int ledge;         /* a light line under fields: the lip of the hole they sit in */
     float lift;                 /* how far the shadow under raised parts reaches, 0 for none */
     float press;                /* how far a held button's face and text sink, in pixels */
-    int bevel;                  /* 1: hard 3D edges, highlight top and left, lowlight bottom and right */
+    int bevel;                  /* 1: hard 3D edges, highlight top and left, lowlight bottom and right;
+                                   2: two lines deep, as on desktops of the late nineties (with light) */
+    unsigned int light;         /* bevel 2: the inner light line, under the highlight */
+    unsigned int title_fade;    /* the active title bar fades from LG_COL_TITLE_ACTIVE to this, left to right; 0: no fade */
+    int menu_lit;               /* 1: the menu row under the pointer is lit like a selected row (LG_COL_SELECTED,
+                                   LG_COL_SELECTED_TEXT); 0: it takes LG_COL_HOVER, as any row */
     int pill;                   /* 1: buttons and fields fully round at their ends */
     float motion;               /* seconds popups and menus take to open and hover takes to fade, 0: at once */
 } lg_material;

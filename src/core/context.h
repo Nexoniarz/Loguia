@@ -167,6 +167,7 @@ typedef struct {
 
     unsigned int menu_pid;          /* the open menu of a menu bar */
     int in_bar, main_bar, bar_frame;
+    int row_lit;                    /* the last row was drawn selected: its text takes LG_COL_SELECTED_TEXT */
     float bar_h;                    /* the height of the main menu bar */
     lg__layout bar_lay;
 

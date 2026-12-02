@@ -13,7 +13,7 @@ static void lg__table_row_end(void) {
         for (i = 0; i < t->cols; i++) {
             lg__rect cell = lg__r(t->colx[i] + 4, t->row_y, t->colx[i + 1] - t->colx[i] - 8, t->bottom - t->row_y);
             if (lg__behavior(lg__hash(&i, (int)sizeof i, key), cell, &hov, 0)) *sort = (*sort >> 1) == i + 1 ? *sort ^ 1 : (i + 1) << 1;
-            if (hov) lg__fill(cell, lg__col(LG_COL_HOVER));
+            if (hov) lg__fill(cell, lg__col(LG_COL_BUTTON_HOVER));
             if ((*sort >> 1) == i + 1)
                 lg__icon(*sort & 1 ? 0x25BC : 0x25B2, t->colx[i + 1] - size - 4, t->row_y + (t->bottom - t->row_y - size) / 2, size, lg__col(LG_COL_TEXT_DIM));
         }
@@ -59,7 +59,7 @@ LGDEF void lg_table_next(void) {
     lg__ax_pop_to(c->ax_cell_mark);
     t->col++;
     if (t->col == t->cols || t->row < 0) {          /* a new row */
-        int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? LG_COL_TITLE : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
+        int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? (c->style.material.bevel > 1 ? LG_COL_BUTTON : LG_COL_TITLE) : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
         if (t->row >= 0) lg__table_row_end();
         t->col = 0; t->row++; t->row_y = t->bottom;
         if (bg >= 0) {

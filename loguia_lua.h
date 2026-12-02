@@ -164,7 +164,7 @@ static int lg__l_fade(lua_State *L) {
 static const char *const lg__lua_colors[] = {
     "text", "text_dim", "window", "title", "title_active", "border", "panel", "button", "button_hover",
     "button_active", "frame", "frame_hover", "accent", "selected", "hover", "separator", "scrollbar",
-    "scroll_thumb", "scroll_thumb_hover", "text_select", "shadow", NULL};   /* in LG_COL_ order */
+    "scroll_thumb", "scroll_thumb_hover", "text_select", "shadow", "title_text", "selected_text", NULL};   /* in LG_COL_ order */
 static int lg__l_color(lua_State *L) {
     int i = luaL_checkoption(L, 1, NULL, lg__lua_colors);
     lua_pushinteger(L, lg_get_style()->colors[i]);
