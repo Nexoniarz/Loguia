@@ -4448,7 +4448,8 @@ LGDEF void lg_tooltip(const char *text) {
     const char *p, *e;
     float w = 0, h = 0, lh = lg__line_h(), x, y;
     int layer = c->layer;
-    if (c->ax_on && c->ax_last >= 0) lg__ax_set_text(c->ax_last, 1, text, 0);
+    /* for screen readers: the description, or the name when the widget shows no words (an icon) */
+    if (c->ax_on && c->ax_last >= 0) lg__ax_set_text(c->ax_last, c->ax_soff[c->ax_last * 4] ? 1 : 0, text, 0);
     if (!c->item_hovered || c->active) return;
     if (c->npopups && c->pdepth == 0) return;   /* behind an open popup: the popup is what matters now */
     for (p = text;; p = e + 1) {

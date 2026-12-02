@@ -1033,6 +1033,19 @@ static void accessibility(const char *dir) {
     frame(); frame();
     CHECK(node("High contrast", LG_ROLE_BUTTON) >= 0 && node("Less motion", LG_ROLE_CHECKBOX) >= 0);
     shot(dir, "16-high-contrast");
+
+    /* an icon with no words: its tooltip is its name */
+    {
+        int k;
+        lg_begin_frame(800, 600, 1.0f / 60);
+        lg_begin("Icons", 10, 10, 300, 200, 0);
+        lg_interact("##back", 20, 40, 28, 28);
+        lg_tooltip("Back");
+        lg_end();
+        lg_end_frame();
+        k = node("Back", LG_ROLE_BUTTON);
+        CHECK(k >= 0 && !lg_access_nodes(0)[k].description[0]);
+    }
     lg_style_dark();
 
     /* a request for a widget that is not there any more is dropped, not kept */
