@@ -1,9 +1,8 @@
 /* ---------------------------------------------------------------- windows and panels */
 
-static lg__box *lg__get_box(unsigned int id, int *is_new) {
+static lg__box *lg__box_slot(unsigned int id) {
     lg__box *spare = 0, *oldest = 0, *b;
     int i;
-    *is_new = 0;
     for (i = 0; i < LOGUIA_MAX_BOXES; i++) {
         b = &lg__c.boxes[i];
         if (b->id == id) return b;
@@ -11,17 +10,23 @@ static lg__box *lg__get_box(unsigned int id, int *is_new) {
         else if (!oldest || b->last_frame < oldest->last_frame) oldest = b;
     }
     b = spare ? spare : oldest;     /* all in use: take over the one unseen for the longest */
-    LOGUIA_ASSERT(b->last_frame != lg__c.frame && "too many windows and panels: raise LOGUIA_MAX_BOXES");
+    return b && (!b->id || b->last_frame != lg__c.frame) ? b : NULL;
+}
+
+static lg__box *lg__get_box(unsigned int id, int *is_new) {
+    lg__box *b = lg__box_slot(id);
+    LOGUIA_ASSERT(b && "too many windows and panels: raise LOGUIA_MAX_BOXES");
+    *is_new = b->id != id;
+    if (!*is_new) return b;
     memset(b, 0, sizeof *b);
     b->id = id;
-    *is_new = 1;
     return b;
 }
 
 /* b->pad (the space around the contents) has to be set before this */
 static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
     lg__ctx *c = &lg__c;
-    float pad = b->pad, view = inner.h - 2 * pad;
+    float pad = b->pad, view = lg__max(0, inner.h - 2 * pad);
     b->flags = flags;
     b->inner = inner;
     b->last_frame = c->frame;
@@ -39,14 +44,21 @@ static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
 
 static void lg__box_end(lg__box *b) {
     lg__ctx *c = &lg__c;
-    float pad = b->pad, view = b->inner.h - 2 * pad;
+    float pad = b->pad, view = lg__max(0, b->inner.h - 2 * pad);
+    int needs_bar;
     b->content_w = b->lay.max_x - b->lay.x0;
     b->content_h = b->lay.max_y - (b->inner.y + pad - b->scroll);
-    if (b->has_bar) {
+    needs_bar = !(b->flags & LG_WINDOW_NO_SCROLL) && b->content_h > view + 0.5f;
+    if (b->has_bar != needs_bar) lg_request_frame();            /* the next layout uses the new width */
+    if (!needs_bar) {
+        b->scroll = 0;
+        if (c->scroll_box == b) c->scroll_box = 0;
+    } else if (b->has_bar) {
         float size = c->style.scrollbar_size, range = b->content_h - view;
         lg__rect track = lg__r(b->inner.x + b->inner.w - size, b->inner.y, size, b->inner.h), thumb;
         float th = lg__max(20, lg__floor(track.h * view / b->content_h)), travel = track.h - th;
         int hov, held;
+        if (b->scroll > range) { b->scroll = range; lg_request_frame(); }
         lg__behavior(lg__id("#scroll"), track, &hov, &held);
         if (held && travel > 0) {
             if (c->item_pressed) {       /* a click on the track jumps there */
@@ -68,9 +80,13 @@ static void lg__box_end(lg__box *b) {
     lg_pop_id();
 }
 
-#define LG__WINDOW_BAR 0x10000      /* the main menu bar */
+enum {
+    LG__WINDOW_BAR = 0x10000,       /* the main menu bar */
+    LG__WINDOW_USER_FLAGS = LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE |
+                           LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG_WINDOW_FILL | LG_WINDOW_DOCK
+};
 
-LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int flags) {
+static int lg__begin_window(unsigned int id, const char *title, float x, float y, float w, float h, int flags) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     const char *title_end = lg__label_end(title);
@@ -82,7 +98,7 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
     lg__box *b;
     LOGUIA_ASSERT(!c->box && "windows cannot be inside windows: use lg_begin_panel");
     c->nids = c->nclips = 0;
-    b = lg__get_box(lg__id(title), &is_new);
+    b = lg__get_box(id ? id : lg__id(title), &is_new);
     if (is_new) b->z = ++c->top_z;
     if (!b->placed) { b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h; }
     b->is_window = 1;
@@ -178,6 +194,9 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
                            b->z == c->top_z || d ? LG_ACCESS_ACTIVE : 0));
     lg__box_begin(b, lg__r(wr.x + bd, wr.y + th + b->bar_h, wr.w - 2 * bd, lg__max(0, wr.h - th - b->bar_h - bd)), flags);
     return front;
+}
+LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int flags) {
+    return lg__begin_window(0, title, x, y, w, h, flags);
 }
 
 static int lg__begin_popup(unsigned int id);
@@ -283,11 +302,12 @@ static lg__box *lg__panel(unsigned int id, float w, float h, int flags, float pa
     lg__box_begin(b, lg__r(r.x + bd, r.y + bd, r.w - 2 * bd, r.h - 2 * bd), flags);
     return b;
 }
-LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) {
+static void lg__begin_panel(unsigned int id, const char *label, float w, float h, int flags) {
     int bg = !(flags & LG_WINDOW_NO_BACKGROUND);
-    lg__box *b = lg__panel(lg__id(name), w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
-    lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, 0, 0, 0));
+    lg__box *b = lg__panel(id, w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
+    lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, label, label ? lg__label_end(label) : 0, 0));
 }
+LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) { lg__begin_panel(lg__id(name), 0, w, h, flags); }
 static void lg__end_panel(void) {
     lg__box *b = lg__c.box;
     LOGUIA_ASSERT(b && !b->is_window && "lg_end_panel without lg_begin_panel");

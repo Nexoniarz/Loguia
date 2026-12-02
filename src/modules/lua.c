@@ -155,14 +155,10 @@ static void lg__lua_ui(lua_State *L, int need_box) {
 
 /* A repeated or full box would trip a core assertion. Check before opening it. */
 static void lg__lua_box(lua_State *L, unsigned int id) {
-    int i, spare = 0;
-    for (i = 0; i < LOGUIA_MAX_BOXES; i++) {
-        const lg__box *b = &lg__c.boxes[i];
-        if (b->id == id && b->last_frame == lg__c.frame && (b->placed || b->parent || b->is_popup))
-            luaL_error(L, "window or panel already drawn this frame");
-        if (b->id == id || b->last_frame != lg__c.frame) spare++;
-    }
-    if (!spare) luaL_error(L, "too many windows and panels");
+    const lg__box *b = lg__box_slot(id);
+    if (!b) luaL_error(L, "too many windows and panels");
+    if (b && b->id == id && b->last_frame == lg__c.frame && (b->placed || b->parent || b->is_popup))
+        luaL_error(L, "window or panel already drawn this frame");
 }
 
 /* End the core scope even when its Lua body fails. Leave the error on the
@@ -178,8 +174,7 @@ static int lg__lua_body(lua_State *L) {
 }
 
 static int lg__lua_window_flags(lua_State *L, int arg) {
-    return lg__lua_i(L, arg, 0) & (LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE |
-                                  LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG_WINDOW_FILL | LG_WINDOW_DOCK);
+    return lg__lua_i(L, arg, 0) & LG__WINDOW_USER_FLAGS;
 }
 
 static int lg__l_window(lua_State *L) {

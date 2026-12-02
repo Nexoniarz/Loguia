@@ -38,6 +38,7 @@
        LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
        LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
+       LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
 
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
@@ -114,6 +115,7 @@ extern "C" {
 #include "header/drag.h"
 #include "header/output.h"
 #include "header/modules.h"
+#include "header/retained.h"
 
 #ifdef __cplusplus
 }
@@ -164,6 +166,9 @@ extern "C" {
 #endif
 #ifdef LOGUIA_ATSPI
 #include "modules/atspi.c"
+#endif
+#ifdef LOGUIA_RETAINED
+#include "modules/retained.c"
 #endif
 
 #ifdef LOGUIA_WINDOW

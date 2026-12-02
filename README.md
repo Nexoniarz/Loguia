@@ -83,6 +83,7 @@ The core is plain C99 and never talks to the system: mouse and keyboard go in, a
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
 | `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
+| `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
 | `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
 
@@ -234,6 +235,40 @@ cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no wind
 ```
 
 `headless.c` is also Loguia's test suite. Give it font files as further arguments to test fonts too.
+
+## Retained mode
+
+Define `LOGUIA_RETAINED` alongside `LOGUIA_IMPLEMENTATION`. Create an `lg_retained` tree, add its nodes once, and call `lg_retained_draw` each frame. Windows, panels and disclosure nodes can have children. A tree with windows at its root draws between `lg_begin_frame` and `lg_end_frame`. A tree with widgets at its root draws inside an open window or panel, alongside regular Loguia calls.
+
+```c
+lg_retained *ui = lg_retained_create();
+lg_node_desc window = {0}, checkbox = {0};
+lg_node *settings, *sound;
+
+window.kind = LG_NODE_WINDOW;
+window.label = "Settings";
+window.x = 20; window.y = 20; window.w = 320; window.h = 180;
+settings = lg_node_add(ui, NULL, &window);
+if (!settings) { lg_retained_destroy(ui); return 1; }
+
+checkbox.kind = LG_NODE_CHECKBOX;
+checkbox.label = "Sound";
+sound = lg_node_add(ui, settings, &checkbox);
+if (!sound) { lg_retained_destroy(ui); return 1; }
+lg_node_set_value(sound, 1);
+
+/* Inside the frame, after feeding input. */
+lg_retained_draw(ui);
+if (lg_node_events(sound) & LG_NODE_CHANGED)
+    set_sound_enabled(lg_node_value(sound) != 0);
+
+/* When the program is done. */
+lg_retained_destroy(ui);
+```
+
+Nodes own their labels and editable text. Use `lg_node_set_label`, `lg_node_set_value` and `lg_node_set_text` to update them. Use `lg_node_set_visible` to hide or show a branch, `lg_node_move` to reorder or reparent a node, and `lg_node_remove` to free it and its descendants. Renaming and moving a node preserve its widget ID. Poll events after drawing, then apply your changes. Event bits cover activation, value or text changes, and Enter in a single-line text field.
+
+The tree uses the same layout, theme, input and accessibility code as immediate mode. The built-in nodes include panels, disclosure trees, labels, buttons, checkboxes, sliders, text fields, editors, selectable rows, progress bars and separators. A custom node calls your immediate-mode drawing function for widgets you want to add yourself. Drawing follows the core's window, panel and nesting limits. `lg_retained_draw` returns zero if any visible branch exceeds those limits.
 
 ## Lua
 

@@ -59,15 +59,16 @@ LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y;
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }
 LGDEF void lg_indent(float w) { if (lg__c.box) lg__c.box->lay.indent += w > 0 ? w : lg__c.style.indent; }
 LGDEF void lg_unindent(float w) { if (lg__c.box) lg__c.box->lay.indent -= w > 0 ? w : lg__c.style.indent; }
-LGDEF void lg_separator(void) {
+static void lg__separator(unsigned int id) {
     lg__layout *l = &lg__c.box->lay;
     lg__rect r;
     l->same_line = 0;
     r = lg__place(l->x1 - l->x0 - l->indent, 1);
-    lg__ax_add(LG_ROLE_SEPARATOR, 0, r, 0, 0, 0);
+    lg__ax_add(LG_ROLE_SEPARATOR, id, r, 0, 0, 0);
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
     if (lg__c.style.material.bevel > 1) lg__fill(lg__r(r.x, r.y + 1, r.w, 1), lg__c.style.material.highlight);   /* cut in */
 }
+LGDEF void lg_separator(void) { lg__separator(0); }
 LGDEF void lg_reserve(float w, float h, float *x, float *y) {
     lg__rect r = lg__place(lg__width(w), h);
     if (x) *x = r.x;

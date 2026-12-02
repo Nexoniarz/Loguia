@@ -7,6 +7,7 @@
  */
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
+#define LOGUIA_RETAINED
 #ifdef LOGUIA_TEST_LUA
 #define LOGUIA_LUA
 #endif
@@ -971,6 +972,187 @@ static int inside(int i, const char *name, int role) {    /* node i is somewhere
     return 0;
 }
 
+static lg_node_desc retained_desc(lg_node_kind kind, const char *label) {
+    lg_node_desc desc;
+    memset(&desc, 0, sizeof desc);
+    desc.kind = kind;
+    desc.label = label;
+    return desc;
+}
+
+static lg_node *retained_add(lg_retained *tree, lg_node *parent, lg_node_kind kind, const char *label) {
+    lg_node_desc desc = retained_desc(kind, label);
+    return lg_node_add(tree, parent, &desc);
+}
+
+static void retained_frame(lg_retained *tree) {
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(lg_retained_draw(tree));
+    CHECK(!lg_retained_draw(tree));              /* process input once */
+    CHECK(!lg__c.box && !lg__c.nclips && !lg__c.nids);
+    lg_end_frame();
+}
+
+static void retained_custom(void *user) {
+    int *draws = (int *)user;
+    ++*draws;
+    lg_button("Immediate control");
+}
+
+static void retained(void) {
+    lg_retained *tree = lg_retained_create(), *embedded = lg_retained_create();
+    lg_node *win, *left, *right, *details, *button, *check, *slider, *input, *deep;
+    lg_node_desc desc;
+    const lg_access_node *a;
+    unsigned int id, win_id;
+    int i, draws = 0;
+    char name[] = "Retained";
+    CHECK(tree && embedded);
+    if (!tree || !embedded) goto done;
+    desc = retained_desc(LG_NODE_WINDOW, name);
+    desc.x = 40; desc.y = 25; desc.w = 440; desc.h = 480;
+    win = lg_node_add(tree, NULL, &desc);
+    name[0] = 'X';                               /* the tree owns the title */
+    if (!win) { CHECK(win); goto done; }
+    desc = retained_desc(LG_NODE_PANEL, "Left");
+    desc.h = 100;
+    left = lg_node_add(tree, win, &desc);
+    desc.label = "Right";
+    right = lg_node_add(tree, win, &desc);
+    if (!left || !right) { CHECK(left && right); goto done; }
+    desc = retained_desc(LG_NODE_TREE, "Details");
+    desc.flags = LG_TREE_DEFAULT_OPEN;
+    details = lg_node_add(tree, left, &desc);
+    if (!details) { CHECK(details); goto done; }
+    button = retained_add(tree, details, LG_NODE_BUTTON, "Press");
+    check = retained_add(tree, details, LG_NODE_CHECKBOX, "Enabled");
+    desc = retained_desc(LG_NODE_SLIDER, "Amount");
+    desc.min = -1; desc.max = 4;
+    slider = lg_node_add(tree, win, &desc);
+    desc = retained_desc(LG_NODE_INPUT, "Name");
+    desc.capacity = 12;
+    input = lg_node_add(tree, win, &desc);
+    CHECK(button && check && slider && input);
+    if (!button || !check || !slider || !input) goto done;
+    CHECK(!retained_add(tree, button, LG_NODE_LABEL, "Invalid child"));
+    CHECK(!lg_node_move(left, details, NULL));    /* would form a cycle */
+    CHECK(!lg_node_move(button, win, check));    /* before must be a child of the new parent */
+    CHECK(!lg_node_move(button, NULL, NULL));    /* widget roots and window roots use different draw sites */
+    CHECK(lg_node_set_text(input, "Name"));
+    CHECK(!lg_node_set_text(input, "123456789012"));
+    CHECK(strcmp(lg_node_text(input), "Name") == 0);
+    CHECK(lg_node_set_value(slider, 9) && lg_node_value(slider) == 4);
+
+    lg_shutdown();
+    lg_init();
+    lg_access_enable(1);
+    CHECK(!lg_retained_draw(tree));
+    retained_frame(tree);
+    CHECK(lg_wants_frame());
+    a = at(node("Retained", LG_ROLE_WINDOW));
+    CHECK(a);
+    if (!a) goto done;
+    win_id = a->id;
+    i = node("Press", LG_ROLE_BUTTON);
+    CHECK(inside(i, "Details", LG_ROLE_TREE_ITEM) && inside(i, "Left", LG_ROLE_PANEL));
+    a = at(i);
+    CHECK(a);
+    if (!a) goto done;
+    id = a->id;
+    lg_input_mouse_pos(a->x + 2, a->y + 2);
+    lg_input_mouse_button(0, 1);
+    retained_frame(tree);
+    CHECK(!lg_node_events(button));
+    lg_input_mouse_button(0, 0);
+    retained_frame(tree);
+    CHECK(lg_node_events(button) == LG_NODE_ACTIVATED);
+
+    CHECK(lg_node_set_visible(details, 0));
+    retained_frame(tree);
+    CHECK(!lg_node_events(button) && lg_access_find(id) < 0);
+    CHECK(lg_node_set_visible(details, 1));
+    CHECK(lg_node_move(button, right, NULL));
+    CHECK(lg_node_set_label(button, "Moved"));
+    CHECK(lg_node_set_label(win, "Renamed window"));
+    retained_frame(tree);
+    i = node("Moved", LG_ROLE_BUTTON);
+    CHECK(i == lg_access_find(id) && inside(i, "Right", LG_ROLE_PANEL));
+    CHECK(node("Renamed window", LG_ROLE_WINDOW) == lg_access_find(win_id));
+    CHECK(lg_node_value(details) == 1 && node("Enabled", LG_ROLE_CHECKBOX) >= 0);
+
+    a = at(node("Enabled", LG_ROLE_CHECKBOX));
+    if (a) lg_access_do(a->id, LG_ACCESS_PRESS, 0, NULL);
+    a = at(node("Amount", LG_ROLE_SLIDER));
+    if (a) lg_access_do(a->id, LG_ACCESS_SET_VALUE, 2.5f, NULL);
+    a = at(node("Name", LG_ROLE_TEXT_FIELD));
+    if (a) lg_access_do(a->id, LG_ACCESS_FOCUS, 0, NULL);
+    retained_frame(tree);
+    CHECK(lg_node_value(check) == 1 && lg_node_events(check) == LG_NODE_CHANGED);
+    CHECK(lg_node_value(slider) == 2.5f && lg_node_events(slider) == LG_NODE_CHANGED);
+    lg_input_key(LG_KEY_END, 1);
+    retained_frame(tree);
+    lg_input_key(LG_KEY_END, 0);
+    lg_input_char('!');
+    retained_frame(tree);
+    CHECK(lg_node_events(input) == LG_NODE_CHANGED && strcmp(lg_node_text(input), "Name!") == 0);
+    CHECK(lg_node_set_label(input, "Edited name"));
+    lg_input_key(LG_KEY_ENTER, 1);
+    retained_frame(tree);
+    CHECK(lg_node_events(input) == LG_NODE_SUBMITTED && lg_node_events(check) == 0);
+    lg_input_key(LG_KEY_ENTER, 0);
+
+    CHECK(lg_node_remove(left));                 /* removes the details and checkbox too */
+    retained_frame(tree);
+    CHECK(node("Left", LG_ROLE_PANEL) < 0 && node("Enabled", LG_ROLE_CHECKBOX) < 0);
+    CHECK(lg_access_find(id) >= 0);
+
+    desc = retained_desc(LG_NODE_CUSTOM, NULL);
+    desc.draw = retained_custom;
+    desc.user = &draws;
+    CHECK(lg_node_add(embedded, NULL, &desc));
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(!lg_retained_draw(embedded));
+    lg_begin("Host", 600, 25, 300, 240, 0);
+    CHECK(!lg_retained_draw(tree));
+    CHECK(lg_retained_draw(embedded));
+    lg_end();
+    lg_end_frame();
+    CHECK(draws == 1 && inside(node("Immediate control", LG_ROLE_BUTTON), "Host", LG_ROLE_WINDOW));
+
+    /* A branch can be deeper than the core stacks allow. Draw what fits and balance the frame. */
+    desc = retained_desc(LG_NODE_TREE, "Nested");
+    desc.flags = LG_TREE_DEFAULT_OPEN;
+    deep = right;
+    for (i = 0; i < LOGUIA_ID_STACK + 1; i++) {
+        deep = lg_node_add(tree, deep, &desc);
+        CHECK(deep);
+        if (!deep) goto done;
+    }
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(!lg_retained_draw(tree));
+    CHECK(!lg__c.box && !lg__c.nclips && !lg__c.nids && !lg__c.nax_stack);
+    lg_end_frame();
+
+    /* A full box table keeps the frame usable when extra panels and an edit popup cannot fit. */
+    CHECK(lg_node_remove(right));
+    retained_frame(tree);
+    a = at(node("Edited name", LG_ROLE_TEXT_FIELD));
+    if (a) lg_input_mouse_pos(a->x + 2, a->y + 2);
+    desc = retained_desc(LG_NODE_PANEL, "Box");
+    desc.h = 24;
+    for (i = 0; i < LOGUIA_MAX_BOXES; i++) CHECK(lg_node_add(tree, win, &desc));
+    lg_input_mouse_button(1, 1);
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(!lg_retained_draw(tree));
+    CHECK(!lg__c.box && !lg__c.nclips && !lg__c.nids && !lg__c.nax_stack);
+    lg_end_frame();
+    lg_input_mouse_button(1, 0);
+done:
+    lg_retained_destroy(embedded);
+    lg_retained_destroy(tree);
+    lg_access_enable(0);
+}
+
 /* drag and drop: rows from one list to another, a click that is not a drag, Escape, and drags
    from other programs (as the window code passes them on) */
 static int dd_left[4] = {1, 2, 3, 0}, dd_right[4], dd_nright, dd_clicked, dd_ended, dd_seen_outside;
@@ -1477,6 +1659,7 @@ int main(int argc, char **argv) {
     lua_sandbox(dir);
     lua_app();
 #endif
+    retained();
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }

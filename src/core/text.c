@@ -1,6 +1,6 @@
 /* ---------------------------------------------------------------- text */
 
-LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
+static void lg__text_colored(unsigned int id, unsigned int rgba, const char *text) {
     const char *s = text;
     lg__rect all = lg__r(0, 0, 0, 0);
     int first = 1;
@@ -16,8 +16,9 @@ LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
         if (!*e) break;
         s = e + 1;
     }
-    lg__ax_add(LG_ROLE_LABEL, 0, all, text, 0, 0);
+    lg__ax_add(LG_ROLE_LABEL, id, all, text, 0, 0);
 }
+LGDEF void lg_text_colored(unsigned int rgba, const char *text) { lg__text_colored(0, rgba, text); }
 LGDEF void lg_text(const char *text) { lg_text_colored(lg__col(LG_COL_TEXT), text); }
 
 #ifndef LOGUIA_NO_STDIO
@@ -51,16 +52,17 @@ static const char *lg__wrap(const char *s, float max_w, const char **next) {
     *next = *p ? p + 1 : p;
     return p;
 }
-LGDEF void lg_text_wrapped(const char *text) {
+static void lg__text_wrapped(unsigned int id, const char *text) {
     float max_w = lg__max(lg_available_width(), 20), lh = lg__line_h(), y;
     const char *s = text, *next, *e;
     int lines = 0;
     lg__rect r;
     do { lg__wrap(s, max_w, &next); lines++; s = next; } while (*s);
     r = lg__place(max_w, lh * lines);
-    lg__ax_add(LG_ROLE_LABEL, 0, r, text, 0, 0);
+    lg__ax_add(LG_ROLE_LABEL, id, r, text, 0, 0);
     for (s = text, y = r.y; lines-- > 0; s = next, y += lh) {
         e = lg__wrap(s, max_w, &next);
         lg__text(r.x, y, s, e, lg__col(LG_COL_TEXT));
     }
 }
+LGDEF void lg_text_wrapped(const char *text) { lg__text_wrapped(0, text); }

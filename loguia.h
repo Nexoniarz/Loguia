@@ -38,6 +38,7 @@
        LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
        LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
+       LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
 
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
@@ -769,6 +770,56 @@ LGDEF void lg_atspi_frame(void);
 LGDEF void lg_atspi_window(float x, float y, float scale, int active);
 LGDEF int lg_atspi_listening(void);                           /* 1 while on the accessibility bus */
 LGDEF void lg_atspi_close(void);
+#endif
+/* -------- src/header/retained.h */
+/* LOGUIA_RETAINED: keep widgets in a tree and draw it with the immediate-mode core. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_RETAINED)
+typedef struct lg_retained lg_retained;
+typedef struct lg_node lg_node;
+
+typedef enum lg_node_kind {
+    LG_NODE_WINDOW = 1, LG_NODE_PANEL, LG_NODE_TREE,
+    LG_NODE_LABEL, LG_NODE_WRAPPED_LABEL, LG_NODE_BUTTON, LG_NODE_CHECKBOX,
+    LG_NODE_SLIDER, LG_NODE_INPUT, LG_NODE_EDITOR, LG_NODE_SELECTABLE,
+    LG_NODE_PROGRESS, LG_NODE_SEPARATOR, LG_NODE_CUSTOM
+} lg_node_kind;
+
+typedef struct lg_node_desc {
+    lg_node_kind kind;
+    const char *label;           /* copied when the node is added */
+    int flags;                  /* LG_WINDOW_* for windows and panels, LG_TREE_* for trees,
+                                  LG_EDIT_* for text fields and editors */
+    float x, y, w, h;            /* initial window rectangle; w, h for panels and editors */
+    float min, max;              /* slider range */
+    int capacity;               /* text capacity in bytes, including the terminator; 0 = 4096 */
+    int same_line;              /* put this node to the right of the previous widget */
+    void (*draw)(void *user);   /* LG_NODE_CUSTOM: issue immediate-mode calls inside the window */
+    void *user;
+} lg_node_desc;
+
+enum { LG_NODE_ACTIVATED = 1, LG_NODE_CHANGED = 2, LG_NODE_SUBMITTED = 4 };
+
+LGDEF lg_retained *lg_retained_create(void);
+LGDEF void lg_retained_destroy(lg_retained *tree);                /* frees the entire tree */
+/* Append a node. Parent is NULL for a root, or a window, panel or tree node. A tree can
+   contain windows at the root, or widgets to draw inside an immediate-mode window. */
+LGDEF lg_node *lg_node_add(lg_retained *tree, lg_node *parent, const lg_node_desc *desc);
+LGDEF int lg_node_remove(lg_node *node);                          /* frees the node and its children */
+/* Move within one tree. Pass NULL for before to append to the new parent's children. */
+LGDEF int lg_node_move(lg_node *node, lg_node *parent, lg_node *before);
+LGDEF int lg_node_set_visible(lg_node *node, int visible);        /* hides or shows the whole branch */
+LGDEF int lg_node_set_label(lg_node *node, const char *label);     /* keeps the same widget ID */
+/* The text of an input field or editor, owned by the node. Copy it to keep it after changes. */
+LGDEF const char *lg_node_text(const lg_node *node);
+LGDEF int lg_node_set_text(lg_node *node, const char *text);       /* 0 if it will not fit */
+/* Value of a checkbox, tree or selectable (0 or 1), slider, or progress bar (0 to 1). */
+LGDEF float lg_node_value(const lg_node *node);
+LGDEF int lg_node_set_value(lg_node *node, float value);
+LGDEF int lg_node_events(const lg_node *node);                   /* LG_NODE_* event bits from the last draw */
+/* Call once between lg_begin_frame and lg_end_frame. For widget roots, call inside a
+   window or panel. Draws what fits the core's box and nesting limits and returns 0
+   if it could not draw the full tree. Change the tree outside this call. */
+LGDEF int lg_retained_draw(lg_retained *tree);
 #endif
 
 #ifdef __cplusplus
@@ -3587,6 +3638,11 @@ static void lg__dock_targets(lg__box *b) {
 /* -------- src/core/frame.c */
 /* ---------------------------------------------------------------- setup, input, frames */
 
+#ifdef LOGUIA_RETAINED
+#include <stdint.h>
+static uint64_t lg__frame_serial;       /* keeps counting if lg_init starts over */
+#endif
+
 LGDEF void lg_init(void) {
     memset(&lg__c, 0, sizeof lg__c);
     lg__c.pixel_scale = 1;
@@ -3661,6 +3717,9 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     int i;
     LOGUIA_ASSERT(c->font.pixels && "lg_init() or lg_set_font() first");
     c->frame_open = 1;
+#ifdef LOGUIA_RETAINED
+    lg__frame_serial++;
+#endif
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;
@@ -4189,15 +4248,16 @@ LGDEF void lg_set_cursor(float x, float y) { lg__c.next_x = x; lg__c.next_y = y;
 LGDEF void lg_spacing(float height) { if (lg__c.box) lg__c.box->lay.cy += height; }
 LGDEF void lg_indent(float w) { if (lg__c.box) lg__c.box->lay.indent += w > 0 ? w : lg__c.style.indent; }
 LGDEF void lg_unindent(float w) { if (lg__c.box) lg__c.box->lay.indent -= w > 0 ? w : lg__c.style.indent; }
-LGDEF void lg_separator(void) {
+static void lg__separator(unsigned int id) {
     lg__layout *l = &lg__c.box->lay;
     lg__rect r;
     l->same_line = 0;
     r = lg__place(l->x1 - l->x0 - l->indent, 1);
-    lg__ax_add(LG_ROLE_SEPARATOR, 0, r, 0, 0, 0);
+    lg__ax_add(LG_ROLE_SEPARATOR, id, r, 0, 0, 0);
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
     if (lg__c.style.material.bevel > 1) lg__fill(lg__r(r.x, r.y + 1, r.w, 1), lg__c.style.material.highlight);   /* cut in */
 }
+LGDEF void lg_separator(void) { lg__separator(0); }
 LGDEF void lg_reserve(float w, float h, float *x, float *y) {
     lg__rect r = lg__place(lg__width(w), h);
     if (x) *x = r.x;
@@ -4215,10 +4275,9 @@ LGDEF void lg_pop_id(void) { if (lg__c.nids) lg__c.nids--; }
 /* -------- src/core/windows.c */
 /* ---------------------------------------------------------------- windows and panels */
 
-static lg__box *lg__get_box(unsigned int id, int *is_new) {
+static lg__box *lg__box_slot(unsigned int id) {
     lg__box *spare = 0, *oldest = 0, *b;
     int i;
-    *is_new = 0;
     for (i = 0; i < LOGUIA_MAX_BOXES; i++) {
         b = &lg__c.boxes[i];
         if (b->id == id) return b;
@@ -4226,17 +4285,23 @@ static lg__box *lg__get_box(unsigned int id, int *is_new) {
         else if (!oldest || b->last_frame < oldest->last_frame) oldest = b;
     }
     b = spare ? spare : oldest;     /* all in use: take over the one unseen for the longest */
-    LOGUIA_ASSERT(b->last_frame != lg__c.frame && "too many windows and panels: raise LOGUIA_MAX_BOXES");
+    return b && (!b->id || b->last_frame != lg__c.frame) ? b : NULL;
+}
+
+static lg__box *lg__get_box(unsigned int id, int *is_new) {
+    lg__box *b = lg__box_slot(id);
+    LOGUIA_ASSERT(b && "too many windows and panels: raise LOGUIA_MAX_BOXES");
+    *is_new = b->id != id;
+    if (!*is_new) return b;
     memset(b, 0, sizeof *b);
     b->id = id;
-    *is_new = 1;
     return b;
 }
 
 /* b->pad (the space around the contents) has to be set before this */
 static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
     lg__ctx *c = &lg__c;
-    float pad = b->pad, view = inner.h - 2 * pad;
+    float pad = b->pad, view = lg__max(0, inner.h - 2 * pad);
     b->flags = flags;
     b->inner = inner;
     b->last_frame = c->frame;
@@ -4254,14 +4319,21 @@ static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
 
 static void lg__box_end(lg__box *b) {
     lg__ctx *c = &lg__c;
-    float pad = b->pad, view = b->inner.h - 2 * pad;
+    float pad = b->pad, view = lg__max(0, b->inner.h - 2 * pad);
+    int needs_bar;
     b->content_w = b->lay.max_x - b->lay.x0;
     b->content_h = b->lay.max_y - (b->inner.y + pad - b->scroll);
-    if (b->has_bar) {
+    needs_bar = !(b->flags & LG_WINDOW_NO_SCROLL) && b->content_h > view + 0.5f;
+    if (b->has_bar != needs_bar) lg_request_frame();            /* the next layout uses the new width */
+    if (!needs_bar) {
+        b->scroll = 0;
+        if (c->scroll_box == b) c->scroll_box = 0;
+    } else if (b->has_bar) {
         float size = c->style.scrollbar_size, range = b->content_h - view;
         lg__rect track = lg__r(b->inner.x + b->inner.w - size, b->inner.y, size, b->inner.h), thumb;
         float th = lg__max(20, lg__floor(track.h * view / b->content_h)), travel = track.h - th;
         int hov, held;
+        if (b->scroll > range) { b->scroll = range; lg_request_frame(); }
         lg__behavior(lg__id("#scroll"), track, &hov, &held);
         if (held && travel > 0) {
             if (c->item_pressed) {       /* a click on the track jumps there */
@@ -4283,9 +4355,13 @@ static void lg__box_end(lg__box *b) {
     lg_pop_id();
 }
 
-#define LG__WINDOW_BAR 0x10000      /* the main menu bar */
+enum {
+    LG__WINDOW_BAR = 0x10000,       /* the main menu bar */
+    LG__WINDOW_USER_FLAGS = LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE |
+                           LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG_WINDOW_FILL | LG_WINDOW_DOCK
+};
 
-LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int flags) {
+static int lg__begin_window(unsigned int id, const char *title, float x, float y, float w, float h, int flags) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     const char *title_end = lg__label_end(title);
@@ -4297,7 +4373,7 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
     lg__box *b;
     LOGUIA_ASSERT(!c->box && "windows cannot be inside windows: use lg_begin_panel");
     c->nids = c->nclips = 0;
-    b = lg__get_box(lg__id(title), &is_new);
+    b = lg__get_box(id ? id : lg__id(title), &is_new);
     if (is_new) b->z = ++c->top_z;
     if (!b->placed) { b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h; }
     b->is_window = 1;
@@ -4393,6 +4469,9 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
                            b->z == c->top_z || d ? LG_ACCESS_ACTIVE : 0));
     lg__box_begin(b, lg__r(wr.x + bd, wr.y + th + b->bar_h, wr.w - 2 * bd, lg__max(0, wr.h - th - b->bar_h - bd)), flags);
     return front;
+}
+LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int flags) {
+    return lg__begin_window(0, title, x, y, w, h, flags);
 }
 
 static int lg__begin_popup(unsigned int id);
@@ -4498,11 +4577,12 @@ static lg__box *lg__panel(unsigned int id, float w, float h, int flags, float pa
     lg__box_begin(b, lg__r(r.x + bd, r.y + bd, r.w - 2 * bd, r.h - 2 * bd), flags);
     return b;
 }
-LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) {
+static void lg__begin_panel(unsigned int id, const char *label, float w, float h, int flags) {
     int bg = !(flags & LG_WINDOW_NO_BACKGROUND);
-    lg__box *b = lg__panel(lg__id(name), w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
-    lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, 0, 0, 0));
+    lg__box *b = lg__panel(id, w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
+    lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, label, label ? lg__label_end(label) : 0, 0));
 }
+LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) { lg__begin_panel(lg__id(name), 0, w, h, flags); }
 static void lg__end_panel(void) {
     lg__box *b = lg__c.box;
     LOGUIA_ASSERT(b && !b->is_window && "lg_end_panel without lg_begin_panel");
@@ -4558,6 +4638,7 @@ static int lg__begin_popup(unsigned int id) {
     int owner = c->ax_popup_owner;
     c->ax_popup_owner = -1;
     if (d >= c->npopups || c->popups[d] != id) return 0;
+    if (!lg__box_slot(id)) return 0;
     c->popup_seen[d] = c->frame;
     /* as tall as the room below where it opens (a menu under a toolbar), and at least 60% of the screen */
     max_h = lg__floor(lg__max(c->h * 0.6f, c->h - c->popup_y[d] - 8));
@@ -4798,7 +4879,7 @@ LGDEF int lg_table_sort(int *column, int *descending) {
 /* -------- src/core/text.c */
 /* ---------------------------------------------------------------- text */
 
-LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
+static void lg__text_colored(unsigned int id, unsigned int rgba, const char *text) {
     const char *s = text;
     lg__rect all = lg__r(0, 0, 0, 0);
     int first = 1;
@@ -4814,8 +4895,9 @@ LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
         if (!*e) break;
         s = e + 1;
     }
-    lg__ax_add(LG_ROLE_LABEL, 0, all, text, 0, 0);
+    lg__ax_add(LG_ROLE_LABEL, id, all, text, 0, 0);
 }
+LGDEF void lg_text_colored(unsigned int rgba, const char *text) { lg__text_colored(0, rgba, text); }
 LGDEF void lg_text(const char *text) { lg_text_colored(lg__col(LG_COL_TEXT), text); }
 
 #ifndef LOGUIA_NO_STDIO
@@ -4849,19 +4931,20 @@ static const char *lg__wrap(const char *s, float max_w, const char **next) {
     *next = *p ? p + 1 : p;
     return p;
 }
-LGDEF void lg_text_wrapped(const char *text) {
+static void lg__text_wrapped(unsigned int id, const char *text) {
     float max_w = lg__max(lg_available_width(), 20), lh = lg__line_h(), y;
     const char *s = text, *next, *e;
     int lines = 0;
     lg__rect r;
     do { lg__wrap(s, max_w, &next); lines++; s = next; } while (*s);
     r = lg__place(max_w, lh * lines);
-    lg__ax_add(LG_ROLE_LABEL, 0, r, text, 0, 0);
+    lg__ax_add(LG_ROLE_LABEL, id, r, text, 0, 0);
     for (s = text, y = r.y; lines-- > 0; s = next, y += lh) {
         e = lg__wrap(s, max_w, &next);
         lg__text(r.x, y, s, e, lg__col(LG_COL_TEXT));
     }
 }
+LGDEF void lg_text_wrapped(const char *text) { lg__text_wrapped(0, text); }
 /* -------- src/core/widgets.c */
 /* ---------------------------------------------------------------- widgets */
 
@@ -4878,12 +4961,11 @@ static float lg__field_width(const char *label) {
     return lg__max(40, lg__min(avail * 0.65f, avail - lg__text_w(label, e) - lg__c.style.spacing_x));
 }
 
-LGDEF int lg_button(const char *label) {
+static int lg__button(unsigned int id, const char *label) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     float tw = lg__text_w(label, e);
     lg__rect r = lg__place(lg__width(tw + 2 * s->padding_x), lg__line_h() + 2 * s->padding_y);
-    unsigned int id = lg__id(label);
     int hov, held, clicked = lg__widget(id, r, &hov, &held), down = held && hov;
     float hot = lg__hot(id, hov || held), sink = down ? s->material.press : 0;
     lg__ax_add(LG_ROLE_BUTTON, id, r, label, e, LG_ACCESS_FOCUSABLE | (down ? LG_ACCESS_PRESSED : 0));
@@ -4896,13 +4978,13 @@ LGDEF int lg_button(const char *label) {
     lg__ring(r);
     return clicked;
 }
+LGDEF int lg_button(const char *label) { return lg__button(lg__id(label), label); }
 
-LGDEF int lg_checkbox(const char *label, int *value) {
+static int lg__checkbox(unsigned int id, const char *label, int *value) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     float size = lg__line_h(), rad = lg__min(s->rounding, 3);
     lg__rect r = lg__place(size + (e > label ? s->spacing_x + lg__text_w(label, e) : 0), size), box = lg__r(r.x, r.y, size, size);
-    unsigned int id = lg__id(label);
     int hov, clicked = lg__widget(id, r, &hov, 0);
     float hot = lg__hot(id, hov);
     if (clicked) *value = !*value;
@@ -4916,6 +4998,7 @@ LGDEF int lg_checkbox(const char *label, int *value) {
     lg__ring(box);
     return clicked;
 }
+LGDEF int lg_checkbox(const char *label, int *value) { return lg__checkbox(lg__id(label), label, value); }
 
 static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int flags, float pw, float ph, const lg__rect *at);
 
@@ -4955,11 +5038,10 @@ static float lg__atof(const char *s) {
     return neg ? -v : v;
 }
 
-static int lg__slider(const char *label, float *value, float lo, float hi, int whole) {
+static int lg__slider(unsigned int id, const char *label, float *value, float lo, float hi, int whole) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     lg__rect r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y), knob;
-    unsigned int id = lg__id(label);
     float grab = 8, in = 2, span = r.w - 2 * in - grab, t, old = *value, tw;
     int hov, held, clicked, n;
     char buf[32];
@@ -5038,18 +5120,18 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     lg__ring(r);
     return *value != old;
 }
-LGDEF int lg_slider(const char *label, float *value, float lo, float hi) { return lg__slider(label, value, lo, hi, 0); }
+LGDEF int lg_slider(const char *label, float *value, float lo, float hi) { return lg__slider(lg__id(label), label, value, lo, hi, 0); }
 LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi) {
     float v = (float)*value;
-    int changed = lg__slider(label, &v, (float)lo, (float)hi, 1);
+    int changed = lg__slider(lg__id(label), label, &v, (float)lo, (float)hi, 1);
     *value = (int)v;
     return changed;
 }
 
-LGDEF void lg_progress(float fraction, const char *text) {
+static void lg__progress(unsigned int id, float fraction, const char *text) {
     lg_style *s = &lg__c.style;
     lg__rect r = lg__place(lg__width(0), lg__line_h() + 2 * s->padding_y);
-    if (lg__ax_add(LG_ROLE_PROGRESS, 0, r, 0, 0, 0) >= 0) {
+    if (lg__ax_add(LG_ROLE_PROGRESS, id, r, 0, 0, 0) >= 0) {
         lg__c.ax[lg__c.ax_last].value = lg__clamp(fraction, 0, 1); lg__c.ax[lg__c.ax_last].max = 1;
         if (text) lg__ax_set_text(lg__c.ax_last, 2, text, 0);
     }
@@ -5072,6 +5154,7 @@ LGDEF void lg_progress(float fraction, const char *text) {
         lg__pop_clip();
     }
 }
+LGDEF void lg_progress(float fraction, const char *text) { lg__progress(0, fraction, text); }
 
 LGDEF void lg_image(void *texture, float w, float h) {
     lg__rect r = lg__place(w, h);
@@ -5099,12 +5182,12 @@ static lg__rect lg__row(unsigned int id, float natural, int selected, int base_c
 /* the colour of text on the last row */
 static unsigned int lg__row_text(void) { return lg__col(lg__c.row_lit ? LG_COL_SELECTED_TEXT : LG_COL_TEXT); }
 
-LGDEF int lg_selectable(const char *label, int selected) {
+static int lg__selectable(unsigned int id, const char *label, int selected) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     int hov, clicked;
     int in_menu = lg__ax_parent_role() == LG_ROLE_MENU || lg__ax_parent_role() == LG_ROLE_POPUP;
-    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x, selected ? 1 : in_menu ? -1 : 0, -1, &hov, &clicked);
+    lg__rect r = lg__row(id, lg__text_w(label, e) + 2 * s->padding_x, selected ? 1 : in_menu ? -1 : 0, -1, &hov, &clicked);
     lg__ax_add(in_menu ? LG_ROLE_MENU_ITEM : LG_ROLE_LIST_ITEM, lg__c.item_id, r, label, e,
                LG_ACCESS_FOCUSABLE | (in_menu ? 0 : LG_ACCESS_SELECTABLE) | (selected ? LG_ACCESS_SELECTED : 0));
     lg__push_clip(r);
@@ -5114,6 +5197,7 @@ LGDEF int lg_selectable(const char *label, int selected) {
     if (clicked && lg__c.win && lg__c.win->is_popup) lg_close_popup();       /* picking from a menu closes it */
     return clicked;
 }
+LGDEF int lg_selectable(const char *label, int selected) { return lg__selectable(lg__id(label), label, selected); }
 
 LGDEF int lg_begin_menu_bar(void) {
     lg__ctx *c = &lg__c;
@@ -5217,12 +5301,10 @@ LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
     return clicked;
 }
 
-LGDEF int lg_tree_begin(const char *label, int flags) {
+static int lg__tree_begin(unsigned int id, const char *label, int flags, int *open) {
     lg__ctx *c = &lg__c;
     const char *e = lg__label_end(label);
-    unsigned int id = lg__id(label);
     int leaf = flags & LG_TREE_LEAF, hov, clicked;
-    int *open = lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0);
     float size = lg__line_h() + c->style.padding_y;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + c->style.padding_x, flags & LG_TREE_SELECTED, -1, &hov, &clicked);
     if (clicked && !leaf && (c->item_key || !(flags & LG_TREE_OPEN_ON_ARROW) || c->mx < r.x + size)) *open = !*open;
@@ -5247,6 +5329,10 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
     lg__push(id);
     lg__ax_push(c->ax_last);            /* its children are inside it */
     return 1;
+}
+LGDEF int lg_tree_begin(const char *label, int flags) {
+    unsigned int id = lg__id(label);
+    return lg__tree_begin(id, label, flags, lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0));
 }
 LGDEF void lg_tree_end(void) { lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
 
@@ -7664,6 +7750,333 @@ LGDEF void lg_atspi_close(void) {
     LOGUIA_FREE(lg__at.first);
     memset(&lg__at, 0, sizeof lg__at);
     lg__at.session.fd = lg__at.bus.fd = -1;
+}
+#endif
+#ifdef LOGUIA_RETAINED
+/* -------- src/modules/retained.c */
+/* LOGUIA_RETAINED: nodes own their labels and values. Drawing visits the visible
+   branches and runs the same layout, input and painting code as immediate mode. */
+#include <float.h>
+#include <limits.h>
+
+typedef struct { lg_node *first, *last; } lg__node_list;
+
+struct lg_retained {
+    lg__node_list roots;
+    uint64_t last_draw;
+    int drawing, dirty;
+};
+
+struct lg_node {
+    lg_retained *tree;
+    lg_node *parent, *prev, *next;
+    lg__node_list children;
+    lg_node_desc desc;
+    char *text;
+    float value;
+    unsigned int id;
+    uint64_t last_draw;
+    int visible, events;
+};
+
+static unsigned int lg__node_serial;     /* never reuse a removed widget's ID */
+
+static char *lg__node_copy(const char *text) {
+    size_t size = strlen(text) + 1;
+    char *copy = (char *)LOGUIA_MALLOC(size);
+    if (copy) memcpy(copy, text, size);
+    return copy;
+}
+
+static int lg__node_number(float n) { return n >= -FLT_MAX && n <= FLT_MAX; }
+static int lg__node_pixels(float n) { return n >= -1000000 && n <= 1000000; }
+
+static int lg__node_parent_ok(const lg_retained *tree, const lg_node *parent, lg_node_kind kind) {
+    if (!parent)
+        return !tree->roots.first || (kind == LG_NODE_WINDOW) == (tree->roots.first->desc.kind == LG_NODE_WINDOW);
+    if (parent->tree != tree || kind == LG_NODE_WINDOW) return 0;
+    return parent->desc.kind == LG_NODE_WINDOW || parent->desc.kind == LG_NODE_PANEL ||
+           (parent->desc.kind == LG_NODE_TREE && !(parent->desc.flags & LG_TREE_LEAF));
+}
+
+static void lg__node_dirty(lg_retained *tree) {
+    tree->dirty = 1;
+    lg_request_frame();
+}
+
+static void lg__node_link(lg_node *node, lg_node *parent, lg_node *before) {
+    lg__node_list *list = parent ? &parent->children : &node->tree->roots;
+    node->parent = parent;
+    node->prev = before ? before->prev : list->last;
+    node->next = before;
+    if (node->prev) node->prev->next = node;
+    else list->first = node;
+    if (before) before->prev = node;
+    else list->last = node;
+}
+
+static void lg__node_unlink(lg_node *node) {
+    lg__node_list *list = node->parent ? &node->parent->children : &node->tree->roots;
+    if (node->prev) node->prev->next = node->next;
+    else list->first = node->next;
+    if (node->next) node->next->prev = node->prev;
+    else list->last = node->prev;
+    node->parent = node->prev = node->next = NULL;
+}
+
+/* Free the children before the parent. Walk the links so even a tree deeper
+   than the drawing limit can be freed without using the call stack. */
+static void lg__node_free(lg_node *node) {
+    while (node) {
+        lg_node *next;
+        if (node->children.first) {
+            next = node->children.first;
+            node->children.first = NULL;
+        } else {
+            next = node->next ? node->next : node->parent;
+            LOGUIA_FREE((void *)node->desc.label);
+            LOGUIA_FREE(node->text);
+            LOGUIA_FREE(node);
+        }
+        node = next;
+    }
+}
+
+LGDEF lg_retained *lg_retained_create(void) {
+    lg_retained *tree = (lg_retained *)LOGUIA_MALLOC(sizeof *tree);
+    if (tree) memset(tree, 0, sizeof *tree);
+    return tree;
+}
+
+LGDEF void lg_retained_destroy(lg_retained *tree) {
+    if (!tree || tree->drawing) return;
+    if (tree->roots.first) lg_request_frame();
+    lg__node_free(tree->roots.first);
+    LOGUIA_FREE(tree);
+}
+
+LGDEF lg_node *lg_node_add(lg_retained *tree, lg_node *parent, const lg_node_desc *desc) {
+    lg_node *node;
+    if (!tree || tree->drawing || !desc || desc->kind < LG_NODE_WINDOW || desc->kind > LG_NODE_CUSTOM ||
+        !lg__node_parent_ok(tree, parent, desc->kind) || lg__node_serial == UINT_MAX) return NULL;
+    if (desc->kind == LG_NODE_SLIDER &&
+        (!lg__node_number(desc->min) || !lg__node_number(desc->max) ||
+         (double)desc->max - desc->min > FLT_MAX || (double)desc->min - desc->max > FLT_MAX)) return NULL;
+    if ((desc->kind == LG_NODE_WINDOW || desc->kind == LG_NODE_PANEL || desc->kind == LG_NODE_EDITOR) &&
+        (!lg__node_pixels(desc->w) || !lg__node_pixels(desc->h))) return NULL;
+    if (desc->kind == LG_NODE_WINDOW && (!lg__node_pixels(desc->x) || !lg__node_pixels(desc->y))) return NULL;
+    if ((desc->kind == LG_NODE_INPUT || desc->kind == LG_NODE_EDITOR) && desc->capacity < 0) return NULL;
+    if (desc->kind == LG_NODE_CUSTOM && !desc->draw) return NULL;
+    node = (lg_node *)LOGUIA_MALLOC(sizeof *node);
+    if (!node) return NULL;
+    memset(node, 0, sizeof *node);
+    node->desc = *desc;
+    node->desc.label = lg__node_copy(desc->label ? desc->label : "");
+    if (!node->desc.label) { lg__node_free(node); return NULL; }
+    if (desc->kind == LG_NODE_INPUT || desc->kind == LG_NODE_EDITOR) {
+        if (!node->desc.capacity) node->desc.capacity = 4096;
+        node->text = (char *)LOGUIA_MALLOC((size_t)node->desc.capacity);
+        if (!node->text) { lg__node_free(node); return NULL; }
+        node->text[0] = 0;
+    }
+    if (desc->kind == LG_NODE_SLIDER) node->value = desc->min;
+    if (desc->kind == LG_NODE_TREE && (desc->flags & (LG_TREE_LEAF | LG_TREE_DEFAULT_OPEN)) == LG_TREE_DEFAULT_OPEN)
+        node->value = 1;
+    node->id = ++lg__node_serial * 2654435761u;
+    node->visible = 1;
+    node->tree = tree;
+    lg__node_link(node, parent, NULL);
+    lg__node_dirty(tree);
+    return node;
+}
+
+LGDEF int lg_node_remove(lg_node *node) {
+    lg_retained *tree;
+    if (!node || node->tree->drawing) return 0;
+    tree = node->tree;
+    lg__node_unlink(node);
+    lg__node_free(node);
+    lg__node_dirty(tree);
+    return 1;
+}
+
+LGDEF int lg_node_move(lg_node *node, lg_node *parent, lg_node *before) {
+    const lg_node *ancestor;
+    if (!node || node->tree->drawing || !lg__node_parent_ok(node->tree, parent, node->desc.kind)) return 0;
+    if (before && (before->tree != node->tree || before->parent != parent)) return 0;
+    for (ancestor = parent; ancestor; ancestor = ancestor->parent) if (ancestor == node) return 0;
+    if (node == before || (node->parent == parent && node->next == before)) return 1;
+    lg__node_unlink(node);
+    lg__node_link(node, parent, before);
+    lg__node_dirty(node->tree);
+    return 1;
+}
+
+LGDEF int lg_node_set_visible(lg_node *node, int visible) {
+    if (!node || node->tree->drawing) return 0;
+    visible = visible != 0;
+    if (node->visible != visible) {
+        node->visible = visible;
+        lg__node_dirty(node->tree);
+    }
+    return 1;
+}
+
+LGDEF int lg_node_set_label(lg_node *node, const char *label) {
+    char *copy;
+    if (!node || node->tree->drawing) return 0;
+    if (!label) label = "";
+    if (strcmp(node->desc.label, label) == 0) return 1;
+    copy = lg__node_copy(label);
+    if (!copy) return 0;
+    LOGUIA_FREE((void *)node->desc.label);
+    node->desc.label = copy;
+    lg__node_dirty(node->tree);
+    return 1;
+}
+
+LGDEF const char *lg_node_text(const lg_node *node) { return node ? node->text : NULL; }
+
+LGDEF int lg_node_set_text(lg_node *node, const char *text) {
+    size_t size;
+    if (!node || node->tree->drawing || !node->text) return 0;
+    if (!text) text = "";
+    size = strlen(text);
+    if (size >= (size_t)node->desc.capacity) return 0;
+    if (strcmp(node->text, text) == 0) return 1;
+    memmove(node->text, text, size + 1);
+    if (lg__c.undo_id == node->id) {
+        lg__snap_clear(lg__c.undo, &lg__c.nundo);
+        lg__snap_clear(lg__c.redo, &lg__c.nredo);
+        lg__c.undo_kind = 0;
+    }
+    if (lg__c.focus == node->id) lg__c.caret = lg__c.sel = (int)size;
+    lg__node_dirty(node->tree);
+    return 1;
+}
+
+LGDEF float lg_node_value(const lg_node *node) { return node ? node->value : 0; }
+
+LGDEF int lg_node_set_value(lg_node *node, float value) {
+    if (!node || node->tree->drawing || !lg__node_number(value)) return 0;
+    switch (node->desc.kind) {
+    case LG_NODE_TREE:
+        if (node->desc.flags & LG_TREE_LEAF) return 0;
+        value = value != 0;
+        break;
+    case LG_NODE_CHECKBOX:
+    case LG_NODE_SELECTABLE: value = value != 0; break;
+    case LG_NODE_SLIDER:
+        value = lg__clamp(value, lg__min(node->desc.min, node->desc.max), lg__max(node->desc.min, node->desc.max));
+        break;
+    case LG_NODE_PROGRESS: value = lg__clamp(value, 0, 1); break;
+    default: return 0;
+    }
+    if (node->value != value) {
+        node->value = value;
+        lg__node_dirty(node->tree);
+    }
+    return 1;
+}
+
+LGDEF int lg_node_events(const lg_node *node) {
+    return node && node->last_draw == node->tree->last_draw ? node->events : 0;
+}
+
+static int lg__node_box_room(unsigned int id) {
+    const lg__box *b = lg__box_slot(id);
+    return b && (b->id != id || b->last_frame != lg__c.frame);
+}
+
+static int lg__node_draw_list(lg_node *node);
+
+static int lg__node_draw(lg_node *node) {
+    const lg_node_desc *d = &node->desc;
+    const char *label = d->label;
+    unsigned int id = node->id;
+    int value = node->value != 0, old = value, result = 1, input;
+    int clip_need = d->kind == LG_NODE_WINDOW || d->kind == LG_NODE_EDITOR ? 2 : 1;
+    if (!node->visible) return 1;
+    if (lg__c.nids >= LOGUIA_ID_STACK || lg__c.nclips > LOGUIA_CLIP_STACK - clip_need ||
+        lg__c.nax_stack >= (int)(sizeof lg__c.ax_stack / sizeof lg__c.ax_stack[0])) return 0;
+    if ((d->kind == LG_NODE_WINDOW || d->kind == LG_NODE_PANEL) && !lg__node_box_room(id)) return 0;
+    if (d->kind == LG_NODE_EDITOR && !lg__node_box_room(lg__hash("#edit", 5, id))) return 0;
+
+    node->last_draw = node->tree->last_draw;
+    node->events = 0;
+    if (d->same_line) lg_same_line();
+    switch (d->kind) {
+    case LG_NODE_WINDOW:
+        if (lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS))
+            result = lg__node_draw_list(node->children.first);
+        lg_end();
+        break;
+    case LG_NODE_PANEL:
+        lg__begin_panel(id, label, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
+        result = lg__node_draw_list(node->children.first);
+        lg_end_panel();
+        break;
+    case LG_NODE_TREE:
+        if (lg__tree_begin(id, label, d->flags, &value)) {
+            result = lg__node_draw_list(node->children.first);
+            lg_tree_end();
+        }
+        node->value = (float)value;
+        if (value != old) node->events = LG_NODE_CHANGED;
+        break;
+    case LG_NODE_LABEL: lg__text_colored(id, lg__col(LG_COL_TEXT), label); break;
+    case LG_NODE_WRAPPED_LABEL: lg__text_wrapped(id, label); break;
+    case LG_NODE_BUTTON:
+        if (lg__button(id, label)) node->events = LG_NODE_ACTIVATED;
+        break;
+    case LG_NODE_CHECKBOX:
+        if (lg__checkbox(id, label, &value)) node->events = LG_NODE_CHANGED;
+        node->value = (float)value;
+        break;
+    case LG_NODE_SLIDER:
+        if (lg__slider(id, label, &node->value, d->min, d->max, 0)) node->events = LG_NODE_CHANGED;
+        break;
+    case LG_NODE_INPUT:
+    case LG_NODE_EDITOR:
+        input = lg__edit(id, label, node->text, d->capacity,
+                         (d->flags & 0xFF) | (d->kind == LG_NODE_EDITOR ? LG__EDIT_MULTI : 0), d->w, d->h, NULL);
+        if (input & LG_INPUT_CHANGED) node->events |= LG_NODE_CHANGED;
+        if (input & LG_INPUT_ENTER) node->events |= LG_NODE_SUBMITTED;
+        break;
+    case LG_NODE_SELECTABLE:
+        if (lg__selectable(id, label, value)) node->events = LG_NODE_ACTIVATED;
+        break;
+    case LG_NODE_PROGRESS: lg__progress(id, node->value, *label ? label : NULL); break;
+    case LG_NODE_SEPARATOR: lg__separator(id); break;
+    case LG_NODE_CUSTOM:
+        lg__push(id);
+        d->draw(d->user);
+        lg_pop_id();
+        break;
+    }
+    return result;
+}
+
+static int lg__node_draw_list(lg_node *node) {
+    int ok = 1;
+    for (; node; node = node->next) if (!lg__node_draw(node)) ok = 0;
+    return ok;
+}
+
+LGDEF int lg_retained_draw(lg_retained *tree) {
+    lg_node *root;
+    int ok;
+    if (!tree || tree->drawing || !lg__c.frame_open || tree->last_draw == lg__frame_serial) return 0;
+    root = tree->roots.first;
+    if (root && (root->desc.kind == LG_NODE_WINDOW ? lg__c.box != NULL || lg__c.nclips || lg__c.nids : !lg__c.box))
+        return 0;
+    tree->last_draw = lg__frame_serial;
+    tree->drawing = 1;
+    ok = lg__node_draw_list(root);
+    tree->drawing = 0;
+    if (tree->dirty) lg_request_frame();
+    tree->dirty = 0;
+    return ok;
 }
 #endif
 
@@ -10342,14 +10755,10 @@ static void lg__lua_ui(lua_State *L, int need_box) {
 
 /* A repeated or full box would trip a core assertion. Check before opening it. */
 static void lg__lua_box(lua_State *L, unsigned int id) {
-    int i, spare = 0;
-    for (i = 0; i < LOGUIA_MAX_BOXES; i++) {
-        const lg__box *b = &lg__c.boxes[i];
-        if (b->id == id && b->last_frame == lg__c.frame && (b->placed || b->parent || b->is_popup))
-            luaL_error(L, "window or panel already drawn this frame");
-        if (b->id == id || b->last_frame != lg__c.frame) spare++;
-    }
-    if (!spare) luaL_error(L, "too many windows and panels");
+    const lg__box *b = lg__box_slot(id);
+    if (!b) luaL_error(L, "too many windows and panels");
+    if (b && b->id == id && b->last_frame == lg__c.frame && (b->placed || b->parent || b->is_popup))
+        luaL_error(L, "window or panel already drawn this frame");
 }
 
 /* End the core scope even when its Lua body fails. Leave the error on the
@@ -10365,8 +10774,7 @@ static int lg__lua_body(lua_State *L) {
 }
 
 static int lg__lua_window_flags(lua_State *L, int arg) {
-    return lg__lua_i(L, arg, 0) & (LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE |
-                                  LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG_WINDOW_FILL | LG_WINDOW_DOCK);
+    return lg__lua_i(L, arg, 0) & LG__WINDOW_USER_FLAGS;
 }
 
 static int lg__l_window(lua_State *L) {

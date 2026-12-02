@@ -13,12 +13,11 @@ static float lg__field_width(const char *label) {
     return lg__max(40, lg__min(avail * 0.65f, avail - lg__text_w(label, e) - lg__c.style.spacing_x));
 }
 
-LGDEF int lg_button(const char *label) {
+static int lg__button(unsigned int id, const char *label) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     float tw = lg__text_w(label, e);
     lg__rect r = lg__place(lg__width(tw + 2 * s->padding_x), lg__line_h() + 2 * s->padding_y);
-    unsigned int id = lg__id(label);
     int hov, held, clicked = lg__widget(id, r, &hov, &held), down = held && hov;
     float hot = lg__hot(id, hov || held), sink = down ? s->material.press : 0;
     lg__ax_add(LG_ROLE_BUTTON, id, r, label, e, LG_ACCESS_FOCUSABLE | (down ? LG_ACCESS_PRESSED : 0));
@@ -31,13 +30,13 @@ LGDEF int lg_button(const char *label) {
     lg__ring(r);
     return clicked;
 }
+LGDEF int lg_button(const char *label) { return lg__button(lg__id(label), label); }
 
-LGDEF int lg_checkbox(const char *label, int *value) {
+static int lg__checkbox(unsigned int id, const char *label, int *value) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     float size = lg__line_h(), rad = lg__min(s->rounding, 3);
     lg__rect r = lg__place(size + (e > label ? s->spacing_x + lg__text_w(label, e) : 0), size), box = lg__r(r.x, r.y, size, size);
-    unsigned int id = lg__id(label);
     int hov, clicked = lg__widget(id, r, &hov, 0);
     float hot = lg__hot(id, hov);
     if (clicked) *value = !*value;
@@ -51,6 +50,7 @@ LGDEF int lg_checkbox(const char *label, int *value) {
     lg__ring(box);
     return clicked;
 }
+LGDEF int lg_checkbox(const char *label, int *value) { return lg__checkbox(lg__id(label), label, value); }
 
 static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int flags, float pw, float ph, const lg__rect *at);
 
@@ -90,11 +90,10 @@ static float lg__atof(const char *s) {
     return neg ? -v : v;
 }
 
-static int lg__slider(const char *label, float *value, float lo, float hi, int whole) {
+static int lg__slider(unsigned int id, const char *label, float *value, float lo, float hi, int whole) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     lg__rect r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y), knob;
-    unsigned int id = lg__id(label);
     float grab = 8, in = 2, span = r.w - 2 * in - grab, t, old = *value, tw;
     int hov, held, clicked, n;
     char buf[32];
@@ -173,18 +172,18 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     lg__ring(r);
     return *value != old;
 }
-LGDEF int lg_slider(const char *label, float *value, float lo, float hi) { return lg__slider(label, value, lo, hi, 0); }
+LGDEF int lg_slider(const char *label, float *value, float lo, float hi) { return lg__slider(lg__id(label), label, value, lo, hi, 0); }
 LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi) {
     float v = (float)*value;
-    int changed = lg__slider(label, &v, (float)lo, (float)hi, 1);
+    int changed = lg__slider(lg__id(label), label, &v, (float)lo, (float)hi, 1);
     *value = (int)v;
     return changed;
 }
 
-LGDEF void lg_progress(float fraction, const char *text) {
+static void lg__progress(unsigned int id, float fraction, const char *text) {
     lg_style *s = &lg__c.style;
     lg__rect r = lg__place(lg__width(0), lg__line_h() + 2 * s->padding_y);
-    if (lg__ax_add(LG_ROLE_PROGRESS, 0, r, 0, 0, 0) >= 0) {
+    if (lg__ax_add(LG_ROLE_PROGRESS, id, r, 0, 0, 0) >= 0) {
         lg__c.ax[lg__c.ax_last].value = lg__clamp(fraction, 0, 1); lg__c.ax[lg__c.ax_last].max = 1;
         if (text) lg__ax_set_text(lg__c.ax_last, 2, text, 0);
     }
@@ -207,6 +206,7 @@ LGDEF void lg_progress(float fraction, const char *text) {
         lg__pop_clip();
     }
 }
+LGDEF void lg_progress(float fraction, const char *text) { lg__progress(0, fraction, text); }
 
 LGDEF void lg_image(void *texture, float w, float h) {
     lg__rect r = lg__place(w, h);
@@ -234,12 +234,12 @@ static lg__rect lg__row(unsigned int id, float natural, int selected, int base_c
 /* the colour of text on the last row */
 static unsigned int lg__row_text(void) { return lg__col(lg__c.row_lit ? LG_COL_SELECTED_TEXT : LG_COL_TEXT); }
 
-LGDEF int lg_selectable(const char *label, int selected) {
+static int lg__selectable(unsigned int id, const char *label, int selected) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
     int hov, clicked;
     int in_menu = lg__ax_parent_role() == LG_ROLE_MENU || lg__ax_parent_role() == LG_ROLE_POPUP;
-    lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x, selected ? 1 : in_menu ? -1 : 0, -1, &hov, &clicked);
+    lg__rect r = lg__row(id, lg__text_w(label, e) + 2 * s->padding_x, selected ? 1 : in_menu ? -1 : 0, -1, &hov, &clicked);
     lg__ax_add(in_menu ? LG_ROLE_MENU_ITEM : LG_ROLE_LIST_ITEM, lg__c.item_id, r, label, e,
                LG_ACCESS_FOCUSABLE | (in_menu ? 0 : LG_ACCESS_SELECTABLE) | (selected ? LG_ACCESS_SELECTED : 0));
     lg__push_clip(r);
@@ -249,6 +249,7 @@ LGDEF int lg_selectable(const char *label, int selected) {
     if (clicked && lg__c.win && lg__c.win->is_popup) lg_close_popup();       /* picking from a menu closes it */
     return clicked;
 }
+LGDEF int lg_selectable(const char *label, int selected) { return lg__selectable(lg__id(label), label, selected); }
 
 LGDEF int lg_begin_menu_bar(void) {
     lg__ctx *c = &lg__c;
@@ -352,12 +353,10 @@ LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
     return clicked;
 }
 
-LGDEF int lg_tree_begin(const char *label, int flags) {
+static int lg__tree_begin(unsigned int id, const char *label, int flags, int *open) {
     lg__ctx *c = &lg__c;
     const char *e = lg__label_end(label);
-    unsigned int id = lg__id(label);
     int leaf = flags & LG_TREE_LEAF, hov, clicked;
-    int *open = lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0);
     float size = lg__line_h() + c->style.padding_y;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + c->style.padding_x, flags & LG_TREE_SELECTED, -1, &hov, &clicked);
     if (clicked && !leaf && (c->item_key || !(flags & LG_TREE_OPEN_ON_ARROW) || c->mx < r.x + size)) *open = !*open;
@@ -382,6 +381,10 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
     lg__push(id);
     lg__ax_push(c->ax_last);            /* its children are inside it */
     return 1;
+}
+LGDEF int lg_tree_begin(const char *label, int flags) {
+    unsigned int id = lg__id(label);
+    return lg__tree_begin(id, label, flags, lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0));
 }
 LGDEF void lg_tree_end(void) { lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
 
