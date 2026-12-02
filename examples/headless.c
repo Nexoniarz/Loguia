@@ -3,6 +3,7 @@
  * It doubles as Loguia's self-test: it exits with an error when a widget misbehaves.
  *
  *   cc -std=c99 -Wall -Wextra -I.. headless.c -o headless && ./headless out_dir
+ * With -DLOGUIA_TEST_LUA, -I to Lua 5.4's headers and Lua's library, it tests loguia_lua.h too.
  */
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
@@ -11,6 +12,10 @@
 #include "../styles/soft.h"
 #include "../styles/classic.h"
 #include "demo_ui.h"
+#ifdef LOGUIA_TEST_LUA
+#define LOGUIA_LUA_IMPLEMENTATION
+#include "../loguia_lua.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -769,6 +774,82 @@ static void styles(const char *dir) {
     lg_style_dark();
 }
 
+#ifdef LOGUIA_TEST_LUA
+/* A painter script: flat parts with a thick accent edge when hot, its own popup and knob. */
+static const char lua_theme[] =
+    "painted = 0\n"
+    "parts = {}\n"
+    "local function face(p, fill)\n"
+    "  painted = painted + 1\n"
+    "  lg.rect(p.x, p.y, p.w, p.h, fill)\n"
+    "  lg.outline(p.x, p.y, p.w, p.h, 1 + 2 * p.hover, lg.mix(lg.color('border'), lg.color('accent'), p.hover))\n"
+    "  return true\n"
+    "end\n"
+    "function parts.button(p) return face(p, p.held and lg.color('button_active') or 0x3A2A55FF) end\n"
+    "function parts.field(p) return face(p, 0x101018FF) end\n"
+    "function parts.combo(p) return face(p, 0x101018FF) end\n"
+    "function parts.checkbox(p)\n"
+    "  face(p, 0x101018FF)\n"
+    "  if p.checked then lg.circle(p.x + p.w / 2, p.y + p.h / 2, p.h / 4, lg.color('accent')) end\n"
+    "  return true\n"
+    "end\n"
+    "function parts.slider_knob(p) lg.circle(p.x + p.w / 2, p.y + p.h / 2, p.h / 2, 0xF0C040FF) return true end\n"
+    "function parts.popup(p)\n"
+    "  lg.rect(p.x, p.y, p.w, p.h, lg.fade(0x20182EFF, 0.5 + p.open / 2))\n"
+    "  lg.rect(p.x, p.y, 4, p.h, lg.color('accent'))\n"
+    "  return true\n"
+    "end\n";
+
+static void lua_sandbox(const char *dir) {
+    char error[256];
+    int i;
+    lua_State *L = lg_lua_open(4 << 20);
+    CHECK(L != 0);
+    CHECK(lg_lua_run(L, lua_theme, sizeof lua_theme - 1, "=theme", error, sizeof error));
+    /* the parts are painted by the script */
+    lg_set_painter(lg_lua_painter, L);
+    lg_style_dark();
+    lg_close_popups();
+    sty_menu_open = 1;
+    for (i = 0; i < 10; i++) sty_ui(20);
+    lua_getglobal(L, "painted");
+    CHECK(lua_tointeger(L, -1) > 10);
+    lua_pop(L, 1);
+    CHECK(lua_gettop(L) == 0);                      /* painting leaves nothing behind */
+    shot(dir, "20-lua-painter");
+    lg_set_painter(0, 0);
+    lg_close_popups();
+    /* the sandbox: nothing outside drawing is there */
+    {
+        static const char *const outside[] = {
+            "io.open('/etc/passwd')", "os.execute('true')", "require('io')", "dofile('/etc/passwd')",
+            "loadfile('/etc/passwd')", "package.loadlib('x', 'y')", "debug.getinfo(1)", "string.dump(print)",
+            "load(string.char(27) .. 'Lua')()", "getmetatable('').__index.dump(print)", "collectgarbage('stop')"};
+        for (i = 0; i < (int)(sizeof outside / sizeof outside[0]); i++) {
+            int ran = lg_lua_run(L, outside[i], strlen(outside[i]), "=escape", error, sizeof error);
+            if (ran) printf("sandbox let through: %s\n", outside[i]);
+            CHECK(!ran);
+        }
+    }
+    /* text through load still works, in the sandbox */
+    CHECK(lg_lua_run(L, "assert(load('return 1 + 1')() == 2)", strlen("assert(load('return 1 + 1')() == 2)"), "=load", error, sizeof error));
+    /* a script that never stops is stopped; one that eats memory gets no more; the script lives on */
+    CHECK(!lg_lua_run(L, "while true do end", strlen("while true do end"), "=loop", error, sizeof error));
+    CHECK(strstr(error, "took too long") != 0);
+    CHECK(!lg_lua_run(L, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end", strlen("local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end"), "=memory", error, sizeof error));
+    CHECK(lg_lua_run(L, "ok = 1", strlen("ok = 1"), "=after", error, sizeof error));
+    /* a broken painter falls back to the style's own drawing */
+    CHECK(lg_lua_run(L, "function parts.button() error('broken') end", strlen("function parts.button() error('broken') end"), "=broken", error, sizeof error));
+    lg_set_painter(lg_lua_painter, L);
+    for (i = 0; i < 3; i++) sty_ui(20);
+    CHECK(strstr(lg_lua_last_error(L), "broken") != 0);
+    CHECK(lua_gettop(L) == 0);
+    lg_set_painter(0, 0);
+    lg_close_popups();
+    lg_lua_close(L);
+}
+#endif
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -919,6 +1000,9 @@ int main(int argc, char **argv) {
     v05(dir);
     v06(dir);
     styles(dir);
+#ifdef LOGUIA_TEST_LUA
+    lua_sandbox(dir);
+#endif
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }
