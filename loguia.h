@@ -43,8 +43,8 @@
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
        button, a check box, a text field ...), its name, value, state and place on the screen.
-       lg_access_nodes() returns it; the AT-SPI module hands it to screen readers, and anything
-       else (a test, a bridge to another system) can read it too. lg_access_do() lets them press,
+       lg_access_nodes() returns it. The native window hands it to screen readers through
+       AT-SPI on Linux and BSD or NSAccessibility on macOS. lg_access_do() lets them press,
        focus, set values and text. lg_announce() says something out loud. Widgets you draw
        yourself describe themselves with lg_access_item() or lg_access_add().
        lg_style_high_contrast() and lg_set_reduced_motion() are for people who need them.
@@ -1789,14 +1789,14 @@ typedef struct {
         int size[LOGUIA_DRAG_TYPES];
         int want, want_action;      /* this frame: the type the target under the pointer takes (-1: none) */
         int wanted, wanted_action;  /* the same, last frame: what lg_drop_wanted answers */
-        int deliver;                /* a drop from outside: its data is here, the target takes it this frame */
+        int deliver, deliver_action; /* a drop from outside, with its operation if the window code chose it */
         int deliver_frame;          /* the frame it came in (or during): a whole frame after that one takes it */
         int taken, taken_action;    /* a target took it this frame */
         unsigned int ended;         /* the source a drop just ended for, and what became of it */
         int ended_action, ended_frame;
         unsigned int cancelled;     /* Escape: this source does not start again until the mouse is let go */
         int in, layer;              /* between lg_begin_drop and lg_end_drop; the layer lg_begin_drag left */
-        lg__rect rect;              /* the target's place */
+        lg__rect rect, want_rect;   /* the current target, and the clipped area of its accepted offer */
         lg_payload payload;
     } drag;
     unsigned int click_id;
@@ -5435,6 +5435,7 @@ static void lg__drag_clear(void) {
     for (i = 0; i < c->drag.ntypes; i++) { LOGUIA_FREE(c->drag.types[i]); LOGUIA_FREE(c->drag.data[i]); }
     c->drag.ntypes = c->drag.on = c->drag.out = c->drag.deliver = c->drag.offering = 0;
     c->drag.source = 0;
+    c->drag.deliver_action = 0;
     c->drag.want = c->drag.wanted = -1;
 }
 static char *lg__drag_copy(const void *data, int size) {      /* with a 0 after it, so a text can be read as one */
@@ -5555,7 +5556,14 @@ LGDEF const lg_payload *lg_accept_drop(const char *type, int flags) {
     i = lg__drag_find(type);
     if (i < 0) return 0;
     action = (flags & LG_DROP_MOVE) && (c->drag.on == 2 || (c->drag.flags & LG_DRAG_MOVE)) ? LG_DROP_MOVE : LG_DROP_COPY;
-    if (c->drag.want < 0) { c->drag.want = i; c->drag.want_action = action; }
+    if (c->drag.deliver && c->drag.deliver_action) action = c->drag.deliver_action;
+    if (c->drag.want < 0) {
+        lg__rect r = c->drag.rect, clip = lg__clip();
+        float x = lg__max(r.x, clip.x), y = lg__max(r.y, clip.y);
+        c->drag.want = i;
+        c->drag.want_action = action;
+        c->drag.want_rect = lg__r(x, y, lg__min(r.x + r.w, clip.x + clip.w) - x, lg__min(r.y + r.h, clip.y + clip.h) - y);
+    }
     memset(p, 0, sizeof *p);
     p->type = c->drag.types[i];
     p->outside = c->drag.on == 2;
@@ -5629,10 +5637,10 @@ LGDEF const char *lg_drop_wanted(int *action) {
     if (action) *action = c->drag.wanted >= 0 ? c->drag.wanted_action : 0;
     return c->drag.on && c->drag.wanted >= 0 && c->drag.wanted < c->drag.ntypes ? c->drag.types[c->drag.wanted] : 0;
 }
-LGDEF void lg_input_drop(const char *type, const void *data, int size) {
+static int lg__input_drop(const char *type, const void *data, int size, int action) {
     lg__ctx *c = &lg__c;
     int i;
-    if (c->drag.on != 2) return;
+    if (c->drag.on != 2) return 0;
     i = type ? lg__drag_add_type(type) : -1;
     if (i >= 0 && data && size >= 0) {
         LOGUIA_FREE(c->drag.data[i]);
@@ -5640,9 +5648,12 @@ LGDEF void lg_input_drop(const char *type, const void *data, int size) {
         c->drag.size[i] = c->drag.data[i] ? size : 0;
     }
     c->drag.deliver = 1;
+    c->drag.deliver_action = action;
     c->drag.deliver_frame = c->frame;   /* it may come in the middle of a frame: the next whole one delivers it */
     c->again = 1;
+    return i >= 0 && c->drag.data[i] != NULL;
 }
+LGDEF void lg_input_drop(const char *type, const void *data, int size) { lg__input_drop(type, data, size, 0); }
 /* ---- for window code: a drag from here, out to other programs */
 LGDEF int lg_drag_types(const char **types, int max) {
     lg__ctx *c = &lg__c;
@@ -8763,21 +8774,37 @@ LGDEF void lg_window_close(void) {
     lg_shutdown();
 }
 #elif defined(__APPLE__)
-/* -------- src/window/cocoa.c */
+/* -------- src/window/cocoa_runtime.h */
 /* ---------------------------------------------------------------- macOS (Cocoa, called through the Objective-C runtime, so this stays C) */
 #include <objc/objc.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <CoreGraphics/CoreGraphics.h>
 
-extern id NSDefaultRunLoopMode, NSPasteboardTypeString;
+#if OBJC_BOOL_IS_BOOL
+#define LG__MAC_BOOL "B"
+#else
+#define LG__MAC_BOOL "c"
+#endif
 
-static struct { id app, window, view, pool; double last; } lg__mac;
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern id NSDefaultRunLoopMode, NSPasteboardTypeString, NSPasteboardTypeFileURL, NSPasteboardTypeURL;
+#ifdef __cplusplus
+}
+#endif
+
+static struct { id app, window, view, delegate, pool; double last; } lg__mac;
 
 /* [object message] with nothing, one object or one number as the argument */
 static id lg__m(id o, const char *sel) { return ((id (*)(id, SEL))objc_msgSend)(o, sel_registerName(sel)); }
 static id lg__m1(id o, const char *sel, id a) { return ((id (*)(id, SEL, id))objc_msgSend)(o, sel_registerName(sel), a); }
 static void lg__mi(id o, const char *sel, long a) { ((void (*)(id, SEL, long))objc_msgSend)(o, sel_registerName(sel), a); }
+static void lg__mv(id o, const char *sel) { ((void (*)(id, SEL))objc_msgSend)(o, sel_registerName(sel)); }
+static void lg__mv1(id o, const char *sel, id a) { ((void (*)(id, SEL, id))objc_msgSend)(o, sel_registerName(sel), a); }
+static BOOL lg__mb(id o, const char *sel) { return ((BOOL (*)(id, SEL))objc_msgSend)(o, sel_registerName(sel)); }
+static BOOL lg__mac_yes(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
 static id lg__mac_class(const char *name) { return (id)objc_getClass(name); }
 static id lg__mac_string(const char *text) {
     return ((id (*)(id, SEL, const char *))objc_msgSend)(lg__mac_class("NSString"), sel_registerName("stringWithUTF8String:"), text);
@@ -8789,6 +8816,810 @@ static CGRect lg__mac_bounds(void) {
     return ((CGRect (*)(id, SEL))objc_msgSend)(lg__mac.view, sel_registerName("bounds"));
 #endif
 }
+typedef struct { unsigned long location, length; } lg__mac_range;      /* NSRange */
+static const char *lg__mac_text(id s) {             /* an NSString or an NSAttributedString, as UTF-8 */
+    const char *t;
+    if (!s) return "";
+    if (((BOOL (*)(id, SEL, id))objc_msgSend)(s, sel_registerName("isKindOfClass:"), lg__mac_class("NSAttributedString"))) s = lg__m(s, "string");
+    t = s ? ((const char *(*)(id, SEL))objc_msgSend)(s, sel_registerName("UTF8String")) : 0;
+    return t ? t : "";
+}
+static int lg__mac_byte(const char *t, unsigned long u16) {   /* a place counted in UTF-16 units, as a byte offset */
+    const char *p = t, *e = t + strlen(t);
+    unsigned long n = 0;
+    while (p < e && n < u16) { unsigned int cp; p = lg__utf8(p, e, &cp); n += cp >= 0x10000 ? 2 : 1; }
+    return (int)(p - t);
+}
+static CGRect lg__mac_rect_call(id o, const char *sel, CGRect r, id arg, int with_arg) {
+#if defined(__x86_64__)
+    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend_stret)(o, sel_registerName(sel), r, arg);
+    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend_stret)(o, sel_registerName(sel), r);
+#else
+    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend)(o, sel_registerName(sel), r, arg);
+    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend)(o, sel_registerName(sel), r);
+#endif
+}
+static CGPoint lg__mac_view_point(CGPoint p) {
+    return ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(lg__mac.view, sel_registerName("convertPoint:fromView:"), p, NULL);
+}
+static CGRect lg__mac_screen_rect(CGRect r) {
+    r = lg__mac_rect_call(lg__mac.view, "convertRect:toView:", r, NULL, 1);
+    return lg__mac_rect_call(lg__mac.window, "convertRectToScreen:", r, NULL, 0);
+}
+static id lg__mac_at(id array, unsigned long index) {
+    return ((id (*)(id, SEL, unsigned long))objc_msgSend)(array, sel_registerName("objectAtIndex:"), index);
+}
+static unsigned long lg__mac_count(id array) {
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(array, sel_registerName("count"));
+}
+static int lg__mac_contains(id array, id object) {
+    return ((BOOL (*)(id, SEL, id))objc_msgSend)(array, sel_registerName("containsObject:"), object) != NO;
+}
+static void lg__mac_add(id array, id object) {
+    ((void (*)(id, SEL, id))objc_msgSend)(array, sel_registerName("addObject:"), object);
+}
+static void lg__mac_protocol(Class cls, const char *name) {
+    Protocol *protocol = objc_getProtocol(name);
+    if (protocol) class_addProtocol(cls, protocol);
+}
+/* -------- src/window/cocoa_drag.c */
+/* Dragging pasteboard. Use AppKit's text and URL types for other apps.
+   Loguia's other MIME types travel under a private pasteboard type. */
+#include <limits.h>
+
+enum { LG__MAC_COPY = 1, LG__MAC_MOVE = 16, LG__MAC_MIME_SIZE = 128 };
+static const char lg__mac_drag_marker[] = "org.loguia.drag";
+static const char lg__mac_mime_prefix[] = "org.loguia.mime.";
+static struct {
+    id mouse_down;
+    int active, returned, drop_pending;
+    CGPoint drop;
+} lg__mac_drag;
+
+static void lg__mac_drag_mouse_down(id event) {
+    id retained = event ? lg__m(event, "retain") : NULL;
+    if (lg__mac_drag.mouse_down) lg__mv(lg__mac_drag.mouse_down, "release");
+    lg__mac_drag.mouse_down = retained;
+}
+
+static id lg__mac_mime_type(const char *mime) {
+    static const char digits[] = "0123456789abcdef";
+    char name[sizeof lg__mac_mime_prefix + 2 * LG__MAC_MIME_SIZE], *p;
+    size_t i, n = strlen(mime);
+    if (!n || n >= LG__MAC_MIME_SIZE) return NULL;
+    memcpy(name, lg__mac_mime_prefix, sizeof lg__mac_mime_prefix - 1);
+    p = name + sizeof lg__mac_mime_prefix - 1;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)mime[i];
+        *p++ = digits[c >> 4]; *p++ = digits[c & 15];
+    }
+    *p = 0;
+    return lg__mac_string(name);
+}
+static int lg__mac_unhex(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+static int lg__mac_mime_name(id type, char name[LG__MAC_MIME_SIZE]) {
+    const char *p = lg__mac_text(type);
+    size_t prefix = sizeof lg__mac_mime_prefix - 1, n, i;
+    if (strncmp(p, lg__mac_mime_prefix, prefix)) return 0;
+    p += prefix;
+    n = strlen(p);
+    if (!n || n % 2 || n / 2 >= LG__MAC_MIME_SIZE) return 0;
+    for (i = 0; i < n / 2; i++) {
+        int high = lg__mac_unhex(p[2 * i]), low = lg__mac_unhex(p[2 * i + 1]);
+        if (high < 0 || low < 0 || !(high || low)) return 0;
+        name[i] = (char)(high * 16 + low);
+    }
+    name[i] = 0;
+    return 1;
+}
+
+static int lg__mac_drag_set(id item, const char *selector, id value, id type) {
+    return value && type && ((BOOL (*)(id, SEL, id, id))objc_msgSend)(item, sel_registerName(selector), value, type);
+}
+static id lg__mac_drag_string(const char *bytes, size_t size) {
+    id s = lg__m(lg__mac_class("NSString"), "alloc");
+    s = ((id (*)(id, SEL, const void *, unsigned long, unsigned long))objc_msgSend)(
+        s, sel_registerName("initWithBytes:length:encoding:"), bytes, (unsigned long)size, 4ul /* UTF-8 */);
+    return s ? lg__m(s, "autorelease") : NULL;
+}
+static id lg__mac_drag_data(const void *bytes, int size) {
+    return ((id (*)(id, SEL, const void *, unsigned long))objc_msgSend)(
+        lg__mac_class("NSData"), sel_registerName("dataWithBytes:length:"), bytes, (unsigned long)size);
+}
+static id lg__mac_drag_item(void) {
+    return lg__m(lg__m(lg__m(lg__mac_class("NSPasteboardItem"), "alloc"), "init"), "autorelease");
+}
+
+/* A native file drag has a pasteboard item per URL. Put the first URL and
+   the other representations on the same item. */
+static int lg__mac_drag_add_urls(id items, id first, const char *p, int size) {
+    const char *end = p + size;
+    int any = 0;
+    while (p < end) {
+        const char *e = p;
+        while (e < end && *e != '\r' && *e != '\n') e++;
+        if (e > p && *p != '#') {
+            id string = lg__mac_drag_string(p, (size_t)(e - p));
+            id url = string ? lg__m1(lg__mac_class("NSURL"), "URLWithString:", string) : NULL;
+            if (url && lg__m(url, "scheme")) {
+                id item = any ? lg__mac_drag_item() : first;
+                id type = ((BOOL (*)(id, SEL))objc_msgSend)(url, sel_registerName("isFileURL")) ?
+                    NSPasteboardTypeFileURL : NSPasteboardTypeURL;
+                if (lg__mac_drag_set(item, "setString:forType:", lg__m(url, "absoluteString"), type)) {
+                    if (any) lg__mac_add(items, item);
+                    any = 1;
+                }
+            }
+        }
+        p = e;
+        while (p < end && (*p == '\r' || *p == '\n')) p++;
+    }
+    return any;
+}
+static id lg__mac_drag_writers(void) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    int n = lg_drag_types(types, LOGUIA_DRAG_TYPES), i, any = 0, custom = 0;
+    id items = lg__m(lg__mac_class("NSMutableArray"), "array"), first = lg__mac_drag_item();
+    lg__mac_add(items, first);
+    for (i = 0; i < n; i++) {
+        int size;
+        const char *bytes = (const char *)lg_drag_data(types[i], &size);
+        if (!strcmp(types[i], "text/plain"))
+            any |= lg__mac_drag_set(first, "setString:forType:", lg__mac_drag_string(bytes, (size_t)size), NSPasteboardTypeString);
+        else if (!strcmp(types[i], "text/uri-list"))
+            any |= lg__mac_drag_add_urls(items, first, bytes, size);
+        else
+            custom |= lg__mac_drag_set(first, "setData:forType:", lg__mac_drag_data(bytes, size), lg__mac_mime_type(types[i]));
+    }
+    if (custom) lg__mac_drag_set(first, "setData:forType:", lg__mac_drag_data("1", 1), lg__mac_string(lg__mac_drag_marker));
+    return any || custom ? items : NULL;
+}
+
+/* Copy a text/uri-list from the individual file or URL items. */
+static id lg__mac_drag_urls(id board) {
+    id items = lg__m(board, "pasteboardItems"), bytes = lg__m(lg__mac_class("NSMutableData"), "data");
+    unsigned long i, count = lg__mac_count(items);
+    for (i = 0; i < count; i++) {
+        id item = lg__mac_at(items, i), s = lg__m1(item, "stringForType:", NSPasteboardTypeFileURL);
+        const char *text;
+        size_t size;
+        if (!s) s = lg__m1(item, "stringForType:", NSPasteboardTypeURL);
+        if (!s) continue;
+        text = lg__mac_text(s);
+        size = strlen(text);
+        if (!size || strpbrk(text, "\r\n")) continue;
+        ((void (*)(id, SEL, const void *, unsigned long))objc_msgSend)(bytes, sel_registerName("appendBytes:length:"), text, (unsigned long)size);
+        ((void (*)(id, SEL, const void *, unsigned long))objc_msgSend)(bytes, sel_registerName("appendBytes:length:"), "\r\n", 2ul);
+    }
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(bytes, sel_registerName("length")) ? bytes : NULL;
+}
+
+static CGPoint lg__mac_drag_point(id info) {
+    return lg__mac_view_point(((CGPoint (*)(id, SEL))objc_msgSend)(info, sel_registerName("draggingLocation")));
+}
+static int lg__mac_drag_own(id info) { return lg__mac_drag.active && lg__m(info, "draggingSource") == lg__mac.view; }
+static unsigned long lg__mac_drag_mask(id info) {
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(info, sel_registerName("draggingSourceOperationMask"));
+}
+static unsigned long lg__mac_drag_effect(id info, CGPoint at) {
+    unsigned long allowed = lg__mac_drag_mask(info);
+    int action;
+    if (lg__mac_drag_own(info)) return allowed & LG__MAC_COPY ? LG__MAC_COPY : allowed & LG__MAC_MOVE;
+    if (lg__c.drag.on != 2 || !lg_drop_wanted(&action) || !lg__in(lg__c.drag.want_rect, (float)at.x, (float)at.y)) return 0;
+    if (action == LG_DROP_MOVE && (allowed & LG__MAC_MOVE)) return LG__MAC_MOVE;
+    return allowed & LG__MAC_COPY;
+}
+static unsigned long lg__mac_drag_updated(id self, SEL cmd, id info) {
+    CGPoint p;
+    (void)cmd;
+    if (self != lg__mac.view || !lg__w.open) return 0;
+    p = lg__mac_drag_point(info);
+    lg_input_mouse_pos((float)p.x, (float)p.y);
+    lg__w.idle = 3;
+    return lg__mac_drag_effect(info, p);
+}
+static unsigned long lg__mac_drag_entered(id self, SEL cmd, id info) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    char names[LOGUIA_DRAG_TYPES][LG__MAC_MIME_SIZE];
+    int n = 0;
+    if (self != lg__mac.view || !lg__w.open) return 0;
+    if (!lg__mac_drag_own(info)) {
+        id offered = lg__m(lg__m(info, "draggingPasteboard"), "types");
+        unsigned long i, count = lg__mac_count(offered);
+        /* Match the type order apps advertised, or fall back to the two common types. */
+        for (i = 0; i < count && n < LOGUIA_DRAG_TYPES; i++) {
+            id type = lg__mac_at(offered, i);
+            if (lg__mac_mime_name(type, names[n])) { types[n] = names[n]; n++; }
+        }
+        if (n < LOGUIA_DRAG_TYPES && (lg__mac_contains(offered, NSPasteboardTypeFileURL) || lg__mac_contains(offered, NSPasteboardTypeURL)))
+            types[n++] = "text/uri-list";
+        if (n < LOGUIA_DRAG_TYPES && lg__mac_contains(offered, NSPasteboardTypeString)) types[n++] = "text/plain";
+        lg_input_drag_enter(types, n);
+    }
+    return lg__mac_drag_updated(self, cmd, info);
+}
+static void lg__mac_drag_exited(id self, SEL cmd, id info) {
+    (void)cmd; (void)info;
+    if (self != lg__mac.view) return;
+    lg_input_drag_leave();
+    lg__w.idle = 3;
+}
+static BOOL lg__mac_drag_prepare(id self, SEL cmd, id info) {
+    return lg__mac_drag_updated(self, cmd, info) ? YES : NO;
+}
+static BOOL lg__mac_drag_perform(id self, SEL cmd, id info) {
+    const char *want, *bytes = NULL;
+    unsigned long size = 0, effect = lg__mac_drag_updated(self, cmd, info);
+    id board, data = NULL;
+    if (!effect) return NO;
+    if (lg__mac_drag_own(info)) {
+        lg__mac_drag.returned = 1;
+        lg__mac_drag.drop = lg__mac_drag_point(info);
+        return YES;
+    }
+    want = lg_drop_wanted(NULL);
+    if (!want) return NO;
+    board = lg__m(info, "draggingPasteboard");
+    if (!strcmp(want, "text/plain")) {
+        id text = lg__m1(board, "stringForType:", NSPasteboardTypeString);
+        if (text) { bytes = lg__mac_text(text); size = (unsigned long)strlen(bytes); }
+    } else if (!strcmp(want, "text/uri-list")) data = lg__mac_drag_urls(board);
+    else data = lg__m1(board, "dataForType:", lg__mac_mime_type(want));
+    if (data) {
+        size = ((unsigned long (*)(id, SEL))objc_msgSend)(data, sel_registerName("length"));
+        bytes = size ? ((const char *(*)(id, SEL))objc_msgSend)(data, sel_registerName("bytes")) : "";
+    }
+    if (bytes && size <= INT_MAX && lg__input_drop(want, bytes, (int)size, effect == LG__MAC_MOVE ? LG_DROP_MOVE : LG_DROP_COPY)) {
+        lg__mac_drag.drop = lg__mac_drag_point(info);
+        lg__mac_drag.drop_pending = 1;
+        return YES;
+    }
+    lg__drag_clear();
+    return NO;
+}
+
+static unsigned long lg__mac_drag_source_mask(id self, SEL cmd, id session, long context) {
+    (void)cmd; (void)session; (void)context;
+    return self == lg__mac.view ? LG__MAC_COPY | (lg_drag_allows_move() ? LG__MAC_MOVE : 0) : 0;
+}
+static void lg__mac_drag_ended(id self, SEL cmd, id session, CGPoint screen, unsigned long operation) {
+    (void)cmd; (void)session; (void)screen;
+    if (self != lg__mac.view || !lg__mac_drag.active) return;
+    lg__mac_drag.active = 0;
+    lg__mac_drag_mouse_down(NULL);
+    lg_input_mouse_button(0, 0);
+    if (lg__mac_drag.returned) {
+        lg_drag_returned();
+        lg_input_mouse_pos((float)lg__mac_drag.drop.x, (float)lg__mac_drag.drop.y);
+        lg__mac_drag.drop_pending = 1;
+    } else lg_drag_outside_done(operation & LG__MAC_MOVE ? LG_DROP_MOVE : operation & LG__MAC_COPY ? LG_DROP_COPY : 0);
+    lg__w.idle = 3;
+}
+
+static void lg__mac_drag_before_frame(void) {
+    if (!lg__mac_drag.drop_pending) return;
+    lg_input_mouse_pos((float)lg__mac_drag.drop.x, (float)lg__mac_drag.drop.y);
+    lg__mac_drag.drop_pending = 0;
+}
+
+static void lg__mac_drag_start(void) {
+    id writers, items, event, icon, session;
+    CGPoint down;
+    unsigned long i, count;
+    if (!lg__w.open || lg__mac_drag.active || !lg__mac_drag.mouse_down || !lg_mouse_down(0) ||
+        !lg_drag_types(NULL, 0) || CGRectContainsPoint(lg__mac_bounds(), CGPointMake(lg__c.mx, lg__c.my))) return;
+    writers = lg__mac_drag_writers();
+    if (!writers) return;
+    count = lg__mac_count(writers);
+    items = lg__m(lg__mac_class("NSMutableArray"), "array");
+    icon = lg__m1(lg__mac_class("NSImage"), "imageNamed:", lg__mac_string(count > 1 ? "NSMultipleDocuments" : "NSGenericDocument"));
+    event = lg__m(lg__mac_drag.mouse_down, "retain");     /* the completion callback can release our saved event */
+    down = lg__mac_view_point(((CGPoint (*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow")));
+    for (i = 0; i < count; i++) {
+        id item = lg__m1(lg__m(lg__mac_class("NSDraggingItem"), "alloc"), "initWithPasteboardWriter:", lg__mac_at(writers, i));
+        ((void (*)(id, SEL, CGRect, id))objc_msgSend)(item, sel_registerName("setDraggingFrame:contents:"),
+                                                     CGRectMake(down.x - 12, down.y - 12, 24, 24), icon);
+        lg__mac_add(items, item);
+        lg__mv(item, "release");
+    }
+    lg__mac_drag.active = 1;
+    lg__mac_drag.returned = 0;
+    lg_drag_outside();
+    session = ((id (*)(id, SEL, id, id, id))objc_msgSend)(lg__mac.view, sel_registerName("beginDraggingSessionWithItems:event:source:"),
+                                                         items, event, lg__mac.view);
+    lg__mv(event, "release");
+    if (!session && lg__mac_drag.active) {
+        lg__mac_drag.active = 0;
+        lg_drag_returned();
+    }
+}
+
+static void lg__mac_drag_methods(Class view) {
+    lg__mac_protocol(view, "NSDraggingDestination");
+    lg__mac_protocol(view, "NSDraggingSource");
+    class_addMethod(view, sel_registerName("draggingEntered:"), (IMP)lg__mac_drag_entered, "Q@:@");
+    class_addMethod(view, sel_registerName("draggingUpdated:"), (IMP)lg__mac_drag_updated, "Q@:@");
+    class_addMethod(view, sel_registerName("draggingExited:"), (IMP)lg__mac_drag_exited, "v@:@");
+    class_addMethod(view, sel_registerName("wantsPeriodicDraggingUpdates"), (IMP)lg__mac_yes, LG__MAC_BOOL "@:");
+    class_addMethod(view, sel_registerName("prepareForDragOperation:"), (IMP)lg__mac_drag_prepare, LG__MAC_BOOL "@:@");
+    class_addMethod(view, sel_registerName("performDragOperation:"), (IMP)lg__mac_drag_perform, LG__MAC_BOOL "@:@");
+    class_addMethod(view, sel_registerName("draggingSession:sourceOperationMaskForDraggingContext:"), (IMP)lg__mac_drag_source_mask, "Q@:@q");
+    class_addMethod(view, sel_registerName("draggingSession:endedAtPoint:operation:"), (IMP)lg__mac_drag_ended, "v@:@{CGPoint=dd}Q");
+}
+
+static void lg__mac_drag_register(void) {
+    id types = lg__m(lg__mac_class("NSMutableArray"), "array");
+    lg__mac_add(types, NSPasteboardTypeFileURL);
+    lg__mac_add(types, NSPasteboardTypeURL);
+    lg__mac_add(types, NSPasteboardTypeString);
+    lg__mac_add(types, lg__mac_string(lg__mac_drag_marker));
+    ((void (*)(id, SEL, id))objc_msgSend)(lg__mac.view, sel_registerName("registerForDraggedTypes:"), types);
+}
+/* -------- src/window/cocoa_access.c */
+/* Keep one NSAccessibilityElement per exposed widget. Its methods read the
+   last completed Loguia frame, including while the next frame is being made. */
+#include <stdlib.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern void NSAccessibilityPostNotification(id element, id notification);
+extern void NSAccessibilityPostNotificationWithUserInfo(id element, id notification, id user_info);
+extern id NSAccessibilityLayoutChangedNotification, NSAccessibilityValueChangedNotification;
+extern id NSAccessibilityFocusedUIElementChangedNotification, NSAccessibilitySelectedTextChangedNotification;
+extern id NSAccessibilityAnnouncementRequestedNotification, NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey;
+#ifdef __cplusplus
+}
+#endif
+
+typedef struct {
+    id element;
+    int parent, child, next;
+} lg__mac_ax_row;
+static struct {
+    id elements;
+    lg__mac_ax_row *rows;
+    int count, capacity, first, focus;
+    int force, requested;
+} lg__mac_ax;
+static char lg__mac_ax_key;
+
+static id lg__mac_ax_key_for(unsigned int id_number) {
+    return ((id (*)(id, SEL, unsigned int))objc_msgSend)(
+        lg__mac_class("NSNumber"), sel_registerName("numberWithUnsignedInt:"), id_number);
+}
+static id lg__mac_ax_number(float value) {
+    return ((id (*)(id, SEL, float))objc_msgSend)(lg__mac_class("NSNumber"), sel_registerName("numberWithFloat:"), value);
+}
+static void lg__mac_ax_put(id dict, id key, id value) {
+    ((void (*)(id, SEL, id, id))objc_msgSend)(dict, sel_registerName("setObject:forKey:"), value, key);
+}
+static const lg_access_node *lg__mac_ax_snapshot(int *count) {
+    if (lg__c.frame_open) { *count = lg__c.nax_old; return lg__c.ax_old; }
+    return lg_access_nodes(count);
+}
+static int lg__mac_ax_index(id self) {
+    id key = objc_getAssociatedObject(self, &lg__mac_ax_key);
+    int count, i;
+    unsigned int id_number;
+    const lg_access_node *nodes;
+    if (!key || !lg__mac_ax.count || !lg_access_enabled()) return -1;
+    id_number = ((unsigned int (*)(id, SEL))objc_msgSend)(key, sel_registerName("unsignedIntValue"));
+    nodes = lg__mac_ax_snapshot(&count);
+    if (!count) return -1;
+    i = lg__ax_lookup(nodes, lg__c.ax_map, lg__c.capmap, id_number);
+    return i >= 0 && i < count && i < lg__mac_ax.count && lg__mac_ax.rows[i].element == self ? i : -1;
+}
+static const lg_access_node *lg__mac_ax_node(id self) {
+    int i = lg__mac_ax_index(self), count;
+    const lg_access_node *nodes = lg__mac_ax_snapshot(&count);
+    return i < 0 ? NULL : &nodes[i];
+}
+static int lg__mac_ax_is(id value, const char *cls) {
+    return value && ((BOOL (*)(id, SEL, id))objc_msgSend)(value, sel_registerName("isKindOfClass:"), lg__mac_class(cls));
+}
+static BOOL lg__mac_ax_element(id self, SEL cmd) { (void)cmd; return lg__mac_ax_index(self) >= 0 ? YES : NO; }
+static BOOL lg__mac_ax_view_element(id self, SEL cmd) { (void)cmd; return self == lg__mac.view && lg__mac_ax.force != 0 ? YES : NO; }
+
+static id lg__mac_ax_role(id self, SEL cmd) {
+    static const char *const roles[LG_ROLE_COUNT] = {
+        "AXGroup", "AXGroup", "AXGroup", "AXGroup", "AXGroup", "AXToolbar", "AXStaticText",
+        "AXStaticText", "AXHeading", "AXLink", "AXImage", "AXSplitter",
+        "AXButton", "AXCheckBox", "AXCheckBox", "AXRadioButton", "AXSlider", "AXProgressIndicator",
+        "AXTextField", "AXTextField", "AXTextArea", "AXComboBox",
+        "AXList", "AXRow", "AXMenuBar", "AXMenu", "AXMenuItem", "AXMenuItem",
+        "AXMenu", "AXHelpTag", "AXTabGroup", "AXRadioButton", "AXTable", "AXCell", "AXColumn",
+        "AXOutline", "AXRow", "AXDisclosureTriangle", "AXGroup"
+    };
+    const lg_access_node *n = self == lg__mac.view ? NULL : lg__mac_ax_node(self);
+    (void)cmd;
+    return lg__mac_string(n && n->role > LG_ROLE_NONE && n->role < LG_ROLE_COUNT ? roles[n->role] : "AXGroup");
+}
+static id lg__mac_ax_subrole(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (!n) return NULL;
+    if (n->role == LG_ROLE_PASSWORD_FIELD) return lg__mac_string("AXSecureTextField");
+    if (n->role == LG_ROLE_TREE_ITEM) return lg__mac_string("AXOutlineRow");
+    return NULL;
+}
+static id lg__mac_ax_label(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n && *n->name ? lg__mac_string(n->name) : NULL;
+}
+static id lg__mac_ax_help(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n && *n->description ? lg__mac_string(n->description) : NULL;
+}
+static int lg__mac_ax_text_node(const lg_access_node *n) {
+    return n && (n->role == LG_ROLE_TEXT_FIELD || n->role == LG_ROLE_TEXT_EDITOR || n->role == LG_ROLE_PASSWORD_FIELD);
+}
+static int lg__mac_ax_number_node(const lg_access_node *n) {
+    return n && (n->role == LG_ROLE_SLIDER || n->role == LG_ROLE_PROGRESS);
+}
+static id lg__mac_ax_value(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (!n) return NULL;
+    if (lg__mac_ax_number_node(n)) return lg__mac_ax_number(n->value);
+    if (n->state & LG_ACCESS_CHECKABLE) return lg__mac_ax_number((n->state & LG_ACCESS_CHECKED) != 0);
+    if (n->role == LG_ROLE_TAB || n->role == LG_ROLE_RADIO) return lg__mac_ax_number((n->state & LG_ACCESS_SELECTED) != 0);
+    if (n->role == LG_ROLE_EXPANDER) return lg__mac_ax_number((n->state & LG_ACCESS_EXPANDED) != 0);
+    if (lg__mac_ax_text_node(n) || *n->text) return lg__mac_string(n->text);
+    if (n->role == LG_ROLE_LABEL || n->role == LG_ROLE_STATUS || n->role == LG_ROLE_HEADING) return lg__mac_string(n->name);
+    return NULL;
+}
+static id lg__mac_ax_min(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return lg__mac_ax_number_node(n) ? lg__mac_ax_number(n->min) : NULL;
+}
+static id lg__mac_ax_max(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return lg__mac_ax_number_node(n) ? lg__mac_ax_number(n->max) : NULL;
+}
+static CGRect lg__mac_ax_frame_rect(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n ? lg__mac_screen_rect(CGRectMake(n->x, n->y, n->w, n->h)) : CGRectMake(0, 0, 0, 0);
+}
+static id lg__mac_ax_parent(id self, SEL cmd) {
+    int i = lg__mac_ax_index(self), p;
+    (void)cmd;
+    if (i < 0) return NULL;
+    p = lg__mac_ax.rows[i].parent;
+    return p < 0 ? lg__mac.view : lg__mac_ax.rows[p].element;
+}
+static void lg__mac_ax_wake(void) {
+    if (lg__mac_ax.force == 0) return;
+    lg__mac_ax.requested = 1;
+    if (lg__w.idle < 1) lg__w.idle = 1;
+}
+static id lg__mac_ax_children(id self, SEL cmd) {
+    int i;
+    id children = lg__m(lg__mac_class("NSMutableArray"), "array");
+    (void)cmd;
+    if (self == lg__mac.view) {
+        if (!lg_access_enabled()) { lg__mac_ax_wake(); return children; }
+        i = lg__mac_ax.count ? lg__mac_ax.first : -1;
+    } else {
+        i = lg__mac_ax_index(self);
+        i = i >= 0 ? lg__mac_ax.rows[i].child : -1;
+    }
+    for (; i >= 0; i = lg__mac_ax.rows[i].next) lg__mac_add(children, lg__mac_ax.rows[i].element);
+    return children;
+}
+static id lg__mac_ax_focused_element(id self, SEL cmd) {
+    (void)cmd;
+    if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
+    if (!lg_access_enabled()) { lg__mac_ax_wake(); return self; }
+    return lg__mac_ax.focus >= 0 ? lg__mac_ax.rows[lg__mac_ax.focus].element : self;
+}
+static id lg__mac_ax_hit(id self, SEL cmd, CGPoint screen) {
+    int count, i;
+    CGPoint p;
+    const lg_access_node *nodes;
+    (void)cmd;
+    if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
+    if (!lg_access_enabled()) lg__mac_ax_wake();
+    nodes = lg__mac_ax_snapshot(&count);
+    p = ((CGPoint (*)(id, SEL, CGPoint))objc_msgSend)(lg__mac.window, sel_registerName("convertPointFromScreen:"), screen);
+    p = lg__mac_view_point(p);
+    i = count < lg__mac_ax.count ? count : lg__mac_ax.count;
+    while (i-- > 0) {
+        const lg_access_node *n = &nodes[i];
+        if (lg__mac_ax.rows[i].element && !(n->state & LG_ACCESS_OFFSCREEN) &&
+            lg__in(lg__r(n->x, n->y, n->w, n->h), (float)p.x, (float)p.y)) return lg__mac_ax.rows[i].element;
+    }
+    return self;
+}
+
+static BOOL lg__mac_ax_enabled(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n && !(n->state & LG_ACCESS_DISABLED) ? YES : NO;
+}
+static BOOL lg__mac_ax_focused(id self, SEL cmd) { (void)cmd; return self == lg__mac_ax_focused_element(lg__mac.view, NULL) ? YES : NO; }
+static BOOL lg__mac_ax_selected(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n && (n->state & LG_ACCESS_SELECTED) ? YES : NO;
+}
+static BOOL lg__mac_ax_expanded(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return n && (n->state & LG_ACCESS_EXPANDED) ? YES : NO;
+}
+static void lg__mac_ax_do(const lg_access_node *n, int action, float value, const char *text) {
+    lg_access_do(n->id, action, value, text);
+    lg__mac_ax_wake();
+}
+static int lg__mac_ax_actionable(const lg_access_node *n) {
+    return n && (n->state & LG_ACCESS_FOCUSABLE) && !(n->state & LG_ACCESS_DISABLED);
+}
+static int lg__mac_ax_can_press(const lg_access_node *n) {
+    if (!lg__mac_ax_actionable(n)) return 0;
+    switch (n->role) {
+    case LG_ROLE_BUTTON: case LG_ROLE_TOGGLE_BUTTON: case LG_ROLE_CHECKBOX: case LG_ROLE_RADIO: case LG_ROLE_LINK:
+    case LG_ROLE_COMBO_BOX: case LG_ROLE_LIST_ITEM: case LG_ROLE_MENU: case LG_ROLE_MENU_ITEM: case LG_ROLE_CHECK_MENU_ITEM:
+    case LG_ROLE_TAB: case LG_ROLE_TREE_ITEM: case LG_ROLE_EXPANDER: case LG_ROLE_COLUMN_HEADER:
+        return 1;
+    }
+    return 0;
+}
+static int lg__mac_ax_can_set_value(const lg_access_node *n) {
+    return lg__mac_ax_actionable(n) && (n->role == LG_ROLE_SLIDER ||
+        (lg__mac_ax_text_node(n) && (n->state & LG_ACCESS_EDITABLE) && !(n->state & LG_ACCESS_READ_ONLY)));
+}
+static void lg__mac_ax_set_focus(id self, SEL cmd, BOOL focus) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (focus && lg__mac_ax_actionable(n)) lg__mac_ax_do(n, LG_ACCESS_FOCUS, 0, NULL);
+}
+static BOOL lg__mac_ax_press(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (!lg__mac_ax_can_press(n)) return NO;
+    lg__mac_ax_do(n, LG_ACCESS_PRESS, 0, NULL);
+    return YES;
+}
+static BOOL lg__mac_ax_step(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    float step;
+    if (!lg__mac_ax_actionable(n) || n->role != LG_ROLE_SLIDER) return NO;
+    step = n->step > 0 ? n->step : (n->max - n->min) / 100;
+    if (cmd == sel_registerName("accessibilityPerformDecrement")) step = -step;
+    lg__mac_ax_do(n, LG_ACCESS_SET_VALUE, lg__clamp(n->value + step, n->min, n->max), NULL);
+    return YES;
+}
+static void lg__mac_ax_set_value(id self, SEL cmd, id value) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (!lg__mac_ax_can_set_value(n)) return;
+    if (n->role == LG_ROLE_SLIDER) {
+        float v;
+        if (!lg__mac_ax_is(value, "NSNumber")) return;
+        v = ((float (*)(id, SEL))objc_msgSend)(value, sel_registerName("floatValue"));
+        if (v == v) lg__mac_ax_do(n, LG_ACCESS_SET_VALUE, lg__clamp(v, n->min, n->max), NULL);
+    } else if (lg__mac_ax_is(value, "NSString")) lg__mac_ax_do(n, LG_ACCESS_SET_TEXT, 0, lg__mac_text(value));
+}
+
+static unsigned long lg__mac_ax_utf16(const char *text, int chars) {
+    const char *p = text, *end = p + strlen(p);
+    unsigned long units = 0;
+    while (p < end && chars-- > 0) {
+        unsigned int cp;
+        p = lg__utf8(p, end, &cp);
+        units += cp >= 0x10000 ? 2 : 1;
+    }
+    return units;
+}
+static long lg__mac_ax_text_length(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    return lg__mac_ax_text_node(n) ? (long)lg__mac_ax_utf16(n->text, INT_MAX) : 0;
+}
+static lg__mac_range lg__mac_ax_selection(id self, SEL cmd) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    lg__mac_range r = {0, 0};
+    (void)cmd;
+    if (lg__mac_ax_text_node(n)) {
+        unsigned long a = lg__mac_ax_utf16(n->text, n->caret), b = lg__mac_ax_utf16(n->text, n->selection);
+        r.location = a < b ? a : b;
+        r.length = a > b ? a - b : b - a;
+    }
+    return r;
+}
+static id lg__mac_ax_string_range(id self, SEL cmd, lg__mac_range r) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    unsigned long count;
+    (void)cmd;
+    if (!lg__mac_ax_text_node(n)) return NULL;
+    count = lg__mac_ax_utf16(n->text, INT_MAX);
+    if (r.location > count || r.length > count - r.location) return NULL;
+    return ((id (*)(id, SEL, lg__mac_range))objc_msgSend)(lg__mac_string(n->text), sel_registerName("substringWithRange:"), r);
+}
+static id lg__mac_ax_selected_text(id self, SEL cmd) {
+    (void)cmd;
+    return lg__mac_ax_string_range(self, NULL, lg__mac_ax_selection(self, NULL));
+}
+static void lg__mac_ax_set_selection(id self, SEL cmd, lg__mac_range r) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    (void)cmd;
+    if (!lg__mac_ax_actionable(n) || !lg__mac_ax_text_node(n) || r.length) return;
+    if (!(n->state & LG_ACCESS_FOCUSED)) lg__mac_ax_do(n, LG_ACCESS_FOCUS, 0, NULL);
+    lg__mac_ax_do(n, LG_ACCESS_SET_CARET, (float)lg__ax_chars(n->text, lg__mac_byte(n->text, r.location)), NULL);
+}
+static BOOL lg__mac_ax_allowed(id self, SEL cmd, SEL selector) {
+    const lg_access_node *n = lg__mac_ax_node(self);
+    struct objc_super base;
+    if (selector == sel_registerName("accessibilityPerformPress")) return lg__mac_ax_can_press(n) ? YES : NO;
+    if (selector == sel_registerName("accessibilityPerformIncrement") || selector == sel_registerName("accessibilityPerformDecrement"))
+        return lg__mac_ax_actionable(n) && n->role == LG_ROLE_SLIDER ? YES : NO;
+    if (selector == sel_registerName("setAccessibilityValue:")) return lg__mac_ax_can_set_value(n) ? YES : NO;
+    if (selector == sel_registerName("setAccessibilityFocused:")) return lg__mac_ax_actionable(n) ? YES : NO;
+    if (selector == sel_registerName("setAccessibilitySelectedTextRange:"))
+        return lg__mac_ax_actionable(n) && lg__mac_ax_text_node(n) ? YES : NO;
+    base.receiver = self;
+    base.super_class = objc_getClass("NSAccessibilityElement");
+    return ((BOOL (*)(struct objc_super *, SEL, SEL))objc_msgSendSuper)(&base, cmd, selector);
+}
+
+static void lg__mac_ax_methods(Class view) {
+    Class cls = objc_getClass("LoguiaAccessibilityElement");
+    if (!cls) {
+        cls = objc_allocateClassPair(objc_getClass("NSAccessibilityElement"), "LoguiaAccessibilityElement", 0);
+        class_addMethod(cls, sel_registerName("isAccessibilityElement"), (IMP)lg__mac_ax_element, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("accessibilityRole"), (IMP)lg__mac_ax_role, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilitySubrole"), (IMP)lg__mac_ax_subrole, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityLabel"), (IMP)lg__mac_ax_label, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityHelp"), (IMP)lg__mac_ax_help, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityValue"), (IMP)lg__mac_ax_value, "@@:");
+        class_addMethod(cls, sel_registerName("setAccessibilityValue:"), (IMP)lg__mac_ax_set_value, "v@:@");
+        class_addMethod(cls, sel_registerName("accessibilityMinValue"), (IMP)lg__mac_ax_min, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityMaxValue"), (IMP)lg__mac_ax_max, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityFrame"), (IMP)lg__mac_ax_frame_rect, "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
+        class_addMethod(cls, sel_registerName("accessibilityParent"), (IMP)lg__mac_ax_parent, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityChildren"), (IMP)lg__mac_ax_children, "@@:");
+        class_addMethod(cls, sel_registerName("isAccessibilityEnabled"), (IMP)lg__mac_ax_enabled, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("isAccessibilityFocused"), (IMP)lg__mac_ax_focused, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("setAccessibilityFocused:"), (IMP)lg__mac_ax_set_focus, "v@:" LG__MAC_BOOL);
+        class_addMethod(cls, sel_registerName("isAccessibilitySelected"), (IMP)lg__mac_ax_selected, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("isAccessibilityExpanded"), (IMP)lg__mac_ax_expanded, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("accessibilityPerformPress"), (IMP)lg__mac_ax_press, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("accessibilityPerformIncrement"), (IMP)lg__mac_ax_step, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("accessibilityPerformDecrement"), (IMP)lg__mac_ax_step, LG__MAC_BOOL "@:");
+        class_addMethod(cls, sel_registerName("accessibilityNumberOfCharacters"), (IMP)lg__mac_ax_text_length, "q@:");
+        class_addMethod(cls, sel_registerName("accessibilitySelectedTextRange"), (IMP)lg__mac_ax_selection, "{_NSRange=QQ}@:");
+        class_addMethod(cls, sel_registerName("setAccessibilitySelectedTextRange:"), (IMP)lg__mac_ax_set_selection, "v@:{_NSRange=QQ}");
+        class_addMethod(cls, sel_registerName("accessibilitySelectedText"), (IMP)lg__mac_ax_selected_text, "@@:");
+        class_addMethod(cls, sel_registerName("accessibilityStringForRange:"), (IMP)lg__mac_ax_string_range, "@@:{_NSRange=QQ}");
+        class_addMethod(cls, sel_registerName("isAccessibilitySelectorAllowed:"), (IMP)lg__mac_ax_allowed, LG__MAC_BOOL "@::");
+        objc_registerClassPair(cls);
+    }
+    class_addMethod(view, sel_registerName("isAccessibilityElement"), (IMP)lg__mac_ax_view_element, LG__MAC_BOOL "@:");
+    class_addMethod(view, sel_registerName("accessibilityRole"), (IMP)lg__mac_ax_role, "@@:");
+    class_addMethod(view, sel_registerName("accessibilityChildren"), (IMP)lg__mac_ax_children, "@@:");
+    class_addMethod(view, sel_registerName("accessibilityFocusedUIElement"), (IMP)lg__mac_ax_focused_element, "@@:");
+    class_addMethod(view, sel_registerName("accessibilityHitTest:"), (IMP)lg__mac_ax_hit, "@@:{CGPoint=dd}");
+}
+
+static void lg__mac_ax_open(void) {
+    const char *force = getenv("LOGUIA_ACCESSIBILITY");
+    memset(&lg__mac_ax, 0, sizeof lg__mac_ax);
+    lg__mac_ax.force = force && !strcmp(force, "0") ? 0 : force && !strcmp(force, "1") ? 1 : -1;
+    lg__mac_ax.first = lg__mac_ax.focus = -1;
+}
+static int lg__mac_ax_workspace(id workspace, const char *selector) {
+    SEL sel = sel_registerName(selector);
+    return ((BOOL (*)(id, SEL, SEL))objc_msgSend)(workspace, sel_registerName("respondsToSelector:"), sel) &&
+           ((BOOL (*)(id, SEL))objc_msgSend)(workspace, sel);
+}
+static void lg__mac_ax_prepare(void) {
+    id workspace;
+    if (lg__mac_ax.force == 0 || lg_access_enabled()) return;
+    workspace = lg__m(lg__mac_class("NSWorkspace"), "sharedWorkspace");
+    if (lg__mac_ax.force == 1 || lg__mac_ax.requested ||
+        lg__mac_ax_workspace(workspace, "isVoiceOverEnabled") || lg__mac_ax_workspace(workspace, "isSwitchControlEnabled"))
+        lg_access_enable(1);
+}
+static void lg__mac_ax_close(void) {
+    lg__mv(lg__mac_ax.elements, "release");
+    LOGUIA_FREE(lg__mac_ax.rows);
+    memset(&lg__mac_ax, 0, sizeof lg__mac_ax);
+    lg__mac_ax.first = lg__mac_ax.focus = -1;
+}
+
+static void lg__mac_ax_announce(void) {
+    int urgent;
+    const char *say = lg_access_announcement(&urgent);
+    id info, message = say ? lg__mac_string(say) : NULL;
+    if (!message) return;
+    info = lg__m(lg__mac_class("NSMutableDictionary"), "dictionary");
+    lg__mac_ax_put(info, NSAccessibilityAnnouncementKey, message);
+    lg__mac_ax_put(info, NSAccessibilityPriorityKey, lg__mac_ax_number(urgent ? 90 : 50));
+    NSAccessibilityPostNotificationWithUserInfo(lg__mac.window, NSAccessibilityAnnouncementRequestedNotification, info);
+}
+static void lg__mac_ax_frame(void) {
+    int count, i, layout, focus;
+    const lg_access_node *nodes;
+    id next, old, cls, before, after;
+    if (lg__mac_ax.force == 0) return;
+    if (!lg_access_enabled()) {
+        if (lg__mac_ax.elements) {
+            lg__mv(lg__mac_ax.elements, "release");
+            lg__mac_ax.elements = NULL;
+            lg__mac_ax.count = 0;
+            lg__mac_ax.first = lg__mac_ax.focus = -1;
+            NSAccessibilityPostNotification(lg__mac.view, NSAccessibilityLayoutChangedNotification);
+        }
+        lg__mac_ax_announce();
+        return;
+    }
+    nodes = lg_access_nodes(&count);
+    old = lg__mac_ax.elements;
+    before = lg__mac_ax.focus >= 0 ? lg__mac_ax.rows[lg__mac_ax.focus].element : NULL;
+    layout = count != lg__mac_ax.count || !old;
+    if (!lg__ax_grow((void **)&lg__mac_ax.rows, &lg__mac_ax.capacity, count, (int)sizeof *lg__mac_ax.rows)) return;
+    next = lg__m(lg__m(lg__mac_class("NSMutableDictionary"), "alloc"), "init");
+    cls = lg__mac_class("LoguiaAccessibilityElement");
+    for (i = 0; i < count; i++) {
+        lg__mac_ax_row *row = &lg__mac_ax.rows[i];
+        int parent = nodes[i].parent;
+        row->child = row->next = -1;
+        row->parent = parent;
+        row->element = NULL;
+        if (nodes[i].state & LG_ACCESS_HIDDEN || (parent >= 0 && !lg__mac_ax.rows[parent].element)) continue;
+        {
+            id key = lg__mac_ax_key_for(nodes[i].id), element = lg__m1(old, "objectForKey:", key);
+            if (lg__m1(next, "objectForKey:", key)) continue;   /* the first of two identical widget IDs wins */
+            if (!element) {
+                element = lg__m(lg__m(cls, "alloc"), "init");
+                if (!element) continue;
+                objc_setAssociatedObject(element, &lg__mac_ax_key, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                lg__mv(element, "autorelease");
+                layout = 1;
+            }
+            row->element = element;
+            lg__mac_ax_put(next, key, element);
+        }
+    }
+    lg__mac_ax.first = -1;
+    for (i = count - 1; i >= 0; i--) {
+        lg__mac_ax_row *row = &lg__mac_ax.rows[i];
+        int *head;
+        if (!row->element) continue;
+        head = row->parent < 0 ? &lg__mac_ax.first : &lg__mac_ax.rows[row->parent].child;
+        row->next = *head;
+        *head = i;
+    }
+    layout |= lg__mac_count(old) != lg__mac_count(next);
+    lg__mac_ax.count = count;
+    lg__mac_ax.elements = next;
+    focus = lg_access_focus();
+    after = focus >= 0 && focus < count ? lg__mac_ax.rows[focus].element : NULL;
+    lg__mac_ax.focus = after ? focus : -1;
+    for (i = 0; i < count; i++) {
+        const lg_access_node *n = &nodes[i];
+        id element = lg__mac_ax.rows[i].element;
+        if (!element || (n->changes & LG_ACCESS_NEW)) continue;
+        if (n->changes & (LG_ACCESS_CHILDREN_CHANGED | LG_ACCESS_NAME_CHANGED | LG_ACCESS_DESCRIPTION_CHANGED)) layout = 1;
+        if (n->changes & (LG_ACCESS_VALUE_CHANGED | LG_ACCESS_TEXT_CHANGED | LG_ACCESS_STATE_CHANGED))
+            NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
+        if (n->changes & LG_ACCESS_CARET_MOVED)
+            NSAccessibilityPostNotification(element, NSAccessibilitySelectedTextChangedNotification);
+    }
+    if (layout) NSAccessibilityPostNotification(lg__mac.view, NSAccessibilityLayoutChangedNotification);
+    if (before != after) NSAccessibilityPostNotification(after ? after : lg__mac.view, NSAccessibilityFocusedUIElementChangedNotification);
+    lg__mv(old, "release");
+    lg__mac_ax_announce();
+}
+/* -------- src/window/cocoa.c */
 static int lg__mac_key(unsigned int code) {
     switch (code) {
     case 123: return LG_KEY_LEFT;       case 124: return LG_KEY_RIGHT;
@@ -8824,23 +9655,7 @@ static void lg__mac_draw(id self, SEL cmd, CGRect dirty) {
     CGDataProviderRelease(data);
     CGColorSpaceRelease(space);
 }
-static BOOL lg__mac_yes(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
-
 /* Input methods: the view takes part in the system's text input, so the composing word comes here */
-typedef struct { unsigned long location, length; } lg__mac_range;      /* NSRange */
-static const char *lg__mac_text(id s) {             /* an NSString or an NSAttributedString, as UTF-8 */
-    const char *t;
-    if (!s) return "";
-    if (((BOOL (*)(id, SEL, id))objc_msgSend)(s, sel_registerName("isKindOfClass:"), lg__mac_class("NSAttributedString"))) s = lg__m(s, "string");
-    t = s ? ((const char *(*)(id, SEL))objc_msgSend)(s, sel_registerName("UTF8String")) : 0;
-    return t ? t : "";
-}
-static int lg__mac_byte(const char *t, unsigned long u16) {   /* a place counted in UTF-16 units, as a byte offset */
-    const char *p = t, *e = t + strlen(t);
-    unsigned long n = 0;
-    while (p < e && n < u16) { unsigned int cp; p = lg__utf8(p, e, &cp); n += cp >= 0x10000 ? 2 : 1; }
-    return (int)(p - t);
-}
 static void lg__mac_insert(id self, SEL cmd, id text, lg__mac_range r) {
     const char *t = lg__mac_text(text), *e = t + strlen(t);
     (void)self; (void)cmd; (void)r;
@@ -8869,23 +9684,12 @@ static id lg__mac_no_attrs(id self, SEL cmd) { (void)self; (void)cmd; return lg_
 static id lg__mac_substring(id self, SEL cmd, lg__mac_range r, lg__mac_range *actual) { (void)self; (void)cmd; (void)r; (void)actual; return 0; }
 static unsigned long lg__mac_char_at(id self, SEL cmd, CGPoint p) { (void)self; (void)cmd; (void)p; return 0; }
 static void lg__mac_command(id self, SEL cmd, SEL what) { (void)self; (void)cmd; (void)what; }   /* keys reach Loguia on their own */
-static CGRect lg__mac_rect_call(id o, const char *sel, CGRect r, id arg, int with_arg) {
-#if defined(__x86_64__)
-    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend_stret)(o, sel_registerName(sel), r, arg);
-    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend_stret)(o, sel_registerName(sel), r);
-#else
-    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend)(o, sel_registerName(sel), r, arg);
-    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend)(o, sel_registerName(sel), r);
-#endif
-}
 /* where on the screen the caret is: the list of candidates opens there */
 static CGRect lg__mac_first_rect(id self, SEL cmd, lg__mac_range r, lg__mac_range *actual) {
     float x = 0, y = 0, w = 0, h = 0;
-    CGRect v;
     (void)self; (void)cmd; (void)r; (void)actual;
     lg_ime_rect(&x, &y, &w, &h);
-    v = lg__mac_rect_call(lg__mac.view, "convertRect:toView:", CGRectMake(x, y, w, h), 0, 1);
-    return lg__mac_rect_call(lg__mac.window, "convertRectToScreen:", v, 0, 0);
+    return lg__mac_screen_rect(CGRectMake(x, y, w, h));
 }
 static BOOL lg__mac_should_close(id self, SEL cmd, id sender) { (void)self; (void)cmd; (void)sender; lg__w.open = 0; return NO; }
 
@@ -8922,10 +9726,15 @@ static void lg__mac_event(id ev) {
     lg__w.idle = 3;
     if (mouse) {
         CGPoint at = ((CGPoint (*)(id, SEL))objc_msgSend)(ev, sel_registerName("locationInWindow"));
-        float y = (float)(lg__mac_bounds().size.height - at.y);
-        lg_input_mouse_pos((float)at.x, y);
-        if (y >= 0 || type == 2 || type == 4 || type == 26) {       /* a press on the title bar is not ours, a release always is */
-            if (type == 1 || type == 2) lg_input_mouse_button(0, type == 1);
+        int here;
+        at = lg__mac_view_point(at);
+        here = lg__m(ev, "window") == lg__mac.window && CGRectContainsPoint(lg__mac_bounds(), at);
+        if (!lg__mac_drag.active && lg__m(ev, "window") == lg__mac.window) lg_input_mouse_pos((float)at.x, (float)at.y);
+        if (here || type == 2 || type == 4 || type == 26) {       /* the title bar has its own pointer events */
+            if (!lg__mac_drag.active && (type == 1 || type == 2)) {
+                lg__mac_drag_mouse_down(type == 1 ? ev : NULL);
+                lg_input_mouse_button(0, type == 1);
+            }
             if (type == 3 || type == 4) lg_input_mouse_button(1, type == 3);
             if (type == 25 || type == 26) lg_input_mouse_button(2, type == 25);
         }
@@ -8959,23 +9768,24 @@ static void lg__mac_event(id ev) {
 }
 LGDEF int lg_window_open(const char *title, int width, int height) {
     Class view_class, delegate_class;
-    id delegate;
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);
+    memset(&lg__mac_drag, 0, sizeof lg__mac_drag);
+    lg__mac_ax_open();
     lg__mac.pool = lg__m(lg__m(lg__mac_class("NSAutoreleasePool"), "alloc"), "init");
     lg__mac.app = lg__m(lg__mac_class("NSApplication"), "sharedApplication");
-    if (!lg__mac.app) return 0;
+    if (!lg__mac.app) { lg_window_close(); return 0; }
     lg__mi(lg__mac.app, "setActivationPolicy:", 0);         /* an ordinary program with a Dock icon */
     view_class = objc_getClass("LoguiaView");
     if (!view_class) {
         view_class = objc_allocateClassPair(objc_getClass("NSView"), "LoguiaView", 0);
         class_addMethod(view_class, sel_registerName("drawRect:"), (IMP)lg__mac_draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
-        class_addMethod(view_class, sel_registerName("isFlipped"), (IMP)lg__mac_yes, "c@:");
-        class_addMethod(view_class, sel_registerName("acceptsFirstResponder"), (IMP)lg__mac_yes, "c@:");
+        class_addMethod(view_class, sel_registerName("isFlipped"), (IMP)lg__mac_yes, LG__MAC_BOOL "@:");
+        class_addMethod(view_class, sel_registerName("acceptsFirstResponder"), (IMP)lg__mac_yes, LG__MAC_BOOL "@:");
         class_addMethod(view_class, sel_registerName("insertText:replacementRange:"), (IMP)lg__mac_insert, "v@:@{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("setMarkedText:selectedRange:replacementRange:"), (IMP)lg__mac_set_marked, "v@:@{_NSRange=QQ}{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("unmarkText"), (IMP)lg__mac_unmark, "v@:");
-        class_addMethod(view_class, sel_registerName("hasMarkedText"), (IMP)lg__mac_has_marked, "c@:");
+        class_addMethod(view_class, sel_registerName("hasMarkedText"), (IMP)lg__mac_has_marked, LG__MAC_BOOL "@:");
         class_addMethod(view_class, sel_registerName("markedRange"), (IMP)lg__mac_marked_range, "{_NSRange=QQ}@:");
         class_addMethod(view_class, sel_registerName("selectedRange"), (IMP)lg__mac_selected_range, "{_NSRange=QQ}@:");
         class_addMethod(view_class, sel_registerName("validAttributesForMarkedText"), (IMP)lg__mac_no_attrs, "@@:");
@@ -8983,24 +9793,24 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
         class_addMethod(view_class, sel_registerName("characterIndexForPoint:"), (IMP)lg__mac_char_at, "Q@:{CGPoint=dd}");
         class_addMethod(view_class, sel_registerName("firstRectForCharacterRange:actualRange:"), (IMP)lg__mac_first_rect, "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("doCommandBySelector:"), (IMP)lg__mac_command, "v@::");
-        {
-            Protocol *text_input = objc_getProtocol("NSTextInputClient");
-            if (text_input) class_addProtocol(view_class, text_input);
-        }
+        lg__mac_protocol(view_class, "NSTextInputClient");
+        lg__mac_drag_methods(view_class);
+        lg__mac_ax_methods(view_class);
         objc_registerClassPair(view_class);
         delegate_class = objc_allocateClassPair(objc_getClass("NSObject"), "LoguiaDelegate", 0);
-        class_addMethod(delegate_class, sel_registerName("windowShouldClose:"), (IMP)lg__mac_should_close, "c@:@");
+        class_addMethod(delegate_class, sel_registerName("windowShouldClose:"), (IMP)lg__mac_should_close, LG__MAC_BOOL "@:@");
         objc_registerClassPair(delegate_class);
     }
     lg__mac.window = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         lg__m(lg__mac_class("NSWindow"), "alloc"), sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         CGRectMake(0, 0, width, height), lg__fixed_size ? 7ul : 15ul /* title, close, minimise, resize */, 2ul, NO);
-    if (!lg__mac.window) return 0;
+    if (!lg__mac.window) { lg_window_close(); return 0; }
     lg__mac.view = lg__m(lg__m((id)view_class, "alloc"), "init");
-    delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
+    lg__mac.delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
     lg__m1(lg__mac.window, "setTitle:", lg__mac_string(title));
     lg__m1(lg__mac.window, "setContentView:", lg__mac.view);
-    lg__m1(lg__mac.window, "setDelegate:", delegate);
+    lg__mv1(lg__mac.window, "setDelegate:", lg__mac.delegate);
+    lg__mac_drag_register();
     lg__mi(lg__mac.window, "setAcceptsMouseMovedEvents:", 1);
     lg__mi(lg__mac.window, "setReleasedWhenClosed:", 0);
     lg__m(lg__mac.window, "center");
@@ -9037,6 +9847,8 @@ LGDEF int lg_window_begin_frame(void) {
         if (lg__w.idle > 0) break;
     }
     lg__mac_measure();
+    lg__mac_ax_prepare();
+    lg__mac_drag_before_frame();
     now = CFAbsoluteTimeGetCurrent();
     lg__w_begin((float)(now - lg__mac.last));
     lg__mac.last = now;
@@ -9044,11 +9856,22 @@ LGDEF int lg_window_begin_frame(void) {
 }
 LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     lg__w_draw(background_rgba, 0);
-    lg__m(lg__mac.view, "display");
+    lg__mac_ax_frame();
+    lg__mv(lg__mac.view, "display");
+    lg__mac_drag_start();
 }
 LGDEF void lg_window_close(void) {
-    if (lg__mac.window) lg__m(lg__mac.window, "close");
-    if (lg__mac.pool) lg__m(lg__mac.pool, "drain");
+    lg__w.open = 0;
+    lg__mac_drag.active = 0;
+    lg__mac_drag_mouse_down(NULL);
+    lg__mac_ax_close();
+    lg__mv(lg__mac.view, "unregisterDraggedTypes");
+    lg__mv1(lg__mac.window, "setDelegate:", NULL);
+    lg__mv(lg__mac.window, "close");
+    lg__mv(lg__mac.window, "release");
+    lg__mv(lg__mac.view, "release");
+    lg__mv(lg__mac.delegate, "release");
+    lg__mv(lg__mac.pool, "drain");
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);

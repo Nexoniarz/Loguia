@@ -1,28 +1,3 @@
-/* ---------------------------------------------------------------- macOS (Cocoa, called through the Objective-C runtime, so this stays C) */
-#include <objc/objc.h>
-#include <objc/runtime.h>
-#include <objc/message.h>
-#include <CoreGraphics/CoreGraphics.h>
-
-extern id NSDefaultRunLoopMode, NSPasteboardTypeString;
-
-static struct { id app, window, view, pool; double last; } lg__mac;
-
-/* [object message] with nothing, one object or one number as the argument */
-static id lg__m(id o, const char *sel) { return ((id (*)(id, SEL))objc_msgSend)(o, sel_registerName(sel)); }
-static id lg__m1(id o, const char *sel, id a) { return ((id (*)(id, SEL, id))objc_msgSend)(o, sel_registerName(sel), a); }
-static void lg__mi(id o, const char *sel, long a) { ((void (*)(id, SEL, long))objc_msgSend)(o, sel_registerName(sel), a); }
-static id lg__mac_class(const char *name) { return (id)objc_getClass(name); }
-static id lg__mac_string(const char *text) {
-    return ((id (*)(id, SEL, const char *))objc_msgSend)(lg__mac_class("NSString"), sel_registerName("stringWithUTF8String:"), text);
-}
-static CGRect lg__mac_bounds(void) {
-#if defined(__x86_64__)
-    return ((CGRect (*)(id, SEL))objc_msgSend_stret)(lg__mac.view, sel_registerName("bounds"));
-#else
-    return ((CGRect (*)(id, SEL))objc_msgSend)(lg__mac.view, sel_registerName("bounds"));
-#endif
-}
 static int lg__mac_key(unsigned int code) {
     switch (code) {
     case 123: return LG_KEY_LEFT;       case 124: return LG_KEY_RIGHT;
@@ -58,23 +33,7 @@ static void lg__mac_draw(id self, SEL cmd, CGRect dirty) {
     CGDataProviderRelease(data);
     CGColorSpaceRelease(space);
 }
-static BOOL lg__mac_yes(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
-
 /* Input methods: the view takes part in the system's text input, so the composing word comes here */
-typedef struct { unsigned long location, length; } lg__mac_range;      /* NSRange */
-static const char *lg__mac_text(id s) {             /* an NSString or an NSAttributedString, as UTF-8 */
-    const char *t;
-    if (!s) return "";
-    if (((BOOL (*)(id, SEL, id))objc_msgSend)(s, sel_registerName("isKindOfClass:"), lg__mac_class("NSAttributedString"))) s = lg__m(s, "string");
-    t = s ? ((const char *(*)(id, SEL))objc_msgSend)(s, sel_registerName("UTF8String")) : 0;
-    return t ? t : "";
-}
-static int lg__mac_byte(const char *t, unsigned long u16) {   /* a place counted in UTF-16 units, as a byte offset */
-    const char *p = t, *e = t + strlen(t);
-    unsigned long n = 0;
-    while (p < e && n < u16) { unsigned int cp; p = lg__utf8(p, e, &cp); n += cp >= 0x10000 ? 2 : 1; }
-    return (int)(p - t);
-}
 static void lg__mac_insert(id self, SEL cmd, id text, lg__mac_range r) {
     const char *t = lg__mac_text(text), *e = t + strlen(t);
     (void)self; (void)cmd; (void)r;
@@ -103,23 +62,12 @@ static id lg__mac_no_attrs(id self, SEL cmd) { (void)self; (void)cmd; return lg_
 static id lg__mac_substring(id self, SEL cmd, lg__mac_range r, lg__mac_range *actual) { (void)self; (void)cmd; (void)r; (void)actual; return 0; }
 static unsigned long lg__mac_char_at(id self, SEL cmd, CGPoint p) { (void)self; (void)cmd; (void)p; return 0; }
 static void lg__mac_command(id self, SEL cmd, SEL what) { (void)self; (void)cmd; (void)what; }   /* keys reach Loguia on their own */
-static CGRect lg__mac_rect_call(id o, const char *sel, CGRect r, id arg, int with_arg) {
-#if defined(__x86_64__)
-    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend_stret)(o, sel_registerName(sel), r, arg);
-    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend_stret)(o, sel_registerName(sel), r);
-#else
-    if (with_arg) return ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend)(o, sel_registerName(sel), r, arg);
-    return ((CGRect (*)(id, SEL, CGRect))objc_msgSend)(o, sel_registerName(sel), r);
-#endif
-}
 /* where on the screen the caret is: the list of candidates opens there */
 static CGRect lg__mac_first_rect(id self, SEL cmd, lg__mac_range r, lg__mac_range *actual) {
     float x = 0, y = 0, w = 0, h = 0;
-    CGRect v;
     (void)self; (void)cmd; (void)r; (void)actual;
     lg_ime_rect(&x, &y, &w, &h);
-    v = lg__mac_rect_call(lg__mac.view, "convertRect:toView:", CGRectMake(x, y, w, h), 0, 1);
-    return lg__mac_rect_call(lg__mac.window, "convertRectToScreen:", v, 0, 0);
+    return lg__mac_screen_rect(CGRectMake(x, y, w, h));
 }
 static BOOL lg__mac_should_close(id self, SEL cmd, id sender) { (void)self; (void)cmd; (void)sender; lg__w.open = 0; return NO; }
 
@@ -156,10 +104,15 @@ static void lg__mac_event(id ev) {
     lg__w.idle = 3;
     if (mouse) {
         CGPoint at = ((CGPoint (*)(id, SEL))objc_msgSend)(ev, sel_registerName("locationInWindow"));
-        float y = (float)(lg__mac_bounds().size.height - at.y);
-        lg_input_mouse_pos((float)at.x, y);
-        if (y >= 0 || type == 2 || type == 4 || type == 26) {       /* a press on the title bar is not ours, a release always is */
-            if (type == 1 || type == 2) lg_input_mouse_button(0, type == 1);
+        int here;
+        at = lg__mac_view_point(at);
+        here = lg__m(ev, "window") == lg__mac.window && CGRectContainsPoint(lg__mac_bounds(), at);
+        if (!lg__mac_drag.active && lg__m(ev, "window") == lg__mac.window) lg_input_mouse_pos((float)at.x, (float)at.y);
+        if (here || type == 2 || type == 4 || type == 26) {       /* the title bar has its own pointer events */
+            if (!lg__mac_drag.active && (type == 1 || type == 2)) {
+                lg__mac_drag_mouse_down(type == 1 ? ev : NULL);
+                lg_input_mouse_button(0, type == 1);
+            }
             if (type == 3 || type == 4) lg_input_mouse_button(1, type == 3);
             if (type == 25 || type == 26) lg_input_mouse_button(2, type == 25);
         }
@@ -193,23 +146,24 @@ static void lg__mac_event(id ev) {
 }
 LGDEF int lg_window_open(const char *title, int width, int height) {
     Class view_class, delegate_class;
-    id delegate;
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);
+    memset(&lg__mac_drag, 0, sizeof lg__mac_drag);
+    lg__mac_ax_open();
     lg__mac.pool = lg__m(lg__m(lg__mac_class("NSAutoreleasePool"), "alloc"), "init");
     lg__mac.app = lg__m(lg__mac_class("NSApplication"), "sharedApplication");
-    if (!lg__mac.app) return 0;
+    if (!lg__mac.app) { lg_window_close(); return 0; }
     lg__mi(lg__mac.app, "setActivationPolicy:", 0);         /* an ordinary program with a Dock icon */
     view_class = objc_getClass("LoguiaView");
     if (!view_class) {
         view_class = objc_allocateClassPair(objc_getClass("NSView"), "LoguiaView", 0);
         class_addMethod(view_class, sel_registerName("drawRect:"), (IMP)lg__mac_draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
-        class_addMethod(view_class, sel_registerName("isFlipped"), (IMP)lg__mac_yes, "c@:");
-        class_addMethod(view_class, sel_registerName("acceptsFirstResponder"), (IMP)lg__mac_yes, "c@:");
+        class_addMethod(view_class, sel_registerName("isFlipped"), (IMP)lg__mac_yes, LG__MAC_BOOL "@:");
+        class_addMethod(view_class, sel_registerName("acceptsFirstResponder"), (IMP)lg__mac_yes, LG__MAC_BOOL "@:");
         class_addMethod(view_class, sel_registerName("insertText:replacementRange:"), (IMP)lg__mac_insert, "v@:@{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("setMarkedText:selectedRange:replacementRange:"), (IMP)lg__mac_set_marked, "v@:@{_NSRange=QQ}{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("unmarkText"), (IMP)lg__mac_unmark, "v@:");
-        class_addMethod(view_class, sel_registerName("hasMarkedText"), (IMP)lg__mac_has_marked, "c@:");
+        class_addMethod(view_class, sel_registerName("hasMarkedText"), (IMP)lg__mac_has_marked, LG__MAC_BOOL "@:");
         class_addMethod(view_class, sel_registerName("markedRange"), (IMP)lg__mac_marked_range, "{_NSRange=QQ}@:");
         class_addMethod(view_class, sel_registerName("selectedRange"), (IMP)lg__mac_selected_range, "{_NSRange=QQ}@:");
         class_addMethod(view_class, sel_registerName("validAttributesForMarkedText"), (IMP)lg__mac_no_attrs, "@@:");
@@ -217,24 +171,24 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
         class_addMethod(view_class, sel_registerName("characterIndexForPoint:"), (IMP)lg__mac_char_at, "Q@:{CGPoint=dd}");
         class_addMethod(view_class, sel_registerName("firstRectForCharacterRange:actualRange:"), (IMP)lg__mac_first_rect, "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}");
         class_addMethod(view_class, sel_registerName("doCommandBySelector:"), (IMP)lg__mac_command, "v@::");
-        {
-            Protocol *text_input = objc_getProtocol("NSTextInputClient");
-            if (text_input) class_addProtocol(view_class, text_input);
-        }
+        lg__mac_protocol(view_class, "NSTextInputClient");
+        lg__mac_drag_methods(view_class);
+        lg__mac_ax_methods(view_class);
         objc_registerClassPair(view_class);
         delegate_class = objc_allocateClassPair(objc_getClass("NSObject"), "LoguiaDelegate", 0);
-        class_addMethod(delegate_class, sel_registerName("windowShouldClose:"), (IMP)lg__mac_should_close, "c@:@");
+        class_addMethod(delegate_class, sel_registerName("windowShouldClose:"), (IMP)lg__mac_should_close, LG__MAC_BOOL "@:@");
         objc_registerClassPair(delegate_class);
     }
     lg__mac.window = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         lg__m(lg__mac_class("NSWindow"), "alloc"), sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         CGRectMake(0, 0, width, height), lg__fixed_size ? 7ul : 15ul /* title, close, minimise, resize */, 2ul, NO);
-    if (!lg__mac.window) return 0;
+    if (!lg__mac.window) { lg_window_close(); return 0; }
     lg__mac.view = lg__m(lg__m((id)view_class, "alloc"), "init");
-    delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
+    lg__mac.delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
     lg__m1(lg__mac.window, "setTitle:", lg__mac_string(title));
     lg__m1(lg__mac.window, "setContentView:", lg__mac.view);
-    lg__m1(lg__mac.window, "setDelegate:", delegate);
+    lg__mv1(lg__mac.window, "setDelegate:", lg__mac.delegate);
+    lg__mac_drag_register();
     lg__mi(lg__mac.window, "setAcceptsMouseMovedEvents:", 1);
     lg__mi(lg__mac.window, "setReleasedWhenClosed:", 0);
     lg__m(lg__mac.window, "center");
@@ -271,6 +225,8 @@ LGDEF int lg_window_begin_frame(void) {
         if (lg__w.idle > 0) break;
     }
     lg__mac_measure();
+    lg__mac_ax_prepare();
+    lg__mac_drag_before_frame();
     now = CFAbsoluteTimeGetCurrent();
     lg__w_begin((float)(now - lg__mac.last));
     lg__mac.last = now;
@@ -278,11 +234,22 @@ LGDEF int lg_window_begin_frame(void) {
 }
 LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     lg__w_draw(background_rgba, 0);
-    lg__m(lg__mac.view, "display");
+    lg__mac_ax_frame();
+    lg__mv(lg__mac.view, "display");
+    lg__mac_drag_start();
 }
 LGDEF void lg_window_close(void) {
-    if (lg__mac.window) lg__m(lg__mac.window, "close");
-    if (lg__mac.pool) lg__m(lg__mac.pool, "drain");
+    lg__w.open = 0;
+    lg__mac_drag.active = 0;
+    lg__mac_drag_mouse_down(NULL);
+    lg__mac_ax_close();
+    lg__mv(lg__mac.view, "unregisterDraggedTypes");
+    lg__mv1(lg__mac.window, "setDelegate:", NULL);
+    lg__mv(lg__mac.window, "close");
+    lg__mv(lg__mac.window, "release");
+    lg__mv(lg__mac.view, "release");
+    lg__mv(lg__mac.delegate, "release");
+    lg__mv(lg__mac.pool, "drain");
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);

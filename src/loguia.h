@@ -43,8 +43,8 @@
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
        button, a check box, a text field ...), its name, value, state and place on the screen.
-       lg_access_nodes() returns it; the AT-SPI module hands it to screen readers, and anything
-       else (a test, a bridge to another system) can read it too. lg_access_do() lets them press,
+       lg_access_nodes() returns it. The native window hands it to screen readers through
+       AT-SPI on Linux and BSD or NSAccessibility on macOS. lg_access_do() lets them press,
        focus, set values and text. lg_announce() says something out loud. Widgets you draw
        yourself describe themselves with lg_access_item() or lg_access_add().
        lg_style_high_contrast() and lg_set_reduced_motion() are for people who need them.
@@ -176,6 +176,9 @@ extern "C" {
 #if defined(_WIN32)
 #include "window/win32.c"
 #elif defined(__APPLE__)
+#include "window/cocoa_runtime.h"
+#include "window/cocoa_drag.c"
+#include "window/cocoa_access.c"
 #include "window/cocoa.c"
 #else
 #include "window/unix.c"

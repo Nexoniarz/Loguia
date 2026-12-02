@@ -40,8 +40,8 @@ What is not there yet, so you can decide honestly:
 
 | | Loguia now | Coming |
 |---|---|---|
-| Screen readers | Linux and BSD (AT-SPI: Orca and others) | Windows (UI Automation), macOS (NSAccessibility) |
-| Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE) | macOS |
+| Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility) | Windows (UI Automation) |
+| Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) | |
 | Text | left to right, any script a font has, every input method | right-to-left (Arabic, Hebrew) and shaping of joined scripts |
 | Drawing | software, OpenGL 1.1 | Vulkan, Metal, Direct3D through painters of your own today |
 | Native look | its own looks and style packs | |
@@ -194,11 +194,11 @@ if (lg_begin_drop()) {
 }
 ```
 
-With `LOGUIA_WINDOW`, the same code drags between programs in each system's standard way: drop files from a file manager into your program, or drag a row out of it into a text editor. On X11 this is XDND, and on Wayland the data device of the compositor; both are tested against GTK in both directions, and a drag can leave the window and come back. On Windows it is OLE (files come as the usual list of paths, texts as Unicode), with nothing more to link than before. macOS follows. A drag can be a copy or a move, Escape lets go of it, and a widget that was dragged is never also clicked. With window code of your own, `lg_input_drag_enter`, `lg_drop_wanted` and `lg_input_drop` bring drags in, and `lg_drag_types`, `lg_drag_data` and `lg_drag_outside_done` take them out.
+With `LOGUIA_WINDOW`, the same code drags between programs through XDND on X11, the compositor's data device on Wayland, OLE on Windows, or AppKit on macOS. On macOS, plain text uses the native string type, and files and links travel as URLs. Loguia apps can also exchange their own MIME types. A drag can be a copy or a move, and Escape cancels it. With window code of your own, `lg_input_drag_enter`, `lg_drop_wanted` and `lg_input_drop` bring drags in, and `lg_drag_types`, `lg_drag_data` and `lg_drag_outside_done` take them out.
 
 ### Accessibility
 
-Loguia programs work with screen readers. Every frame Loguia also builds a description of what is on the screen: what each widget is (button, check box, slider, text field, menu, tab, table cell, tree item ...), its name, value and state, where it is, and what changed since the last frame. With `LOGUIA_WINDOW` on Linux and BSD this goes to Orca and other screen readers through AT-SPI, and they can press buttons, flip check boxes, set sliders, type into fields, open menus and move focus. It costs nothing until the desktop says a screen reader is on (`LOGUIA_ACCESSIBILITY=1` in the environment joins anyway, `=0` never does).
+Loguia builds a description of each widget's role, name, value, state and location. With `LOGUIA_WINDOW`, Linux and BSD expose this tree through AT-SPI, and macOS exposes it through NSAccessibility. Screen readers can press buttons, toggle checkboxes, adjust sliders, edit text fields and move focus. The macOS bridge starts when VoiceOver or Switch Control is running, or when an accessibility client requests the tree. Set `LOGUIA_ACCESSIBILITY=1` to enable the bridge at startup or `LOGUIA_ACCESSIBILITY=0` to disable it.
 
 - **Names come from the labels you already wrote.** `lg_tooltip` text becomes the description; menu shortcuts are read out with their item.
 - **Your own widgets**: after drawing one, `lg_access_item(LG_ROLE_BUTTON, "Play", LG_ACCESS_FOCUSABLE)` describes it, `lg_access_value` gives a slider's numbers, `lg_access_add` describes a part at any place, and `lg_access_begin_group` / `lg_access_end_group` put parts inside one another.

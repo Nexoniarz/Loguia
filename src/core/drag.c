@@ -8,6 +8,7 @@ static void lg__drag_clear(void) {
     for (i = 0; i < c->drag.ntypes; i++) { LOGUIA_FREE(c->drag.types[i]); LOGUIA_FREE(c->drag.data[i]); }
     c->drag.ntypes = c->drag.on = c->drag.out = c->drag.deliver = c->drag.offering = 0;
     c->drag.source = 0;
+    c->drag.deliver_action = 0;
     c->drag.want = c->drag.wanted = -1;
 }
 static char *lg__drag_copy(const void *data, int size) {      /* with a 0 after it, so a text can be read as one */
@@ -128,7 +129,14 @@ LGDEF const lg_payload *lg_accept_drop(const char *type, int flags) {
     i = lg__drag_find(type);
     if (i < 0) return 0;
     action = (flags & LG_DROP_MOVE) && (c->drag.on == 2 || (c->drag.flags & LG_DRAG_MOVE)) ? LG_DROP_MOVE : LG_DROP_COPY;
-    if (c->drag.want < 0) { c->drag.want = i; c->drag.want_action = action; }
+    if (c->drag.deliver && c->drag.deliver_action) action = c->drag.deliver_action;
+    if (c->drag.want < 0) {
+        lg__rect r = c->drag.rect, clip = lg__clip();
+        float x = lg__max(r.x, clip.x), y = lg__max(r.y, clip.y);
+        c->drag.want = i;
+        c->drag.want_action = action;
+        c->drag.want_rect = lg__r(x, y, lg__min(r.x + r.w, clip.x + clip.w) - x, lg__min(r.y + r.h, clip.y + clip.h) - y);
+    }
     memset(p, 0, sizeof *p);
     p->type = c->drag.types[i];
     p->outside = c->drag.on == 2;
@@ -202,10 +210,10 @@ LGDEF const char *lg_drop_wanted(int *action) {
     if (action) *action = c->drag.wanted >= 0 ? c->drag.wanted_action : 0;
     return c->drag.on && c->drag.wanted >= 0 && c->drag.wanted < c->drag.ntypes ? c->drag.types[c->drag.wanted] : 0;
 }
-LGDEF void lg_input_drop(const char *type, const void *data, int size) {
+static int lg__input_drop(const char *type, const void *data, int size, int action) {
     lg__ctx *c = &lg__c;
     int i;
-    if (c->drag.on != 2) return;
+    if (c->drag.on != 2) return 0;
     i = type ? lg__drag_add_type(type) : -1;
     if (i >= 0 && data && size >= 0) {
         LOGUIA_FREE(c->drag.data[i]);
@@ -213,9 +221,12 @@ LGDEF void lg_input_drop(const char *type, const void *data, int size) {
         c->drag.size[i] = c->drag.data[i] ? size : 0;
     }
     c->drag.deliver = 1;
+    c->drag.deliver_action = action;
     c->drag.deliver_frame = c->frame;   /* it may come in the middle of a frame: the next whole one delivers it */
     c->again = 1;
+    return i >= 0 && c->drag.data[i] != NULL;
 }
+LGDEF void lg_input_drop(const char *type, const void *data, int size) { lg__input_drop(type, data, size, 0); }
 /* ---- for window code: a drag from here, out to other programs */
 LGDEF int lg_drag_types(const char **types, int max) {
     lg__ctx *c = &lg__c;
