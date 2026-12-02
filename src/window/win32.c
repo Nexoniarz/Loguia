@@ -1,6 +1,7 @@
 /* ---------------------------------------------------------------- Win32 */
 #include <windows.h>
 #include <imm.h>
+#include <ole2.h>
 
 /* the input method functions come from imm32.dll, loaded when the window opens: nothing more to link */
 typedef HIMC (WINAPI *lg__imm_get)(HWND);
@@ -8,10 +9,33 @@ typedef BOOL (WINAPI *lg__imm_release)(HWND, HIMC);
 typedef BOOL (WINAPI *lg__imm_comp)(HIMC, LPCOMPOSITIONFORM);
 typedef BOOL (WINAPI *lg__imm_cand)(HIMC, LPCANDIDATEFORM);
 
+/* drag and drop is OLE's, from ole32.dll and shell32.dll, loaded when the window opens */
+typedef HRESULT (WINAPI *lg__ole_init)(LPVOID);
+typedef void (WINAPI *lg__ole_uninit)(void);
+typedef HRESULT (WINAPI *lg__ole_register)(HWND, IDropTarget *);
+typedef HRESULT (WINAPI *lg__ole_revoke)(HWND);
+typedef HRESULT (WINAPI *lg__ole_dodrag)(IDataObject *, IDropSource *, DWORD, DWORD *);
+typedef void (WINAPI *lg__ole_release)(STGMEDIUM *);
+typedef void (WINAPI *lg__ole_free)(LPVOID);
+typedef UINT (WINAPI *lg__shell_files)(HDROP, UINT, LPWSTR, UINT);
+typedef HRESULT (WINAPI *lg__shell_enum)(UINT, const FORMATETC *, IEnumFORMATETC **);
+
 static struct {
     HWND hwnd; DWORD last; unsigned int high;
     HMODULE imm; lg__imm_get get; lg__imm_release release; lg__imm_comp comp; lg__imm_cand cand;
     POINT spot;
+    /* drag and drop */
+    HMODULE ole, shell;
+    int ole_on;
+    lg__ole_uninit uninit; lg__ole_revoke revoke; lg__ole_dodrag dodrag; lg__ole_release release_medium; lg__ole_free task_free;
+    lg__shell_files files; lg__shell_enum enum_formats;
+    IDataObject *in;                /* another program's drag over us */
+    CLIPFORMAT in_cf[LOGUIA_DRAG_TYPES];        /* the format each type we told Loguia about is in ... */
+    char in_name[LOGUIA_DRAG_TYPES][64];        /* ... and the type's name */
+    int nin, self, self_drop;       /* self: our own drag, back over us; self_drop: let go there */
+    POINT self_at;
+    int dragging;                   /* our drag is out (DoDragDrop runs) */
+    void *own_data;                 /* its data object: when it comes back over us, it is ours */
 } lg__w32;
 
 /* the input method's window and its list of candidates go where the caret is */
@@ -35,6 +59,425 @@ static void lg__w32_ime(void) {
     cand.rcArea.right = at.x + (LONG)(w * lg__w.scale) + 1; cand.rcArea.bottom = at.y + (LONG)(h * lg__w.scale);
     lg__w32.cand(ctx, &cand);
     lg__w32.release(lg__w32.hwnd, ctx);
+}
+
+
+/* ---- drag and drop (OLE). Loguia's own COM objects are plain structs with a table of
+   functions first, laid out as COM lays them out, so this stays C (and compiles as C++). */
+static const GUID lg__iid_unknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID lg__iid_drop_target = {0x00000122, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID lg__iid_drop_source = {0x00000121, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID lg__iid_data_object = {0x0000010E, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+/* calling other programs' objects: in C through their table, in C++ as methods */
+#ifdef __cplusplus
+#define LG__CALL(o, f) (o)->f(
+#define LG__CALL0(o, f) (o)->f(
+#else
+#define LG__CALL(o, f) (o)->lpVtbl->f(o,
+#define LG__CALL0(o, f) (o)->lpVtbl->f(o
+#endif
+
+typedef struct lg__unk { const void *vtbl; } lg__unk;
+static ULONG STDMETHODCALLTYPE lg__com_ref(lg__unk *self) { (void)self; return 1; }     /* they live as long as the window */
+#ifdef __cplusplus
+#define LG__IID(r) (&(r))               /* REFIID is a reference in C++, a pointer in C */
+#else
+#define LG__IID(r) (r)
+#endif
+static int lg__com_is(REFIID riid, const GUID *own) {
+    return !memcmp(LG__IID(riid), &lg__iid_unknown, sizeof(GUID)) || !memcmp(LG__IID(riid), own, sizeof(GUID));
+}
+
+/* text: UTF-8 <-> UTF-16 */
+static char *lg__w32_utf8(const wchar_t *w, int *size) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0);
+    char *p = n > 0 ? (char *)LOGUIA_MALLOC((size_t)n) : 0;
+    if (!p) { if (size) *size = 0; return 0; }
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, p, n, 0, 0);
+    if (size) *size = n - 1;
+    return p;
+}
+static HGLOBAL lg__w32_wide(const char *s, int size) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, size, 0, 0);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, ((SIZE_T)n + 1) * sizeof(wchar_t));
+    if (h) { MultiByteToWideChar(CP_UTF8, 0, s, size, (wchar_t *)GlobalLock(h), n); GlobalUnlock(h); }
+    return h;
+}
+/* files: Windows hands them over as a list of paths (CF_HDROP), Loguia's programs as
+   file:// addresses, one per line (text/uri-list) */
+static char *lg__w32_paths_to_uris(HDROP drop, int *size) {
+    UINT i, n = lg__w32.files ? lg__w32.files(drop, 0xFFFFFFFF, 0, 0) : 0;
+    char *out = 0;
+    size_t len = 0, cap = 0;
+    for (i = 0; i < n; i++) {
+        wchar_t path[1024];
+        char *u8;
+        const unsigned char *p;
+        int k;
+        if (!lg__w32.files(drop, i, path, 1024)) continue;
+        u8 = lg__w32_utf8(path, &k);
+        if (!u8) continue;
+        if (len + (size_t)k * 3 + 16 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(out, cap = (len + (size_t)k * 3 + 16) * 2);
+            if (!more) { LOGUIA_FREE(u8); break; }
+            out = more;
+        }
+        memcpy(out + len, "file:///", 8); len += 8;
+        for (p = (const unsigned char *)u8; *p; p++) {
+            unsigned char c = *p == '\\' ? '/' : *p;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/:-._~", c)) out[len++] = (char)c;
+            else { out[len++] = '%'; out[len++] = "0123456789ABCDEF"[c >> 4]; out[len++] = "0123456789ABCDEF"[c & 15]; }
+        }
+        out[len++] = '\r'; out[len++] = '\n';
+        LOGUIA_FREE(u8);
+    }
+    if (out) out[len] = 0;
+    *size = (int)len;
+    return out;
+}
+static int lg__w32_hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+static HGLOBAL lg__w32_uris_to_paths(const char *uris, int size) {
+    /* DROPFILES: where the names start, a point, two flags; then the names, wide, each ended by 0, and a last 0 */
+    struct { DWORD files; POINT pt; BOOL nc, wide; } head;
+    char *paths = (char *)LOGUIA_MALLOC((size_t)size + 2), *q = paths;
+    const char *p = uris, *end = uris + size;
+    HGLOBAL h;
+    int n;
+    if (!paths) return 0;
+    while (p < end) {
+        const char *e = p;
+        while (e < end && *e != '\r' && *e != '\n') e++;
+        if (e - p > 8 && !strncmp(p, "file:///", 8)) {
+            for (p += 8; p < e; p++) {
+                int a, b;
+                if (*p == '%' && e - p >= 3 && (a = lg__w32_hex(p[1])) >= 0 && (b = lg__w32_hex(p[2])) >= 0) { *q++ = (char)(a * 16 + b); p += 2; }
+                else *q++ = *p == '/' ? '\\' : *p;
+            }
+            *q++ = 0;
+        }
+        p = e;
+        while (p < end && (*p == '\r' || *p == '\n')) p++;
+    }
+    *q++ = 0;
+    n = MultiByteToWideChar(CP_UTF8, 0, paths, (int)(q - paths), 0, 0);
+    h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof head + ((SIZE_T)n + 1) * sizeof(wchar_t));
+    if (h) {
+        char *dst = (char *)GlobalLock(h);
+        memset(&head, 0, sizeof head);
+        head.files = sizeof head;
+        head.wide = TRUE;
+        memcpy(dst, &head, sizeof head);
+        MultiByteToWideChar(CP_UTF8, 0, paths, (int)(q - paths), (wchar_t *)(dst + sizeof head), n);
+        GlobalUnlock(h);
+    }
+    LOGUIA_FREE(paths);
+    return h;
+}
+/* the clipboard format a Loguia type travels as on Windows */
+static CLIPFORMAT lg__w32_format(const char *type) {
+    if (!strcmp(type, "text/plain")) return CF_UNICODETEXT;
+    if (!strcmp(type, "text/uri-list")) return CF_HDROP;
+    return (CLIPFORMAT)RegisterClipboardFormatA(type);
+}
+
+/* ---- in: another program's drag */
+static void lg__w32_at(POINTL pt) {
+    POINT p;
+    p.x = pt.x; p.y = pt.y;
+    ScreenToClient(lg__w32.hwnd, &p);
+    lg_input_mouse_pos((float)p.x / lg__w.scale, (float)p.y / lg__w.scale);
+    lg__w.idle = 3;
+}
+static DWORD lg__w32_effect(DWORD allowed) {
+    int action = 0;
+    if (!lg_drop_wanted(&action)) return DROPEFFECT_NONE;
+    if (action == LG_DROP_MOVE && (allowed & DROPEFFECT_MOVE)) return DROPEFFECT_MOVE;
+    return allowed & DROPEFFECT_COPY ? DROPEFFECT_COPY : allowed & DROPEFFECT_MOVE;
+}
+static void lg__w32_add_type(CLIPFORMAT cf) {
+    char name[64];
+    int i;
+    if (lg__w32.nin >= LOGUIA_DRAG_TYPES) return;
+    if (cf == CF_HDROP) strcpy(name, "text/uri-list");
+    else if (cf == CF_UNICODETEXT || cf == CF_TEXT) strcpy(name, "text/plain");
+    else if (cf < 0xC000 || GetClipboardFormatNameA(cf, name, (int)sizeof name) <= 0 || !strchr(name, '/')) return;    /* only MIME types someone registered */
+    for (i = 0; i < lg__w32.nin; i++)
+        if (!strcmp(lg__w32.in_name[i], name)) { if (cf == CF_UNICODETEXT || cf == CF_HDROP) lg__w32.in_cf[i] = cf; return; }   /* the better of two */
+    memcpy(lg__w32.in_name[lg__w32.nin], name, sizeof name);
+    lg__w32.in_cf[lg__w32.nin++] = cf;
+}
+static HRESULT STDMETHODCALLTYPE lg__dt_query(lg__unk *self, REFIID riid, void **out) {
+    if (!lg__com_is(riid, &lg__iid_drop_target)) { *out = 0; return E_NOINTERFACE; }
+    *out = self;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__dt_enter(lg__unk *self, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect) {
+    const char *names[LOGUIA_DRAG_TYPES];
+    IEnumFORMATETC *e = 0;
+    FORMATETC f;
+    int i;
+    (void)self; (void)keys;
+    lg__w32.nin = 0;
+    lg__w32.self = lg__w32.own_data && (void *)data == lg__w32.own_data;
+    lg__w32_at(pt);
+    if (lg__w32.self) {                 /* our own drag, back over the window */
+        *effect = lg_drag_allows_move() ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+        return S_OK;
+    }
+    if (LG__CALL(data, EnumFormatEtc) DATADIR_GET, &e) == S_OK && e) {
+        ULONG got = 0;
+        while (LG__CALL(e, Next) 1, &f, &got) == S_OK && got == 1) {
+            if (f.ptd && lg__w32.task_free) lg__w32.task_free(f.ptd);
+            if (f.tymed & TYMED_HGLOBAL) lg__w32_add_type(f.cfFormat);
+        }
+        LG__CALL0(e, Release));
+    } else {                            /* it does not list them: ask for the usual two */
+        static const CLIPFORMAT usual[2] = { CF_HDROP, CF_UNICODETEXT };
+        for (i = 0; i < 2; i++) {
+            memset(&f, 0, sizeof f);
+            f.cfFormat = usual[i]; f.dwAspect = DVASPECT_CONTENT; f.lindex = -1; f.tymed = TYMED_HGLOBAL;
+            if (LG__CALL(data, QueryGetData) &f) == S_OK) lg__w32_add_type(usual[i]);
+        }
+    }
+    LG__CALL0(data, AddRef));
+    lg__w32.in = data;
+    for (i = 0; i < lg__w32.nin; i++) names[i] = lg__w32.in_name[i];
+    lg_input_drag_enter(names, lg__w32.nin);
+    *effect = DROPEFFECT_NONE;          /* the next frame says where it may go */
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__dt_over(lg__unk *self, DWORD keys, POINTL pt, DWORD *effect) {
+    (void)self; (void)keys;
+    lg__w32_at(pt);
+    if (lg__w32.self) { *effect = lg_drag_allows_move() ? DROPEFFECT_MOVE : DROPEFFECT_COPY; return S_OK; }
+    *effect = lg__w32_effect(*effect);
+    return S_OK;
+}
+static void lg__w32_in_forget(void) {
+    if (lg__w32.in) LG__CALL0(lg__w32.in, Release));
+    lg__w32.in = 0;
+    lg__w32.nin = 0;
+}
+static HRESULT STDMETHODCALLTYPE lg__dt_leave(lg__unk *self) {
+    (void)self;
+    if (!lg__w32.self) lg_input_drag_leave();
+    lg__w32.self = 0;
+    lg__w32_in_forget();
+    lg__w.idle = 3;                     /* draw it without the drag */
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__dt_drop(lg__unk *self, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect) {
+    int action = 0, i, size = 0;
+    const char *want;
+    char *bytes = 0;
+    FORMATETC f;
+    STGMEDIUM m;
+    (void)self; (void)keys; (void)data;
+    lg__w32_at(pt);
+    if (lg__w32.self) {                 /* our own drag: Loguia's targets take it once DoDragDrop is over */
+        lg__w32.self_drop = 1;
+        lg__w32.self_at.x = pt.x; lg__w32.self_at.y = pt.y;
+        lg__w32.self = 0;
+        *effect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+    want = lg_drop_wanted(&action);
+    *effect = lg__w32_effect(*effect);
+    for (i = 0; want && i < lg__w32.nin; i++) {
+        if (strcmp(want, lg__w32.in_name[i])) continue;
+        memset(&f, 0, sizeof f);
+        f.cfFormat = lg__w32.in_cf[i]; f.dwAspect = DVASPECT_CONTENT; f.lindex = -1; f.tymed = TYMED_HGLOBAL;
+        memset(&m, 0, sizeof m);
+        if (!lg__w32.in || LG__CALL(lg__w32.in, GetData) &f, &m) != S_OK) break;
+        if (m.tymed == TYMED_HGLOBAL && m.hGlobal) {
+            void *p = GlobalLock(m.hGlobal);
+            if (p) {
+                if (f.cfFormat == CF_HDROP) bytes = lg__w32_paths_to_uris((HDROP)m.hGlobal, &size);
+                else if (f.cfFormat == CF_UNICODETEXT) bytes = lg__w32_utf8((const wchar_t *)p, &size);
+                else {
+                    size = (int)GlobalSize(m.hGlobal);
+                    if (f.cfFormat == CF_TEXT) size = (int)strlen((const char *)p);
+                    bytes = (char *)LOGUIA_MALLOC((size_t)size + 1);
+                    if (bytes) memcpy(bytes, p, (size_t)size);
+                }
+                GlobalUnlock(m.hGlobal);
+            }
+        }
+        if (lg__w32.release_medium) lg__w32.release_medium(&m);
+        break;
+    }
+    if (bytes) lg_input_drop(want, bytes, size);
+    else { lg_input_drag_leave(); *effect = DROPEFFECT_NONE; }
+    LOGUIA_FREE(bytes);
+    lg__w32_in_forget();
+    return S_OK;
+}
+static const struct {
+    HRESULT (STDMETHODCALLTYPE *query)(lg__unk *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *ref)(lg__unk *);
+    ULONG (STDMETHODCALLTYPE *unref)(lg__unk *);
+    HRESULT (STDMETHODCALLTYPE *enter)(lg__unk *, IDataObject *, DWORD, POINTL, DWORD *);
+    HRESULT (STDMETHODCALLTYPE *over)(lg__unk *, DWORD, POINTL, DWORD *);
+    HRESULT (STDMETHODCALLTYPE *leave)(lg__unk *);
+    HRESULT (STDMETHODCALLTYPE *drop)(lg__unk *, IDataObject *, DWORD, POINTL, DWORD *);
+} lg__w32_target_vtbl = { lg__dt_query, lg__com_ref, lg__com_ref, lg__dt_enter, lg__dt_over, lg__dt_leave, lg__dt_drop };
+static lg__unk lg__w32_target = { &lg__w32_target_vtbl };
+
+/* ---- out: our drag, to other programs. The data object answers with what Loguia offers. */
+static int lg__w32_offers(FORMATETC *out, int max) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    int n = lg_drag_types(types, LOGUIA_DRAG_TYPES), i, k = 0;
+    for (i = 0; i < n && k < max; i++) {
+        memset(&out[k], 0, sizeof out[k]);
+        out[k].cfFormat = lg__w32_format(types[i]); out[k].dwAspect = DVASPECT_CONTENT; out[k].lindex = -1; out[k].tymed = TYMED_HGLOBAL;
+        k++;
+        if (!strcmp(types[i], "text/uri-list") && k < max) {        /* also under its own name, for programs that look for that */
+            out[k] = out[k - 1];
+            out[k].cfFormat = (CLIPFORMAT)RegisterClipboardFormatA("text/uri-list");
+            k++;
+        }
+    }
+    return k;
+}
+static const char *lg__w32_type_of(CLIPFORMAT cf) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    int n = lg_drag_types(types, LOGUIA_DRAG_TYPES), i;
+    for (i = 0; i < n; i++) if (lg__w32_format(types[i]) == cf) return types[i];
+    if (cf == (CLIPFORMAT)RegisterClipboardFormatA("text/uri-list")) return "text/uri-list";
+    return 0;
+}
+static HRESULT STDMETHODCALLTYPE lg__do_query(lg__unk *self, REFIID riid, void **out) {
+    if (!lg__com_is(riid, &lg__iid_data_object)) { *out = 0; return E_NOINTERFACE; }
+    *out = self;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__do_get(lg__unk *self, FORMATETC *f, STGMEDIUM *m) {
+    const char *type = lg__w32_type_of(f->cfFormat);
+    const void *data;
+    int size = 0;
+    HGLOBAL h = 0;
+    (void)self;
+    if (!type || !(f->tymed & TYMED_HGLOBAL)) return DV_E_FORMATETC;
+    data = lg_drag_data(type, &size);
+    if (!data) return DV_E_FORMATETC;
+    if (f->cfFormat == CF_UNICODETEXT) h = lg__w32_wide((const char *)data, size);
+    else if (f->cfFormat == CF_HDROP) h = lg__w32_uris_to_paths((const char *)data, size);
+    else if ((h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)size + 1)) != 0) {
+        char *p = (char *)GlobalLock(h);
+        memcpy(p, data, (size_t)size);
+        p[size] = 0;
+        GlobalUnlock(h);
+    }
+    if (!h) return E_OUTOFMEMORY;
+    m->tymed = TYMED_HGLOBAL;
+    m->hGlobal = h;
+    m->pUnkForRelease = 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__do_get_here(lg__unk *self, FORMATETC *f, STGMEDIUM *m) { (void)self; (void)f; (void)m; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE lg__do_has(lg__unk *self, FORMATETC *f) {
+    (void)self;
+    return lg__w32_type_of(f->cfFormat) && (f->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE lg__do_canon(lg__unk *self, FORMATETC *in, FORMATETC *out) { (void)self; (void)in; out->ptd = 0; return DATA_S_SAMEFORMATETC; }
+static HRESULT STDMETHODCALLTYPE lg__do_set(lg__unk *self, FORMATETC *f, STGMEDIUM *m, BOOL release) { (void)self; (void)f; (void)m; (void)release; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE lg__do_enum(lg__unk *self, DWORD dir, IEnumFORMATETC **out) {
+    FORMATETC f[LOGUIA_DRAG_TYPES * 2];
+    (void)self;
+    *out = 0;
+    if (dir != DATADIR_GET || !lg__w32.enum_formats) return E_NOTIMPL;
+    return lg__w32.enum_formats((UINT)lg__w32_offers(f, LOGUIA_DRAG_TYPES * 2), f, out);
+}
+static HRESULT STDMETHODCALLTYPE lg__do_advise(lg__unk *self, FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c) { (void)self; (void)f; (void)a; (void)s; (void)c; return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT STDMETHODCALLTYPE lg__do_unadvise(lg__unk *self, DWORD c) { (void)self; (void)c; return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT STDMETHODCALLTYPE lg__do_enum_advise(lg__unk *self, IEnumSTATDATA **out) { (void)self; *out = 0; return OLE_E_ADVISENOTSUPPORTED; }
+static const struct {
+    HRESULT (STDMETHODCALLTYPE *query)(lg__unk *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *ref)(lg__unk *);
+    ULONG (STDMETHODCALLTYPE *unref)(lg__unk *);
+    HRESULT (STDMETHODCALLTYPE *get)(lg__unk *, FORMATETC *, STGMEDIUM *);
+    HRESULT (STDMETHODCALLTYPE *get_here)(lg__unk *, FORMATETC *, STGMEDIUM *);
+    HRESULT (STDMETHODCALLTYPE *has)(lg__unk *, FORMATETC *);
+    HRESULT (STDMETHODCALLTYPE *canon)(lg__unk *, FORMATETC *, FORMATETC *);
+    HRESULT (STDMETHODCALLTYPE *set)(lg__unk *, FORMATETC *, STGMEDIUM *, BOOL);
+    HRESULT (STDMETHODCALLTYPE *enumerate)(lg__unk *, DWORD, IEnumFORMATETC **);
+    HRESULT (STDMETHODCALLTYPE *advise)(lg__unk *, FORMATETC *, DWORD, IAdviseSink *, DWORD *);
+    HRESULT (STDMETHODCALLTYPE *unadvise)(lg__unk *, DWORD);
+    HRESULT (STDMETHODCALLTYPE *enum_advise)(lg__unk *, IEnumSTATDATA **);
+} lg__w32_data_vtbl = { lg__do_query, lg__com_ref, lg__com_ref, lg__do_get, lg__do_get_here, lg__do_has, lg__do_canon, lg__do_set,
+                        lg__do_enum, lg__do_advise, lg__do_unadvise, lg__do_enum_advise };
+static lg__unk lg__w32_data_obj = { &lg__w32_data_vtbl };
+
+static HRESULT STDMETHODCALLTYPE lg__ds_query(lg__unk *self, REFIID riid, void **out) {
+    if (!lg__com_is(riid, &lg__iid_drop_source)) { *out = 0; return E_NOINTERFACE; }
+    *out = self;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE lg__ds_continue(lg__unk *self, BOOL escape, DWORD keys) {
+    (void)self;
+    if (escape) return DRAGDROP_S_CANCEL;
+    return keys & MK_LBUTTON ? S_OK : DRAGDROP_S_DROP;
+}
+static HRESULT STDMETHODCALLTYPE lg__ds_feedback(lg__unk *self, DWORD effect) { (void)self; (void)effect; return DRAGDROP_S_USEDEFAULTCURSORS; }
+static const struct {
+    HRESULT (STDMETHODCALLTYPE *query)(lg__unk *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *ref)(lg__unk *);
+    ULONG (STDMETHODCALLTYPE *unref)(lg__unk *);
+    HRESULT (STDMETHODCALLTYPE *keep_going)(lg__unk *, BOOL, DWORD);
+    HRESULT (STDMETHODCALLTYPE *feedback)(lg__unk *, DWORD);
+} lg__w32_source_vtbl = { lg__ds_query, lg__com_ref, lg__com_ref, lg__ds_continue, lg__ds_feedback };
+static lg__unk lg__w32_source = { &lg__w32_source_vtbl };
+
+/* our drag left the window: Windows carries it from here (DoDragDrop returns once it is let go) */
+static void lg__w32_drag_out(void) {
+    DWORD effect = DROPEFFECT_NONE, allowed = DROPEFFECT_COPY | (lg_drag_allows_move() ? DROPEFFECT_MOVE : 0);
+    HRESULT r;
+    if (!lg__w32.ole_on || lg__w32.dragging || lg_drag_types(0, 0) == 0) return;
+    lg__w32.dragging = 1;
+    lg__w32.self_drop = 0;
+    lg__w32.own_data = &lg__w32_data_obj;
+    lg_drag_outside();
+    r = lg__w32.dodrag((IDataObject *)(void *)&lg__w32_data_obj, (IDropSource *)(void *)&lg__w32_source, allowed, &effect);
+    lg__w32.dragging = 0;
+    lg__w32.own_data = 0;
+    ReleaseCapture();
+    if (lg__w32.self_drop) {            /* let go over our own window: as if it never left */
+        POINT p = lg__w32.self_at;
+        ScreenToClient(lg__w32.hwnd, &p);
+        lg_drag_returned();
+        lg_input_mouse_pos((float)p.x / lg__w.scale, (float)p.y / lg__w.scale);
+        lg_input_mouse_button(0, 0);
+    } else {
+        lg_input_mouse_button(0, 0);
+        lg_drag_outside_done(r == DRAGDROP_S_DROP ? (effect & DROPEFFECT_MOVE ? LG_DROP_MOVE : effect & DROPEFFECT_COPY ? LG_DROP_COPY : 0) : 0);
+    }
+    lg__w.idle = 3;
+}
+static void lg__w32_dnd_open(void) {
+    lg__ole_init init;
+    lg__ole_register reg;
+    lg__w32.ole = LoadLibraryA("ole32.dll");
+    lg__w32.shell = LoadLibraryA("shell32.dll");
+    if (!lg__w32.ole || !lg__w32.shell) return;
+    init = (lg__ole_init)(void (*)(void))GetProcAddress(lg__w32.ole, "OleInitialize");
+    reg = (lg__ole_register)(void (*)(void))GetProcAddress(lg__w32.ole, "RegisterDragDrop");
+    lg__w32.uninit = (lg__ole_uninit)(void (*)(void))GetProcAddress(lg__w32.ole, "OleUninitialize");
+    lg__w32.revoke = (lg__ole_revoke)(void (*)(void))GetProcAddress(lg__w32.ole, "RevokeDragDrop");
+    lg__w32.dodrag = (lg__ole_dodrag)(void (*)(void))GetProcAddress(lg__w32.ole, "DoDragDrop");
+    lg__w32.release_medium = (lg__ole_release)(void (*)(void))GetProcAddress(lg__w32.ole, "ReleaseStgMedium");
+    lg__w32.task_free = (lg__ole_free)(void (*)(void))GetProcAddress(lg__w32.ole, "CoTaskMemFree");
+    lg__w32.files = (lg__shell_files)(void (*)(void))GetProcAddress(lg__w32.shell, "DragQueryFileW");
+    lg__w32.enum_formats = (lg__shell_enum)(void (*)(void))GetProcAddress(lg__w32.shell, "SHCreateStdEnumFmtEtc");
+    if (!init || !reg || !lg__w32.uninit || !lg__w32.revoke || !lg__w32.dodrag || !lg__w32.files) return;
+    if (FAILED(init(0))) return;        /* the program set COM up another way: no drag and drop with other programs */
+    lg__w32.ole_on = 1;
+    reg(lg__w32.hwnd, (IDropTarget *)(void *)&lg__w32_target);
+}
+static void lg__w32_dnd_close(void) {
+    lg__w32_in_forget();
+    if (lg__w32.ole_on) { lg__w32.revoke(lg__w32.hwnd); lg__w32.uninit(); }
+    if (lg__w32.ole) FreeLibrary(lg__w32.ole);
+    if (lg__w32.shell) FreeLibrary(lg__w32.shell);
 }
 
 static int lg__w32_key(WPARAM vk) {
@@ -64,7 +507,14 @@ static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_SIZE: if (wp != SIZE_MINIMIZED) lg__w_size(LOWORD(lp), HIWORD(lp)); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(hwnd, 0); return 0;
-    case WM_MOUSEMOVE: lg_input_mouse_pos((float)(short)LOWORD(lp) / lg__w.scale, (float)(short)HIWORD(lp) / lg__w.scale); return 0;
+    case WM_MOUSEMOVE: {
+        RECT r;
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        lg_input_mouse_pos((float)x / lg__w.scale, (float)y / lg__w.scale);
+        GetClientRect(hwnd, &r);
+        if ((wp & MK_LBUTTON) && (x < r.left || y < r.top || x >= r.right || y >= r.bottom)) lg__w32_drag_out();     /* a drag from here left the window */
+        return 0;
+    }
     case WM_LBUTTONDOWN: lg__w32_button(hwnd, 0, 1); return 0;
     case WM_LBUTTONUP: lg__w32_button(hwnd, 0, 0); return 0;
     case WM_RBUTTONDOWN: lg__w32_button(hwnd, 1, 1); return 0;
@@ -151,6 +601,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
         if (!lg__w32.release || !lg__w32.comp || !lg__w32.cand) lg__w32.get = 0;
     }
     lg__w32.spot.x = lg__w32.spot.y = -1;
+    lg__w32_dnd_open();
     ShowWindow(lg__w32.hwnd, SW_SHOW);
     lg__w32.last = GetTickCount();
     return 1;
@@ -182,6 +633,7 @@ LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     lg__w32_ime();
 }
 LGDEF void lg_window_close(void) {
+    lg__w32_dnd_close();
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
     if (lg__w32.imm) FreeLibrary(lg__w32.imm);
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);

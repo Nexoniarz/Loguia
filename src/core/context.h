@@ -104,6 +104,7 @@ typedef struct {
         int want, want_action;      /* this frame: the type the target under the pointer takes (-1: none) */
         int wanted, wanted_action;  /* the same, last frame: what lg_drop_wanted answers */
         int deliver;                /* a drop from outside: its data is here, the target takes it this frame */
+        int deliver_frame;          /* the frame it came in (or during): a whole frame after that one takes it */
         int taken, taken_action;    /* a target took it this frame */
         unsigned int ended;         /* the source a drop just ended for, and what became of it */
         int ended_action, ended_frame;

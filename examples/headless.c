@@ -869,6 +869,7 @@ static int inside(int i, const char *name, int role) {    /* node i is somewhere
    from other programs (as the window code passes them on) */
 static int dd_left[4] = {1, 2, 3, 0}, dd_right[4], dd_nright, dd_clicked, dd_ended, dd_seen_outside;
 static char dd_text[256];
+static const char *dd_inject;      /* data that "arrives" at the end of the next frame, after the targets were drawn */
 static float dd_rows_y;
 static void dd_frame(void) {
     int i, k, first = 1;
@@ -909,6 +910,7 @@ static void dd_frame(void) {
         }
     }
     lg_end();
+    if (dd_inject) { lg_input_drop("text/uri-list", dd_inject, (int)strlen(dd_inject)); dd_inject = 0; }
     lg_end_frame();
 }
 static void drag_and_drop(const char *dir) {
@@ -973,6 +975,25 @@ static void drag_and_drop(const char *dir) {
         lg_input_drop("text/uri-list", "file:///home/ada/notes.txt\r\n", 28);
         dd_frame();
         CHECK(!strcmp(dd_text, "file:///home/ada/notes.txt\r\n") && dd_seen_outside);
+        /* data that comes in the middle of a frame (Windows can do that) is taken in the next one, once */
+        dd_text[0] = 0;
+        lg_input_drag_enter(offered, 2);
+        dd_frame();
+        lg_input_drop("text/uri-list", "file:///c\r\n", 11);   /* a "left" that follows a drop keeps it */
+        lg_input_drag_leave();
+        dd_frame();
+        CHECK(!strcmp(dd_text, "file:///c\r\n"));
+        dd_text[0] = 0;
+        lg_input_drag_enter(offered, 2);
+        dd_frame();
+        dd_inject = "file:///b\r\n";
+        dd_frame();
+        CHECK(lg_dragging(0) && !dd_text[0]);
+        dd_frame();
+        CHECK(!strcmp(dd_text, "file:///b\r\n"));
+        dd_text[0] = 0;
+        dd_frame();
+        CHECK(!dd_text[0] && !lg_dragging(0));
         dd_frame();
         CHECK(!lg_dragging(0));
         lg_input_drag_enter(offered, 2);

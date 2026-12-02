@@ -142,7 +142,11 @@ LGDEF const lg_payload *lg_accept_drop(const char *type, int flags) {
         p->size = c->drag.size[i];
         p->dropped = 1;
     }
-    if (p->dropped) { c->drag.taken = 1; c->drag.taken_action = action; }
+    if (p->dropped) {
+        c->drag.taken = 1;
+        c->drag.taken_action = action;
+        c->drag.deliver_frame = -1;     /* taken: this frame's end lets go of it */
+    }
     else if (!(flags & LG_DROP_NO_OUTLINE)) {
         int layer = c->layer;
         c->layer = 0x7FFFFFF0;
@@ -171,7 +175,7 @@ static void lg__drag_end_frame(void) {
             if (c->drag.taken) { c->drag.ended = c->drag.source; c->drag.ended_action = c->drag.taken_action; c->drag.ended_frame = c->frame; }
             lg__drag_clear();
         }
-    } else if (c->drag.on == 2 && c->drag.deliver) {
+    } else if (c->drag.on == 2 && c->drag.deliver && c->drag.deliver_frame < c->frame) {
         lg__drag_clear();               /* delivered (or nobody wanted it after all) */
     }
     c->drag.taken = 0;
@@ -188,7 +192,11 @@ LGDEF void lg_input_drag_enter(const char *const *types, int count) {
     for (i = 0; i < count; i++) if (types[i]) lg__drag_add_type(types[i]);
     c->again = 1;
 }
-LGDEF void lg_input_drag_leave(void) { if (lg__c.drag.on == 2) lg__drag_clear(); lg__c.again = 1; }
+LGDEF void lg_input_drag_leave(void) {
+    /* some systems say "left" right after the drop: what was dropped still gets delivered */
+    if (lg__c.drag.on == 2 && !lg__c.drag.deliver) lg__drag_clear();
+    lg__c.again = 1;
+}
 LGDEF const char *lg_drop_wanted(int *action) {
     lg__ctx *c = &lg__c;
     if (action) *action = c->drag.wanted >= 0 ? c->drag.wanted_action : 0;
@@ -205,6 +213,7 @@ LGDEF void lg_input_drop(const char *type, const void *data, int size) {
         c->drag.size[i] = c->drag.data[i] ? size : 0;
     }
     c->drag.deliver = 1;
+    c->drag.deliver_frame = c->frame;   /* it may come in the middle of a frame: the next whole one delivers it */
     c->again = 1;
 }
 /* ---- for window code: a drag from here, out to other programs */
