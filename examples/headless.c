@@ -850,6 +850,202 @@ static void lua_sandbox(const char *dir) {
 }
 #endif
 
+
+/* ---- accessibility: what a screen reader sees, and what it can do ---- */
+static int node(const char *name, int role) {        /* the index of the first node with that name and role, or -1 */
+    int n, i;
+    const lg_access_node *a = lg_access_nodes(&n);
+    for (i = 0; i < n; i++) if (a[i].role == role && strcmp(a[i].name, name) == 0) return i;
+    return -1;
+}
+static const lg_access_node *at(int i) { return i >= 0 ? &lg_access_nodes(0)[i] : 0; }
+static int inside(int i, const char *name, int role) {    /* node i is somewhere inside the node with that name */
+    const lg_access_node *a = lg_access_nodes(0);
+    for (i = i >= 0 ? a[i].parent : -1; i >= 0; i = a[i].parent) if (a[i].role == role && strcmp(a[i].name, name) == 0) return 1;
+    return 0;
+}
+static void accessibility(const char *dir) {
+    int i, j, n, clicks = st.clicks, check = st.check, before;
+    unsigned int id;
+    const unsigned int *gone;
+    lg_close_popups();
+    st.tab = 0;
+    st.language = 0;
+    CHECK(!lg_access_enabled());
+    frame();
+    lg_access_nodes(&n);
+    CHECK(n == 0);                                       /* off: nothing is described */
+    lg_access_enable(1);
+    frame(); frame();
+    lg_access_nodes(&n);
+    CHECK(n > 40);
+
+    /* what things are, what they are called and where they are */
+    i = node("Loguia demo", LG_ROLE_WINDOW);
+    CHECK(i >= 0 && at(i)->depth == 0 && at(i)->parent == -1 && at(i)->w > 100);
+    i = node("Click me", LG_ROLE_BUTTON);
+    CHECK(i >= 0 && inside(i, "Loguia demo", LG_ROLE_WINDOW) && (at(i)->state & LG_ACCESS_FOCUSABLE));
+    CHECK(at(i) && at(i)->changes == 0);                 /* the same as the frame before */
+    CHECK(node("A checkbox", LG_ROLE_CHECKBOX) >= 0 && node("Volume", LG_ROLE_SLIDER) >= 0);
+    CHECK(node("Name", LG_ROLE_TEXT_FIELD) >= 0 && node("File", LG_ROLE_MENU) >= 0);
+    CHECK(node("Language", LG_ROLE_COMBO_BOX) >= 0 && node("Pickers", LG_ROLE_TAB) >= 0);
+    CHECK(node("A tree", LG_ROLE_EXPANDER) >= 0 && node("src", LG_ROLE_TREE_ITEM) >= 0);
+    i = node("Menu", LG_ROLE_BUTTON);
+    CHECK(i >= 0 && strncmp(at(i)->description, "Opens a popup menu.", 19) == 0);     /* its tooltip, while it is not shown */
+    i = node("Volume", LG_ROLE_SLIDER);
+    CHECK(at(i) && at(i)->min == 0 && at(i)->max == 1 && at(i)->value == st.volume);
+    i = node("Pickers", LG_ROLE_TAB);
+    CHECK(at(i) && (at(i)->state & LG_ACCESS_SELECTED) && at(at(i)->parent)->role == LG_ROLE_TAB_LIST);
+
+    /* pressing, as a screen reader does */
+    lg_access_do(at(node("Click me", LG_ROLE_BUTTON))->id, LG_ACCESS_PRESS, 0, 0);
+    CHECK(lg_access_waiting());
+    frame();
+    CHECK(st.clicks == clicks + 1 && !lg_access_waiting());
+    frame();
+    i = node("A checkbox", LG_ROLE_CHECKBOX);
+    lg_access_do(at(i)->id, LG_ACCESS_PRESS, 0, 0);
+    frame();
+    i = node("A checkbox", LG_ROLE_CHECKBOX);
+    CHECK(st.check == !check && !!(at(i)->state & LG_ACCESS_CHECKED) == !!st.check && (at(i)->changes & LG_ACCESS_STATE_CHANGED));
+    /* a label whose words change keeps its id: it is the same label, now saying something else */
+    {
+        char want[32];
+        snprintf(want, sizeof want, "clicked %d times", st.clicks);
+        i = node(want, LG_ROLE_LABEL);
+        CHECK(i >= 0 && at(i)->changes == 0);
+        lg_access_do(at(node("Click me", LG_ROLE_BUTTON))->id, LG_ACCESS_PRESS, 0, 0);
+        id = at(i)->id;
+        frame();
+        snprintf(want, sizeof want, "clicked %d times", st.clicks);
+        i = node(want, LG_ROLE_LABEL);
+        CHECK(i >= 0 && at(i)->id == id && (at(i)->changes & LG_ACCESS_NAME_CHANGED));
+    }
+
+    /* a value, and text */
+    lg_access_do(at(node("Volume", LG_ROLE_SLIDER))->id, LG_ACCESS_SET_VALUE, 0.25f, 0);
+    frame();
+    i = node("Volume", LG_ROLE_SLIDER);
+    CHECK(st.volume == 0.25f && at(i)->value == 0.25f && (at(i)->changes & LG_ACCESS_VALUE_CHANGED) && strcmp(at(i)->text, "0.25") == 0);
+    lg_access_do(at(node("Volume", LG_ROLE_SLIDER))->id, LG_ACCESS_SET_VALUE, 7, 0);
+    frame();
+    CHECK(st.volume == 1);                               /* kept between its ends */
+    lg_access_do(at(node("Name", LG_ROLE_TEXT_FIELD))->id, LG_ACCESS_SET_TEXT, 0, "Zoë");
+    frame();
+    i = node("Name", LG_ROLE_TEXT_FIELD);
+    CHECK(strcmp(st.name, "Zoë") == 0 && strcmp(at(i)->text, "Zoë") == 0 && (at(i)->changes & LG_ACCESS_TEXT_CHANGED));
+
+    /* the keyboard, put somewhere by the screen reader: the caret counts characters, not bytes */
+    lg_access_do(at(i)->id, LG_ACCESS_FOCUS, 0, 0);
+    frame(); frame();
+    i = node("Name", LG_ROLE_TEXT_FIELD);
+    CHECK(lg_access_focus() == i && (at(i)->state & LG_ACCESS_FOCUSED) && lg_wants_keyboard());
+    CHECK(at(i)->caret == 3);
+    lg_access_do(at(i)->id, LG_ACCESS_SET_CARET, 1, 0);
+    frame();
+    i = node("Name", LG_ROLE_TEXT_FIELD);
+    CHECK(at(i)->caret == 1 && (at(i)->changes & LG_ACCESS_CARET_MOVED));
+    CHECK(lg_access_before(at(i)->id) && lg_access_before(at(i)->id)->caret == 3);
+    type("x");
+    CHECK(strcmp(st.name, "Zxoë") == 0);
+    key(LG_KEY_ESCAPE);
+    key(LG_KEY_TAB);                                     /* Tab moves the keyboard on, and the tree says where */
+    i = lg_access_focus();
+    CHECK(i >= 0 && at(i)->role != LG_ROLE_TEXT_FIELD && (at(i)->state & LG_ACCESS_FOCUSED));
+
+    /* a menu: opened by pressing, its items inside it, gone when it closes */
+    lg_access_do(at(node("File", LG_ROLE_MENU))->id, LG_ACCESS_PRESS, 0, 0);
+    frame(); frame();
+    i = node("File", LG_ROLE_MENU);
+    j = node("Open...", LG_ROLE_MENU_ITEM);
+    CHECK(at(i) && (at(i)->state & LG_ACCESS_EXPANDED) && at(j) && at(j)->parent == i && strcmp(at(j)->shortcut, "Ctrl+O") == 0);
+    CHECK(inside(i, "", LG_ROLE_MENU_BAR));
+    id = at(j)->id;
+    lg_close_popups();
+    frame();
+    CHECK(node("Open...", LG_ROLE_MENU_ITEM) < 0);
+    n = lg_access_removed(&gone, 0);
+    for (j = 0; j < n && gone[j] != id; j++) ;
+    CHECK(j < n);
+    i = node("File", LG_ROLE_MENU);
+    CHECK(at(i) && !(at(i)->state & LG_ACCESS_EXPANDED) && (at(i)->changes & LG_ACCESS_CHILDREN_CHANGED));
+
+    /* a combo box: its choices are inside it, the chosen one picked */
+    lg_access_do(at(node("Language", LG_ROLE_COMBO_BOX))->id, LG_ACCESS_PRESS, 0, 0);
+    frame(); frame();
+    i = node("Language", LG_ROLE_COMBO_BOX);
+    j = node("Rust", LG_ROLE_LIST_ITEM);
+    CHECK(at(j) && at(j)->parent == i && strcmp(at(i)->text, "C") == 0 && (at(node("C", LG_ROLE_LIST_ITEM))->state & LG_ACCESS_SELECTED));
+    lg_access_do(at(j)->id, LG_ACCESS_PRESS, 0, 0);
+    frame(); frame();
+    CHECK(st.language == 2 && node("Rust", LG_ROLE_LIST_ITEM) < 0);
+
+    /* a table: cells, with rows and columns, holding the widgets */
+    lg_access_do(at(node("Table", LG_ROLE_TAB))->id, LG_ACCESS_PRESS, 0, 0);
+    frame(); frame();
+    CHECK(st.tab == 1);
+    i = node("files", LG_ROLE_TABLE);
+    j = node("lexer.fch", LG_ROLE_LABEL);
+    CHECK(i >= 0 && j >= 0 && at(at(j)->parent)->role == LG_ROLE_CELL && at(at(j)->parent)->column == 0 && at(at(at(j)->parent)->parent)->id == at(i)->id);
+    CHECK(node("File", LG_ROLE_LABEL) >= 0 && at(at(node("File", LG_ROLE_LABEL))->parent)->role == LG_ROLE_COLUMN_HEADER);
+    st.tab = 0;
+    frame();
+
+    /* something said without moving the keyboard, for one frame */
+    lg_begin_frame(W, H, 1.0f / 60);
+    demo_ui(&st);
+    lg_announce("Saved", 0);
+    lg_end_frame();
+    CHECK(lg_access_announcement(&i) && strcmp(lg_access_announcement(0), "Saved") == 0 && !i);
+    frame();
+    CHECK(!lg_access_announcement(0));
+
+    /* a part that is only drawn, and a group of parts of one's own */
+    lg_begin_frame(W, H, 1.0f / 60);
+    demo_ui(&st);
+    lg_begin("Own", 600, 40, 200, 120, 0);
+    lg_access_begin_group(LG_ROLE_TOOLBAR, "Tools", 600, 60, 200, 30);
+    lg_interact("##back", 600, 60, 30, 30);
+    lg_access_item(LG_ROLE_BUTTON, "Back", 0);
+    lg_access_add(LG_ROLE_IMAGE, "A cat", 640, 60, 30, 30, 0);
+    lg_access_end_group();
+    lg_end();
+    lg_end_frame();
+    i = node("Back", LG_ROLE_BUTTON);
+    CHECK(i >= 0 && at(at(i)->parent)->role == LG_ROLE_TOOLBAR && inside(i, "Own", LG_ROLE_WINDOW) && (at(i)->state & LG_ACCESS_FOCUSABLE));
+    CHECK(node("A cat", LG_ROLE_IMAGE) >= 0);
+
+    /* less motion: eased values are where they go at once */
+    lg_set_reduced_motion(1);
+    lg_begin_frame(W, H, 1.0f / 60);
+    lg_anim("calm", 0, 0.3f);
+    lg_end_frame();
+    lg_begin_frame(W, H, 1.0f / 60);
+    CHECK(lg_anim("calm", 50, 0.3f) == 50);
+    lg_end_frame();
+    CHECK(!lg_wants_frame());
+    lg_set_reduced_motion(0);
+
+    /* high contrast: black and white, a strong accent, thick edges, no shadows */
+    lg_style_high_contrast(1);
+    CHECK(lg_get_style()->colors[LG_COL_TEXT] == 0xFFFFFFFF && lg_get_style()->colors[LG_COL_WINDOW] == 0x000000FF);
+    CHECK(lg_get_style()->border == 2 && lg_get_style()->shadow == 0 && lg_get_style()->colors[LG_COL_ACCENT] == 0xFFD400FF);
+    frame(); frame();
+    CHECK(node("High contrast", LG_ROLE_BUTTON) >= 0 && node("Less motion", LG_ROLE_CHECKBOX) >= 0);
+    shot(dir, "16-high-contrast");
+    lg_style_dark();
+
+    /* a request for a widget that is not there any more is dropped, not kept */
+    lg_access_do(12345, LG_ACCESS_PRESS, 0, 0);
+    frame(); frame();
+    CHECK(!lg_access_waiting());
+    before = st.clicks;
+    frame();
+    CHECK(st.clicks == before);
+    lg_access_enable(0);
+    frame();
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -999,6 +1195,7 @@ int main(int argc, char **argv) {
 
     v05(dir);
     v06(dir);
+    accessibility(dir);
     styles(dir);
 #ifdef LOGUIA_TEST_LUA
     lua_sandbox(dir);

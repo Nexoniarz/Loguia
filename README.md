@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>A complete immediate-mode GUI in one C file.</b><br>
-Docking, menus, tables, a code editor, any font, every input method, native windows on Windows, macOS, X11 and Wayland. No dependencies.</p>
+Docking, menus, tables, a code editor, any font, every input method, screen readers, native windows on Windows, macOS, X11 and Wayland. No dependencies.</p>
 
 ---
 
@@ -27,6 +27,23 @@ lg_end();
 ```
 
 There are no widget objects to create and keep in sync. Every frame you describe the interface with plain function calls, and a call like `lg_button` answers straight away whether it was clicked.
+
+## Where it fits
+
+Loguia aims to be enough for three kinds of program:
+
+- **Tools inside games and engines**, where Dear ImGui is usual: the same way of writing an interface, plus a native window, input methods, any font and themes, with no backends to pick and glue.
+- **Desktop programs**, where Qt or GTK is usual: menus, docking, tables, a text editor, the clipboard, input methods for every language, HiDPI, sharp fractional scaling on Wayland, and screen readers, in one C file that builds with any compiler in a second, with no framework to install, no code generator and no licence to buy.
+- **Small programs** that just need a window: `lg_window_open` and a loop, and that is the whole program.
+
+What is not there yet, so you can decide honestly:
+
+| | Loguia now | Coming |
+|---|---|---|
+| Screen readers | Linux and BSD (AT-SPI: Orca and others) | Windows (UI Automation), macOS (NSAccessibility) |
+| Text | left to right, any script a font has, every input method | right-to-left (Arabic, Hebrew) and shaping of joined scripts |
+| Drawing | software, OpenGL 1.1 | Vulkan, Metal, Direct3D through painters of your own today |
+| Native look | its own looks and style packs | |
 
 ## A whole program
 
@@ -63,6 +80,7 @@ The core is plain C99 and never talks to the system: mouse and keyboard go in, a
 | `LOGUIA_WINDOW` | `lg_window_*`: a native window with its input, clipboard, input methods and drawing; `lg_window_fixed_size(1)` before opening makes a window the user cannot resize (dialogs). Win32 on Windows, Cocoa on macOS, X11 on Linux and BSD |
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
+| `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
 | `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
 
@@ -151,6 +169,17 @@ Chinese, Japanese, Korean and every other language typed through an input method
 ### Keyboard
 
 Tab and Shift+Tab (or Up and Down) walk through the widgets, Enter or Space presses, Left and Right move sliders and open or close tree nodes, Escape closes a popup. In text: arrows, Home, End, PageUp and PageDown move, Shift selects, Ctrl+A, C, X and V do what they always do, Ctrl+Z takes a change back and Ctrl+Y brings it again. On macOS, Command does what Ctrl does.
+
+### Accessibility
+
+Loguia programs work with screen readers. Every frame Loguia also builds a description of what is on the screen: what each widget is (button, check box, slider, text field, menu, tab, table cell, tree item ...), its name, value and state, where it is, and what changed since the last frame. With `LOGUIA_WINDOW` on Linux and BSD this goes to Orca and other screen readers through AT-SPI, and they can press buttons, flip check boxes, set sliders, type into fields, open menus and move focus. It costs nothing until the desktop says a screen reader is on (`LOGUIA_ACCESSIBILITY=1` in the environment joins anyway, `=0` never does).
+
+- **Names come from the labels you already wrote.** `lg_tooltip` text becomes the description; menu shortcuts are read out with their item.
+- **Your own widgets**: after drawing one, `lg_access_item(LG_ROLE_BUTTON, "Play", LG_ACCESS_FOCUSABLE)` describes it, `lg_access_value` gives a slider's numbers, `lg_access_add` describes a part at any place, and `lg_access_begin_group` / `lg_access_end_group` put parts inside one another.
+- **Saying something**: `lg_announce("Saved", 0)` is read out without moving focus; 1 interrupts.
+- **With your own window**: `lg_atspi_open`, wait on `lg_atspi_fd()` next to your window's events, call `lg_atspi_read()` and draw a frame when it returns 1, and `lg_atspi_frame()` after each `lg_end_frame`. The header's comment shows the loop.
+- **Any other system**: `lg_access_nodes()` gives the whole description and `lg_access_do()` acts on it, so a bridge to something else (or a test) is a few hundred lines.
+- **Seeing and moving**: `lg_style_high_contrast(dark)` is black and white with a strong accent and thick edges; `lg_set_reduced_motion(1)` turns off easing, fading and unrolling.
 
 ## Make it yours
 

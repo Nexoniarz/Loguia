@@ -25,6 +25,7 @@ typedef struct {
     float at_recent_x, at_recent_y;
     char layout[4096];          /* what View > Remember the layout wrote */
     int style_shown, more_shown;
+    int calm;                   /* "Less motion" */
 } demo_state;
 
 static void demo_init(demo_state *s) {
@@ -165,6 +166,11 @@ static void demo_style(demo_state *s) {
     lg_text("A list:");
     for (i = 0; i < 4; i++)
         if (lg_selectable(files[i], s->selected == i)) s->selected = i;
+    lg_separator();
+    lg_text("For people who need it:");                     /* accessibility */
+    if (lg_button("High contrast")) lg_style_high_contrast(!s->light);
+    if (lg_checkbox("Less motion", &s->calm)) lg_set_reduced_motion(s->calm);
+    lg_tooltip("No easing, fading or unrolling: things are where they go at once.");
 }
 
 static void demo_more(demo_state *s) {

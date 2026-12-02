@@ -35,6 +35,17 @@
                                     Cocoa on macOS, X11 on Linux and BSD. Draws with LOGUIA_SOFTWARE.
        LOGUIA_WAYLAND   with LOGUIA_WINDOW on Linux and BSD: talk to Wayland directly, and use
                                     X11 only where that is not possible (LOGUIA_NO_X11 leaves X11 out)
+       LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
+                                    itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
+
+   ACCESSIBILITY
+       Every frame Loguia also builds a description of the interface: what each widget is (a
+       button, a check box, a text field ...), its name, value, state and place on the screen.
+       lg_access_nodes() returns it; the AT-SPI module hands it to screen readers, and anything
+       else (a test, a bridge to another system) can read it too. lg_access_do() lets them press,
+       focus, set values and text. lg_announce() says something out loud. Widgets you draw
+       yourself describe themselves with lg_access_item() or lg_access_add().
+       lg_style_high_contrast() and lg_set_reduced_motion() are for people who need them.
 
    FONTS AND LANGUAGES
        The built-in font covers Latin scripts. lg_font_load() reads any TrueType or OpenType font
@@ -75,8 +86,11 @@
    Labels are also names: two widgets in one window need different labels. Text after "##"
    is part of the name but is not shown: "Delete##row1", "Delete##row2", or just "##field".
 */
-#if defined(LOGUIA_IMPLEMENTATION) && defined(LOGUIA_WINDOW) && !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE     /* LOGUIA_WINDOW reads the clock: with -std=c99 that needs this, before any system header */
+#if defined(LOGUIA_WINDOW) && !defined(_WIN32) && !defined(__APPLE__) && !defined(LOGUIA_NO_ATSPI) && !defined(LOGUIA_ATSPI)
+#define LOGUIA_ATSPI        /* the window module on Linux and BSD talks to screen readers */
+#endif
+#if defined(LOGUIA_IMPLEMENTATION) && (defined(LOGUIA_WINDOW) || defined(LOGUIA_ATSPI)) && !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE     /* LOGUIA_WINDOW reads the clock, LOGUIA_ATSPI uses sockets: with -std=c99 that needs this, before any system header */
 #endif
 #ifndef LOGUIA_H
 #define LOGUIA_H
@@ -95,7 +109,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.6.0"
+#define LOGUIA_VERSION "0.7.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -172,6 +186,9 @@ typedef int (*lg_painter)(void *user, const lg_part_state *part);
 LGDEF void lg_set_painter(lg_painter painter, void *user);
 LGDEF void lg_style_dark(void);
 LGDEF void lg_style_light(void);
+/* For people who see poorly: pure black and white, a strong accent (yellow on black, deep blue
+   on white), thick edges, no see-through colours or shadows. */
+LGDEF void lg_style_high_contrast(int dark);
 LGDEF void lg_set_color(int which, unsigned int rgba);
 LGDEF unsigned int lg_rgba(int r, int g, int b, int a);
 /* A colour between two others: amount 0 gives a, 1 gives b, 0.5 the colour halfway (alpha too). */
@@ -487,6 +504,98 @@ LGDEF int lg_mouse_down(int button);           /* the button is held now */
    Loguia cannot draw over, such as another program's window: show this part above it. */
 LGDEF int lg_overlay_rect(float *x, float *y, float *w, float *h);
 
+/* ---------------------------------------------------------------- accessibility */
+/* Screen readers, and other help for people who cannot see the screen or use a mouse. While
+   lg_access_enable(1) is on (the window module turns it on when a screen reader may listen),
+   every frame also describes itself as a tree of nodes: what each part is (a button, a check
+   box, a slider, ...), what it is called, its value, its state and where it is. A bridge reads
+   the tree after lg_end_frame and tells the system: LOGUIA_ATSPI does it on Linux and BSD
+   (Orca and other screen readers), and your own code can do it anywhere else. What a screen
+   reader asks for (press this, put the keyboard there, set this value) comes back through
+   lg_access_do and happens in the next frame, as if the user had done it.
+   Every widget describes itself. Widgets of your own made with lg_interact are buttons until
+   you say otherwise with lg_access_item; parts that are only drawn are added with lg_access_add. */
+enum {
+    LG_ROLE_NONE, LG_ROLE_WINDOW, LG_ROLE_DIALOG, LG_ROLE_PANEL, LG_ROLE_GROUP, LG_ROLE_TOOLBAR, LG_ROLE_STATUS,
+    LG_ROLE_LABEL, LG_ROLE_HEADING, LG_ROLE_LINK, LG_ROLE_IMAGE, LG_ROLE_SEPARATOR,
+    LG_ROLE_BUTTON, LG_ROLE_TOGGLE_BUTTON, LG_ROLE_CHECKBOX, LG_ROLE_RADIO, LG_ROLE_SLIDER, LG_ROLE_PROGRESS,
+    LG_ROLE_TEXT_FIELD, LG_ROLE_PASSWORD_FIELD, LG_ROLE_TEXT_EDITOR, LG_ROLE_COMBO_BOX,
+    LG_ROLE_LIST, LG_ROLE_LIST_ITEM, LG_ROLE_MENU_BAR, LG_ROLE_MENU, LG_ROLE_MENU_ITEM, LG_ROLE_CHECK_MENU_ITEM,
+    LG_ROLE_POPUP, LG_ROLE_TOOLTIP, LG_ROLE_TAB_LIST, LG_ROLE_TAB, LG_ROLE_TABLE, LG_ROLE_CELL, LG_ROLE_COLUMN_HEADER,
+    LG_ROLE_TREE, LG_ROLE_TREE_ITEM, LG_ROLE_EXPANDER, LG_ROLE_DOCUMENT,
+    LG_ROLE_COUNT
+};
+enum {      /* lg_access_node.state */
+    LG_ACCESS_FOCUSABLE  = 1 << 0,  LG_ACCESS_FOCUSED   = 1 << 1,  LG_ACCESS_CHECKABLE = 1 << 2,
+    LG_ACCESS_CHECKED    = 1 << 3,  LG_ACCESS_SELECTABLE = 1 << 4, LG_ACCESS_SELECTED  = 1 << 5,
+    LG_ACCESS_EXPANDABLE = 1 << 6,  LG_ACCESS_EXPANDED  = 1 << 7,  LG_ACCESS_EDITABLE  = 1 << 8,
+    LG_ACCESS_MULTILINE  = 1 << 9,  LG_ACCESS_READ_ONLY = 1 << 10, LG_ACCESS_HIDDEN    = 1 << 11,     /* not shown at all: a tab behind another */
+    LG_ACCESS_OFFSCREEN  = 1 << 12, /* scrolled out of sight */      LG_ACCESS_HAS_POPUP = 1 << 13,
+    LG_ACCESS_ACTIVE     = 1 << 14, /* the window in front */        LG_ACCESS_DISABLED  = 1 << 15,
+    LG_ACCESS_PRESSED    = 1 << 16, LG_ACCESS_MODAL     = 1 << 17,  LG_ACCESS_REQUIRED  = 1 << 18,
+    LG_ACCESS_INVALID    = 1 << 19, /* what was typed is not right */ LG_ACCESS_BUSY = 1 << 20
+};
+enum {      /* lg_access_node.changes: what is different from the frame before */
+    LG_ACCESS_NEW = 1, LG_ACCESS_NAME_CHANGED = 2, LG_ACCESS_TEXT_CHANGED = 4, LG_ACCESS_VALUE_CHANGED = 8,
+    LG_ACCESS_STATE_CHANGED = 16, LG_ACCESS_CARET_MOVED = 32, LG_ACCESS_CHILDREN_CHANGED = 64,
+    LG_ACCESS_DESCRIPTION_CHANGED = 128, LG_ACCESS_MOVED = 256
+};
+enum {      /* what lg_access_do asks for */
+    LG_ACCESS_PRESS = 1,        /* as a click, or Enter: a button presses, a check box flips, a menu opens */
+    LG_ACCESS_FOCUS,            /* the keyboard goes there (a text field starts typing) */
+    LG_ACCESS_SET_VALUE,        /* a slider takes `value` */
+    LG_ACCESS_SET_TEXT,         /* a text field takes `text` */
+    LG_ACCESS_SET_CARET,        /* the caret of the text field being typed into goes to character `value` */
+    LG_ACCESS_SHOW              /* scrolled into view */
+};
+typedef struct lg_access_node {
+    unsigned int id;            /* the same from frame to frame while the part is there */
+    int parent;                 /* the node it is inside, as an index into the list; -1 at the top */
+    int role, state, changes;   /* LG_ROLE_*, LG_ACCESS_* state bits, LG_ACCESS_*_CHANGED bits */
+    int depth;                  /* 0 for windows */
+    float x, y, w, h;           /* where it is, in the interface's own units (as lg_begin_frame's size) */
+    const char *name;           /* a button's words, a field's label or hint, a window's title ("" when none) */
+    const char *description;    /* more about it: its tooltip */
+    const char *text;           /* a text field's text (dots for a password), a combo box's choice, a slider's number */
+    const char *shortcut;       /* a menu item's keys, such as "Ctrl+O" */
+    float value, min, max, step;    /* sliders and progress bars */
+    int caret, selection;       /* text with the keyboard in it: the caret and the other end of the selection, in characters */
+    int level;                  /* tree items: 1 at the top */
+    int row, column;            /* table cells, from 0 */
+} lg_access_node;
+LGDEF void lg_access_enable(int on);
+LGDEF int lg_access_enabled(void);
+/* After lg_end_frame: this frame's nodes, every parent before its children. */
+LGDEF const lg_access_node *lg_access_nodes(int *count);
+/* After lg_end_frame: the ids of nodes that were there the frame before and are gone now, and
+   the ids of the nodes they were inside (0 at the top). Either pointer may be NULL. */
+LGDEF int lg_access_removed(const unsigned int **ids, const unsigned int **parents);
+/* After lg_end_frame: the node with that id as it was the frame before, or NULL (what text was typed, say). */
+LGDEF const lg_access_node *lg_access_before(unsigned int id);
+LGDEF int lg_access_find(unsigned int id);      /* the index of the node with that id, or -1 */
+LGDEF int lg_access_focus(void);                /* the node the keyboard is on, or -1 */
+/* What a screen reader asked for (LG_ACCESS_PRESS, ...): it happens in the next frame, so draw
+   one. value is for LG_ACCESS_SET_VALUE and LG_ACCESS_SET_CARET, text for LG_ACCESS_SET_TEXT. */
+LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text);
+LGDEF int lg_access_waiting(void);              /* lg_access_do asked for something that a frame has not done yet */
+/* Something a screen reader should say now, without moving the keyboard: "Saved", "3 results".
+   urgent: interrupt what it is saying. lg_access_announcement gives it after lg_end_frame. */
+LGDEF void lg_announce(const char *text, int urgent);
+LGDEF const char *lg_access_announcement(int *urgent);
+/* Describing widgets of your own, right after making one: */
+LGDEF void lg_access_item(int role, const char *name, int state);         /* what it is (state: LG_ACCESS_* bits) */
+LGDEF void lg_access_value(float value, float lo, float hi, const char *text);
+LGDEF void lg_access_description(const char *text);
+/* A part that is only drawn (no lg_interact): a picture, a status line. Returns its node's index. */
+LGDEF int lg_access_add(int role, const char *name, float x, float y, float w, float h, int state);
+/* Everything described between these is inside a group: a toolbar, a list of your own. */
+LGDEF void lg_access_begin_group(int role, const char *name, float x, float y, float w, float h);
+LGDEF void lg_access_end_group(void);
+/* Less movement: no easing, fading or unrolling, everything is at once where it goes (for
+   people whom motion makes ill). Animations of your own can ask lg_reduced_motion(). */
+LGDEF void lg_set_reduced_motion(int on);
+LGDEF int lg_reduced_motion(void);
+
 /* ---------------------------------------------------------------- output */
 
 typedef struct lg_vertex { float x, y, u, v; unsigned char r, g, b, a; } lg_vertex;
@@ -556,6 +665,29 @@ LGDEF int lg_window_open(const char *title, int width, int height);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
+#endif
+
+/* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window
+   module does all of it by itself (LOGUIA_NO_ATSPI leaves it out). With a window of your own:
+       lg_atspi_open("Program", "Window title");      after lg_init: 0 when there is no desktop bus
+       in your loop, wait for lg_atspi_fd() to be readable as well as for your window's events
+       (ask for the fd every time: it changes once a screen reader is switched on), and then
+       call lg_atspi_read(): 1 means a screen reader asked for something, so draw a frame;
+       after each lg_end_frame: lg_atspi_frame(), which tells screen readers what changed;
+       lg_atspi_window(x, y, scale, active) when the window moves on the screen (in pixels),
+       its pixel scale changes, or it gets or loses the keyboard.
+   It joins the accessibility bus only once the desktop says assistive technology is on; until
+   then nothing is described and it costs nothing. LOGUIA_ACCESSIBILITY=1 in the environment
+   joins anyway, LOGUIA_ACCESSIBILITY=0 never does. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_ATSPI)
+LGDEF int lg_atspi_open(const char *app_name, const char *window_title);
+LGDEF void lg_atspi_title(const char *window_title);          /* the window's title changed */
+LGDEF int lg_atspi_fd(void);                                  /* -1 when there is nothing to wait for */
+LGDEF int lg_atspi_read(void);
+LGDEF void lg_atspi_frame(void);
+LGDEF void lg_atspi_window(float x, float y, float scale, int active);
+LGDEF int lg_atspi_listening(void);                           /* 1 while on the accessibility bus */
+LGDEF void lg_atspi_close(void);
 #endif
 
 #ifdef __cplusplus
@@ -1419,7 +1551,7 @@ typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it 
 
 typedef struct {                    /* what a popup interrupts */
     lg__box *box, *win;
-    int layer, nids, nclips, item_hovered, item_pressed, item_key;
+    int layer, nids, nclips, item_hovered, item_pressed, item_key, ax_last;
     unsigned int item_id;
     lg__rect item_rect;
 } lg__saved;
@@ -1529,9 +1661,31 @@ typedef struct {
     int in_bar, main_bar, bar_frame;
     float bar_h;                    /* the height of the main menu bar */
     lg__layout bar_lay;
+
+    /* accessibility: this frame's nodes, and the last frame's to see what changed */
+    int ax_on, ax_focus, ax_last, reduced_motion;
+    lg_access_node *ax, *ax_old;
+    int nax, capax, nax_old, capax_old;
+    int *ax_soff, capsoff;          /* where each node's name, description, text and shortcut are in ax_txt, while the frame is made */
+    char *ax_txt, *ax_txt_old;
+    int ntxt, captxt, captxt_old;
+    struct { int node, anon; } ax_stack[64];     /* the open containers; anon numbers the parts without an id */
+    int nax_stack, ax_top_anon, ax_bar_mark, ax_cell_mark, ax_table_mark, ax_tabs_mark;
+    int ax_popup_owner, ax_popup_mark[LOGUIA_MAX_POPUPS];
+    int *ax_map, *ax_map_old;       /* id -> index + 1, open addressing */
+    int capmap, capmap_old;
+    unsigned int *ax_gone, *ax_gone_in;
+    int ngone, capgone, capgone_in;
+    struct { unsigned int id; int action, frame; float value; char *text; } ax_do[8];
+    int nax_do;
+    char ax_say[512];
+    int ax_said, ax_urgent;
 } lg__ctx;
 
 static lg__ctx lg__c;
+static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
+static void lg__ax_end_frame(void);
+static void lg__ax_free(void);
 
 /* ---------------------------------------------------------------- small helpers */
 
@@ -1630,6 +1784,33 @@ LGDEF void lg_style_light(void) {
     c[LG_COL_SCROLLBAR] = 0x00000018;     c[LG_COL_SCROLL_THUMB] = 0xA9B1C4FF;
     c[LG_COL_SCROLL_THUMB_HOVER] = 0x8792ABFF; c[LG_COL_TEXT_SELECT] = 0x2F6FE055;
     c[LG_COL_SHADOW] = 0x1F263840;
+}
+/* how light a colour looks, 0 to 1 (the eye's weights for red, green and blue, without the curve) */
+static float lg__light(unsigned int c) { return (0.2126f * (float)(c >> 24) + 0.7152f * (float)(c >> 16 & 255) + 0.0722f * (float)(c >> 8 & 255)) / 255; }
+/* text on a background of colour c: the style's text colour or its window colour, whichever stands out more */
+static unsigned int lg__on(unsigned int c) {
+    unsigned int t = lg__col(LG_COL_TEXT), w = lg__col(LG_COL_WINDOW);
+    float b = lg__light(c), dt = lg__light(t) - b, dw = lg__light(w) - b;
+    return (dt < 0 ? -dt : dt) >= (dw < 0 ? -dw : dw) ? t : w;
+}
+LGDEF void lg_style_high_contrast(int dark) {
+    unsigned int *c = lg__c.style.colors, fg = dark ? 0xFFFFFFFF : 0x000000FF, bg = dark ? 0x000000FF : 0xFFFFFFFF;
+    lg__metrics();
+    lg__c.style.border = 2;
+    lg__c.style.shadow = 0;
+    lg__c.style.material.edge = fg;         /* every button has an edge, so it never looks like plain text */
+    c[LG_COL_TEXT] = fg;                  c[LG_COL_TEXT_DIM] = dark ? 0xD8D8D8FF : 0x2A2A2AFF;
+    c[LG_COL_WINDOW] = bg;                c[LG_COL_TITLE] = bg;
+    c[LG_COL_TITLE_ACTIVE] = dark ? 0x26262EFF : 0xDCDCE6FF; c[LG_COL_BORDER] = fg;
+    c[LG_COL_PANEL] = bg;                 c[LG_COL_BUTTON] = bg;
+    c[LG_COL_BUTTON_HOVER] = dark ? 0x3A3A3AFF : 0xD6D6D6FF; c[LG_COL_BUTTON_ACTIVE] = dark ? 0x4C4C4CFF : 0xB0B0B0FF;
+    c[LG_COL_FRAME] = bg;                 c[LG_COL_FRAME_HOVER] = dark ? 0x262626FF : 0xEBEBEBFF;
+    c[LG_COL_ACCENT] = dark ? 0xFFD400FF : 0x0033CCFF;
+    c[LG_COL_SELECTED] = dark ? 0x0B4F9CFF : 0xB9D2FFFF;
+    c[LG_COL_HOVER] = dark ? 0xFFFFFF33 : 0x00000022;     c[LG_COL_SEPARATOR] = fg;
+    c[LG_COL_SCROLLBAR] = dark ? 0x262626FF : 0xE6E6E6FF; c[LG_COL_SCROLL_THUMB] = dark ? 0xC8C8C8FF : 0x3C3C3CFF;
+    c[LG_COL_SCROLL_THUMB_HOVER] = fg;   c[LG_COL_TEXT_SELECT] = dark ? 0xFFD40070 : 0x0033CC50;
+    c[LG_COL_SHADOW] = 0;
 }
 LGDEF lg_style *lg_get_style(void) { return &lg__c.style; }
 LGDEF void lg_set_painter(lg_painter painter, void *user) { lg__c.painter = painter; lg__c.painter_user = user; }
@@ -2818,7 +2999,7 @@ static float lg__anim_key(unsigned int key, float target, float seconds);
 /* how hot a widget is, 0 to 1: it follows the mouse at once, or fades with the material's motion */
 static float lg__hot(unsigned int id, int hot) {
     float m = lg__c.style.material.motion;
-    if (m <= 0) return hot ? 1.0f : 0.0f;
+    if (m <= 0 || lg__c.reduced_motion) return hot ? 1.0f : 0.0f;
     return lg__anim_key(lg__hash("#hot", 4, id), hot ? 1.0f : 0.0f, m);
 }
 /* the corner radius of a part h tall: the style's, or half its height for a pill */
@@ -2940,7 +3121,7 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
         /* an exponential approach, 99% of the way after `seconds`: k = 1 - e^-x, with e^x from
            its first terms (close enough for a frame's step, and no maths library needed) */
         float x = seconds > 0 ? 4.6f * lg__c.dt / seconds : 0;
-        float k = seconds > 0 ? 1.0f - 1.0f / (1 + x + x * x / 2 + x * x * x / 6) : 1.0f;
+        float k = seconds > 0 && !lg__c.reduced_motion ? 1.0f - 1.0f / (1 + x + x * x / 2 + x * x * x / 6) : 1.0f;
         value += (target - value) * k;
         if (k >= 1 || lg__absf(target - value) < 0.005f) value = target;
         else lg__c.again = 1;
@@ -3260,6 +3441,7 @@ LGDEF void lg_shutdown(void) {
     while (lg__c.nredo > 0) LOGUIA_FREE(lg__c.redo[--lg__c.nredo].text);
     LOGUIA_FREE(lg__c.own_pixels); LOGUIA_FREE(lg__c.own_pixels2); LOGUIA_FREE(lg__c.v); LOGUIA_FREE(lg__c.idx);
     LOGUIA_FREE(lg__c.cmds); LOGUIA_FREE(lg__c.cmd_layer);
+    lg__ax_free();
     memset(&lg__c, 0, sizeof lg__c);
 }
 
@@ -3319,6 +3501,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;
+    lg__ax_begin_frame();
     c->nv = c->ni = c->ncmd = c->nclips = c->nids = 0;
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;
@@ -3407,8 +3590,303 @@ LGDEF void lg_end_frame(void) {
     memset(c->key_pressed, 0, sizeof c->key_pressed);
     memset(c->key_ctrl, 0, sizeof c->key_ctrl);
     memset(c->key_shift, 0, sizeof c->key_shift);
+    lg__ax_end_frame();
 }
 LGDEF const lg_draw_list *lg_get_draw_list(void) { return &lg__c.list; }
+
+/* ---------------------------------------------------------------- accessibility */
+
+static int lg__ax_grow(void **p, int *cap, int need, int size) {
+    int n = *cap ? *cap : 64;
+    void *q;
+    if (need <= *cap) return 1;
+    while (n < need) n *= 2;
+    q = LOGUIA_REALLOC(*p, (size_t)n * (size_t)size);
+    if (!q) return 0;
+    *p = q; *cap = n;
+    return 1;
+}
+/* text kept for this frame's nodes; 0 is "" */
+static int lg__ax_str(const char *s, const char *e) {
+    lg__ctx *c = &lg__c;
+    int n = s ? (int)(e ? e - s : (long)strlen(s)) : 0, at;
+    if (n <= 0) return 0;
+    if (!lg__ax_grow((void **)&c->ax_txt, &c->captxt, c->ntxt + n + 1, 1)) return 0;
+    at = c->ntxt;
+    memcpy(c->ax_txt + at, s, (size_t)n);
+    c->ax_txt[at + n] = 0;
+    c->ntxt += n + 1;
+    return at;
+}
+/* a text with every character shown as a dot, as a password field shows it */
+static int lg__ax_dots(const char *s) {
+    char dots[3 * 256];
+    int n = 0;
+    while (*s && n < (int)sizeof dots - 3) {
+        unsigned int cp;
+        s = lg__utf8(s, s + 4, &cp);
+        dots[n++] = (char)0xE2; dots[n++] = (char)0x80; dots[n++] = (char)0xA2;
+    }
+    return lg__ax_str(dots, dots + n);
+}
+static int lg__ax_chars(const char *s, int bytes) {      /* how many characters the first `bytes` are */
+    int n = 0, i;
+    for (i = 0; i < bytes && s[i]; i++) n += ((unsigned char)s[i] & 0xC0) != 0x80;
+    return n;
+}
+static int lg__ax_bytes(const char *s, int chars) {      /* where character number `chars` starts */
+    int i = 0;
+    while (s[i] && chars > 0) { i++; while (((unsigned char)s[i] & 0xC0) == 0x80) i++; chars--; }
+    return i;
+}
+static int lg__ax_parent(void) { return lg__c.nax_stack ? lg__c.ax_stack[lg__c.nax_stack - 1].node : -1; }
+static int lg__ax_parent_role(void) { int p = lg__ax_parent(); return p >= 0 ? lg__c.ax[p].role : LG_ROLE_NONE; }
+/* a node for the part just made: id 0 gives one that stays the same while the parts around it do */
+static int lg__ax_add(int role, unsigned int id, lg__rect r, const char *name, const char *name_end, int state) {
+    lg__ctx *c = &lg__c;
+    lg_access_node *n;
+    lg__rect cl;
+    int i, parent;
+    if (!c->ax_on) return -1;
+    if (!lg__ax_grow((void **)&c->ax, &c->capax, c->nax + 1, (int)sizeof *c->ax) ||
+        !lg__ax_grow((void **)&c->ax_soff, &c->capsoff, (c->nax + 1) * 4, (int)sizeof(int))) return -1;
+    parent = lg__ax_parent();
+    if (!id) {
+        int k = c->nax_stack ? c->ax_stack[c->nax_stack - 1].anon++ : c->ax_top_anon++;
+        id = lg__hash(&k, (int)sizeof k, (parent >= 0 ? c->ax[parent].id : 0x51EDu) ^ 0xA11Cu);
+    }
+    i = c->nax++;
+    n = &c->ax[i];
+    memset(n, 0, sizeof *n);
+    n->id = id; n->parent = parent; n->role = role; n->depth = c->nax_stack;
+    n->x = r.x; n->y = r.y; n->w = r.w; n->h = r.h;
+    n->row = n->column = -1;
+    if (c->win && c->win->hidden) state |= LG_ACCESS_HIDDEN;
+    else if (c->nclips) {
+        cl = lg__clip();
+        if (r.x >= cl.x + cl.w || r.y >= cl.y + cl.h || r.x + r.w <= cl.x || r.y + r.h <= cl.y) state |= LG_ACCESS_OFFSCREEN;
+    }
+    if ((state & LG_ACCESS_FOCUSABLE) && (c->focus ? c->focus == id : c->nav_id == id) && !(state & LG_ACCESS_HIDDEN)) {
+        state |= LG_ACCESS_FOCUSED;
+        c->ax_focus = i;
+    }
+    n->state = state;
+    c->ax_soff[i * 4] = lg__ax_str(name, name_end);
+    c->ax_soff[i * 4 + 1] = c->ax_soff[i * 4 + 2] = c->ax_soff[i * 4 + 3] = 0;
+    c->ax_last = i;
+    return i;
+}
+static void lg__ax_push(int node) {
+    lg__ctx *c = &lg__c;
+    if (c->nax_stack >= (int)(sizeof c->ax_stack / sizeof c->ax_stack[0])) { c->nax_stack++; return; }
+    c->ax_stack[c->nax_stack].node = node;
+    c->ax_stack[c->nax_stack].anon = 0;
+    c->nax_stack++;
+}
+static void lg__ax_pop_to(int depth) { if (lg__c.nax_stack > depth) lg__c.nax_stack = depth < 0 ? 0 : depth; }
+static void lg__ax_set_text(int i, int which, const char *s, const char *e) { if (i >= 0) lg__c.ax_soff[i * 4 + which] = lg__ax_str(s, e); }
+/* a request from lg_access_do for this widget, taken: 1 when there was one */
+static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
+    lg__ctx *c = &lg__c;
+    int k;
+    for (k = 0; k < c->nax_do; k++) {
+        if (c->ax_do[k].id != id || c->ax_do[k].action != action) continue;
+        if (value) *value = c->ax_do[k].value;
+        if (text) *text = c->ax_do[k].text; else LOGUIA_FREE(c->ax_do[k].text);
+        c->ax_do[k] = c->ax_do[--c->nax_do];
+        c->again = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void lg__ax_index(const lg_access_node *n, int count, int **map, int *cap) {
+    int size = 16, i;
+    while (size < count * 2) size *= 2;
+    if (*cap < size) {
+        int *m = (int *)LOGUIA_REALLOC(*map, (size_t)size * sizeof(int));
+        if (!m) { *cap = 0; return; }
+        *map = m; *cap = size;
+    }
+    memset(*map, 0, (size_t)*cap * sizeof(int));
+    for (i = 0; i < count; i++) {
+        unsigned int h = n[i].id & (unsigned int)(*cap - 1);
+        while ((*map)[h]) { if (n[(*map)[h] - 1].id == n[i].id) break; h = (h + 1) & (unsigned int)(*cap - 1); }
+        if (!(*map)[h]) (*map)[h] = i + 1;            /* the first of two with one id wins */
+    }
+}
+static int lg__ax_lookup(const lg_access_node *n, const int *map, int cap, unsigned int id) {
+    unsigned int h;
+    if (!cap) return -1;
+    for (h = id & (unsigned int)(cap - 1); map[h]; h = (h + 1) & (unsigned int)(cap - 1))
+        if (n[map[h] - 1].id == id) return map[h] - 1;
+    return -1;
+}
+static int lg__ax_same(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : "") == 0; }
+/* at the end of a frame: the texts in place, what changed since the frame before, and this frame kept for the next */
+static void lg__ax_finish(void) {
+    lg__ctx *c = &lg__c;
+    int i;
+    for (i = 0; i < c->nax; i++) {
+        lg_access_node *n = &c->ax[i];
+        const char *t = c->ax_txt ? c->ax_txt : "";
+        n->name = c->ax_txt ? t + c->ax_soff[i * 4] : "";
+        n->description = c->ax_txt ? t + c->ax_soff[i * 4 + 1] : "";
+        n->text = c->ax_txt ? t + c->ax_soff[i * 4 + 2] : "";
+        n->shortcut = c->ax_txt ? t + c->ax_soff[i * 4 + 3] : "";
+    }
+    lg__ax_index(c->ax, c->nax, &c->ax_map, &c->capmap);
+    lg__ax_index(c->ax_old, c->nax_old, &c->ax_map_old, &c->capmap_old);
+    for (i = 0; i < c->nax; i++) {
+        lg_access_node *n = &c->ax[i];
+        int o = lg__ax_lookup(c->ax_old, c->ax_map_old, c->capmap_old, n->id);
+        if (o < 0) {
+            n->changes = LG_ACCESS_NEW;
+            if (n->parent >= 0) c->ax[n->parent].changes |= LG_ACCESS_CHILDREN_CHANGED;
+            continue;
+        } else {
+            const lg_access_node *p = &c->ax_old[o];
+            if (!lg__ax_same(n->name, p->name)) n->changes |= LG_ACCESS_NAME_CHANGED;
+            if (!lg__ax_same(n->description, p->description)) n->changes |= LG_ACCESS_DESCRIPTION_CHANGED;
+            if (!lg__ax_same(n->text, p->text)) n->changes |= LG_ACCESS_TEXT_CHANGED;
+            if (n->value != p->value || n->min != p->min || n->max != p->max) n->changes |= LG_ACCESS_VALUE_CHANGED;
+            if (n->state != p->state) n->changes |= LG_ACCESS_STATE_CHANGED;
+            if (n->caret != p->caret || n->selection != p->selection) n->changes |= LG_ACCESS_CARET_MOVED;
+            if (n->x != p->x || n->y != p->y || n->w != p->w || n->h != p->h) n->changes |= LG_ACCESS_MOVED;
+            if ((n->parent >= 0 ? c->ax[n->parent].id : 0) != (p->parent >= 0 ? c->ax_old[p->parent].id : 0) && n->parent >= 0)
+                c->ax[n->parent].changes |= LG_ACCESS_CHILDREN_CHANGED;
+        }
+    }
+    c->ngone = 0;
+    for (i = 0; i < c->nax_old; i++) {
+        int now;
+        if (lg__ax_lookup(c->ax, c->ax_map, c->capmap, c->ax_old[i].id) >= 0) continue;
+        if (!lg__ax_grow((void **)&c->ax_gone, &c->capgone, c->ngone + 1, (int)sizeof(unsigned int)) ||
+            !lg__ax_grow((void **)&c->ax_gone_in, &c->capgone_in, c->ngone + 1, (int)sizeof(unsigned int))) break;
+        c->ax_gone_in[c->ngone] = c->ax_old[i].parent >= 0 ? c->ax_old[c->ax_old[i].parent].id : 0;
+        c->ax_gone[c->ngone++] = c->ax_old[i].id;
+        now = c->ax_old[i].parent >= 0 ? lg__ax_lookup(c->ax, c->ax_map, c->capmap, c->ax_old[c->ax_old[i].parent].id) : -1;
+        if (now >= 0) c->ax[now].changes |= LG_ACCESS_CHILDREN_CHANGED;
+    }
+}
+/* the frame after: this frame's nodes become the old ones (lg_begin_frame) */
+static void lg__ax_keep(void) {
+    lg__ctx *c = &lg__c;
+    int i;
+    if (!lg__ax_grow((void **)&c->ax_old, &c->capax_old, c->nax, (int)sizeof *c->ax) ||
+        !lg__ax_grow((void **)&c->ax_txt_old, &c->captxt_old, c->ntxt + 1, 1)) { c->nax_old = 0; return; }
+    if (c->nax) memcpy(c->ax_old, c->ax, (size_t)c->nax * sizeof *c->ax);
+    if (c->ntxt) memcpy(c->ax_txt_old, c->ax_txt, (size_t)c->ntxt);
+    c->nax_old = c->nax;
+    for (i = 0; i < c->nax; i++) {      /* the texts now point into the old copy */
+        lg_access_node *n = &c->ax_old[i];
+        n->name = c->ax_txt_old + c->ax_soff[i * 4];
+        n->description = c->ax_txt_old + c->ax_soff[i * 4 + 1];
+        n->text = c->ax_txt_old + c->ax_soff[i * 4 + 2];
+        n->shortcut = c->ax_txt_old + c->ax_soff[i * 4 + 3];
+    }
+}
+static void lg__ax_begin_frame(void) {
+    lg__ctx *c = &lg__c;
+    if (c->ax_on && c->ax_txt) lg__ax_keep();
+    c->nax = 0; c->nax_stack = 0; c->ax_top_anon = 0;
+    c->ntxt = 0;
+    if (c->ax_on && lg__ax_grow((void **)&c->ax_txt, &c->captxt, 1, 1)) { c->ax_txt[0] = 0; c->ntxt = 1; }
+    c->ax_focus = c->ax_last = -1;
+    c->ax_popup_owner = -1;
+    c->ax_said = 0;
+}
+static void lg__ax_end_frame(void) {
+    lg__ctx *c = &lg__c;
+    int k;
+    for (k = 0; k < c->nax_do; k++)             /* asked before this frame and nothing took it: its widget is gone */
+        if (c->ax_do[k].frame < c->frame) { LOGUIA_FREE(c->ax_do[k].text); c->ax_do[k--] = c->ax_do[--c->nax_do]; }
+    if (c->ax_on) lg__ax_finish();
+}
+static void lg__ax_free(void) {
+    lg__ctx *c = &lg__c;
+    int k;
+    for (k = 0; k < c->nax_do; k++) LOGUIA_FREE(c->ax_do[k].text);
+    LOGUIA_FREE(c->ax); LOGUIA_FREE(c->ax_old); LOGUIA_FREE(c->ax_soff); LOGUIA_FREE(c->ax_txt); LOGUIA_FREE(c->ax_txt_old);
+    LOGUIA_FREE(c->ax_map); LOGUIA_FREE(c->ax_map_old); LOGUIA_FREE(c->ax_gone); LOGUIA_FREE(c->ax_gone_in);
+}
+
+LGDEF void lg_access_enable(int on) {
+    lg__ctx *c = &lg__c;
+    if (!on == !c->ax_on) return;
+    c->ax_on = on != 0;
+    c->nax = c->nax_old = c->ngone = 0;
+    c->again = 1;
+}
+LGDEF int lg_access_enabled(void) { return lg__c.ax_on; }
+LGDEF const lg_access_node *lg_access_nodes(int *count) { if (count) *count = lg__c.nax; return lg__c.ax; }
+LGDEF int lg_access_removed(const unsigned int **ids, const unsigned int **parents) {
+    if (ids) *ids = lg__c.ax_gone;
+    if (parents) *parents = lg__c.ax_gone_in;
+    return lg__c.ngone;
+}
+LGDEF const lg_access_node *lg_access_before(unsigned int id) {
+    int i = lg__ax_lookup(lg__c.ax_old, lg__c.ax_map_old, lg__c.capmap_old, id);
+    return i >= 0 ? &lg__c.ax_old[i] : 0;
+}
+LGDEF int lg_access_find(unsigned int id) { return lg__ax_lookup(lg__c.ax, lg__c.ax_map, lg__c.capmap, id); }
+LGDEF int lg_access_focus(void) { return lg__c.ax_focus; }
+LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text) {
+    lg__ctx *c = &lg__c;
+    int k;
+    for (k = 0; k < c->nax_do; k++)           /* the newest request for a widget replaces an older one of the same kind */
+        if (c->ax_do[k].id == id && c->ax_do[k].action == action) { LOGUIA_FREE(c->ax_do[k].text); c->ax_do[k] = c->ax_do[--c->nax_do]; break; }
+    if (c->nax_do >= (int)(sizeof c->ax_do / sizeof c->ax_do[0])) return;
+    k = c->nax_do++;
+    c->ax_do[k].id = id; c->ax_do[k].action = action; c->ax_do[k].value = value; c->ax_do[k].frame = c->frame;
+    c->ax_do[k].text = 0;
+    if (text) {
+        size_t n = strlen(text);
+        c->ax_do[k].text = (char *)LOGUIA_MALLOC(n + 1);
+        if (c->ax_do[k].text) memcpy(c->ax_do[k].text, text, n + 1);
+    }
+    c->again = 1;
+}
+LGDEF int lg_access_waiting(void) { return lg__c.nax_do > 0; }
+LGDEF void lg_announce(const char *text, int urgent) {
+    lg__ctx *c = &lg__c;
+    size_t n = strlen(text);
+    if (n >= sizeof c->ax_say) n = sizeof c->ax_say - 1;
+    while (n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80) n--;      /* never half a character */
+    memcpy(c->ax_say, text, n);
+    c->ax_say[n] = 0;
+    c->ax_said = 1;
+    c->ax_urgent = urgent != 0;
+}
+LGDEF const char *lg_access_announcement(int *urgent) {
+    if (urgent) *urgent = lg__c.ax_urgent;
+    return lg__c.ax_said ? lg__c.ax_say : 0;
+}
+LGDEF void lg_access_item(int role, const char *name, int state) {
+    lg__ctx *c = &lg__c;
+    lg_access_node *n;
+    if (c->ax_last < 0 || !c->ax_on) return;
+    n = &c->ax[c->ax_last];
+    n->role = role;
+    if (name) lg__ax_set_text(c->ax_last, 0, name, lg__label_end(name));
+    n->state = state | (n->state & (LG_ACCESS_FOCUSED | LG_ACCESS_HIDDEN | LG_ACCESS_OFFSCREEN | LG_ACCESS_FOCUSABLE));
+}
+LGDEF void lg_access_value(float value, float lo, float hi, const char *text) {
+    lg__ctx *c = &lg__c;
+    if (c->ax_last < 0 || !c->ax_on) return;
+    c->ax[c->ax_last].value = value; c->ax[c->ax_last].min = lo; c->ax[c->ax_last].max = hi;
+    if (text) lg__ax_set_text(c->ax_last, 2, text, 0);
+}
+LGDEF void lg_access_description(const char *text) { if (lg__c.ax_on && text) lg__ax_set_text(lg__c.ax_last, 1, text, 0); }
+LGDEF int lg_access_add(int role, const char *name, float x, float y, float w, float h, int state) {
+    return lg__ax_add(role, 0, lg__r(x, y, w, h), name, name ? lg__label_end(name) : 0, state);
+}
+LGDEF void lg_access_begin_group(int role, const char *name, float x, float y, float w, float h) {
+    lg__ax_push(lg__ax_add(role, name && *name ? lg__id(name) : 0, lg__r(x, y, w, h), name, name ? lg__label_end(name) : 0, 0));
+}
+LGDEF void lg_access_end_group(void) { lg__ax_pop_to(lg__c.nax_stack - 1); }
+LGDEF void lg_set_reduced_motion(int on) { lg__c.reduced_motion = on != 0; }
+LGDEF int lg_reduced_motion(void) { return lg__c.reduced_motion; }
 
 /* ---------------------------------------------------------------- interaction */
 
@@ -3433,6 +3911,18 @@ static int lg__behavior(unsigned int id, lg__rect r, int *hovered, int *held) {
 static int lg__widget(unsigned int id, lg__rect r, int *hovered, int *held) {
     lg__ctx *c = &lg__c;
     int clicked = lg__behavior(id, r, hovered, held);
+    if (c->nax_do) {            /* a screen reader asked: pressing is the keyboard's Enter, focusing its Tab */
+        if (lg__ax_take(id, LG_ACCESS_PRESS, 0, 0)) { clicked = c->item_key = 1; c->nav_id = id; }
+        if (lg__ax_take(id, LG_ACCESS_FOCUS, 0, 0)) { c->nav_id = c->nav_arrived = id; c->nav_show = c->nav_scroll = 1; }
+        if (lg__ax_take(id, LG_ACCESS_SHOW, 0, 0)) {
+            lg__box *b = c->box;
+            if (b) {
+                float top = b->inner.y + b->pad, bottom = b->inner.y + b->inner.h - b->pad;
+                if (r.y < top) b->scroll -= top - r.y;
+                else if (r.y + r.h > bottom) b->scroll += r.y + r.h - bottom;
+            }
+        }
+    }
     if (c->nav_off || (c->win && c->win->hidden)) return clicked;
     /* while a popup is open the keyboard stays inside the innermost one */
     if (c->npopups && !(c->win && c->win->is_popup && c->win->id == c->popups[c->npopups - 1])) return clicked;
@@ -3539,6 +4029,7 @@ LGDEF void lg_separator(void) {
     lg__rect r;
     l->same_line = 0;
     r = lg__place(l->x1 - l->x0 - l->indent, 1);
+    lg__ax_add(LG_ROLE_SEPARATOR, 0, r, 0, 0, 0);
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
 }
 LGDEF void lg_reserve(float w, float h, float *x, float *y) {
@@ -3547,7 +4038,10 @@ LGDEF void lg_reserve(float w, float h, float *x, float *y) {
     if (y) *y = r.y;
 }
 LGDEF int lg_interact(const char *name, float x, float y, float w, float h) {
-    return lg__widget(lg__id(name), lg__r(x, y, w, h), 0, 0);
+    unsigned int id = lg__id(name);
+    int clicked = lg__widget(id, lg__r(x, y, w, h), 0, 0);
+    lg__ax_add(LG_ROLE_BUTTON, id, lg__r(x, y, w, h), name, lg__label_end(name), LG_ACCESS_FOCUSABLE);
+    return clicked;
 }
 LGDEF void lg_push_id(int n) { lg__push(lg__hash(&n, (int)sizeof n, lg__seed())); }
 LGDEF void lg_push_id_str(const char *s) { lg__push(lg__id(s)); }
@@ -3715,6 +4209,9 @@ LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int fl
     if (!front) lg__push_clip_raw(lg__r(0, 0, 0, 0));       /* behind another tab: its contents are laid out, but nothing shows */
     b->bar_y = wr.y + th;
     b->bar_h = b->bar > 0 && b->bar >= c->frame - 1 ? lg__line_h() + 2 * s->padding_y : 0;
+    c->nax_stack = 0;
+    lg__ax_push(lg__ax_add(flags & LG__WINDOW_BAR ? LG_ROLE_MENU_BAR : LG_ROLE_WINDOW, b->id, wr, title, title_end,
+                           b->z == c->top_z || d ? LG_ACCESS_ACTIVE : 0));
     lg__box_begin(b, lg__r(wr.x + bd, wr.y + th + b->bar_h, wr.w - 2 * bd, lg__max(0, wr.h - th - b->bar_h - bd)), flags);
     return front;
 }
@@ -3762,6 +4259,7 @@ LGDEF void lg_end(void) {
     c->box = c->win = 0;
     c->layer = 0;
     c->nids = c->nclips = 0;
+    c->nax_stack = 0;
 }
 
 LGDEF void lg_dock_window(const char *title, const char *next_to, int side, float share) {
@@ -3818,14 +4316,16 @@ static lg__box *lg__panel(unsigned int id, float w, float h, int flags, float pa
 }
 LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) {
     int bg = !(flags & LG_WINDOW_NO_BACKGROUND);
-    lg__panel(lg__id(name), w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
+    lg__box *b = lg__panel(lg__id(name), w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
+    lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, 0, 0, 0));
 }
-LGDEF void lg_end_panel(void) {
+static void lg__end_panel(void) {
     lg__box *b = lg__c.box;
     LOGUIA_ASSERT(b && !b->is_window && "lg_end_panel without lg_begin_panel");
     lg__box_end(b);
     lg__c.box = b->parent;
 }
+LGDEF void lg_end_panel(void) { lg__ax_pop_to(lg__c.nax_stack - 1); lg__end_panel(); }
 
 /* ---------------------------------------------------------------- popups */
 
@@ -3871,6 +4371,8 @@ static int lg__begin_popup(unsigned int id) {
     float pad = s->padding_y + 2, bd = s->border, w, h, max_h, unroll;
     lg__saved *sv;
     lg__box *b;
+    int owner = c->ax_popup_owner;
+    c->ax_popup_owner = -1;
     if (d >= c->npopups || c->popups[d] != id) return 0;
     c->popup_seen[d] = c->frame;
     /* as tall as the room below where it opens (a menu under a toolbar), and at least 60% of the screen */
@@ -3898,7 +4400,7 @@ static int lg__begin_popup(unsigned int id) {
     c->layer = b->z;
     /* With the material's motion it unrolls downward from its top edge as it opens. */
     unroll = 1;
-    if (!fresh && s->material.motion > 0) {
+    if (!fresh && s->material.motion > 0 && !c->reduced_motion) {
         if (c->popup_shown[d] < 0) c->popup_shown[d] = c->time;
         unroll = (float)((c->time - c->popup_shown[d]) / s->material.motion);
         if (unroll < 1) c->again = 1;
@@ -3914,6 +4416,9 @@ static int lg__begin_popup(unsigned int id) {
         lg__raised_lift(b->rect, lg__col(LG_COL_WINDOW), s->rounding, 0, 0);
     }
     lg__box_begin(b, lg__r(b->rect.x + bd, b->rect.y + bd, b->rect.w - 2 * bd, b->rect.h - 2 * bd), 0);
+    c->ax_popup_mark[d] = c->nax_stack;         /* what it holds is inside the menu or list that opened it, or inside a popup node */
+    lg__ax_push(owner >= 0 ? owner : lg__ax_add(LG_ROLE_POPUP, id, b->rect, 0, 0, 0));
+    sv->ax_last = c->ax_last;
     c->pdepth++;
     return 1;
 }
@@ -3928,6 +4433,8 @@ LGDEF void lg_end_popup(void) {
     lg__box_end(b);
     lg__outliner(b->rect, c->style.border, lg__col(LG_COL_BORDER));
     sv = &c->saved[--c->pdepth];
+    lg__ax_pop_to(c->ax_popup_mark[c->pdepth]);
+    c->ax_last = sv->ax_last;
     c->box = sv->box; c->win = sv->win; c->layer = sv->layer; c->nids = sv->nids; c->nclips = sv->nclips;
     c->item_id = sv->item_id; c->item_rect = sv->item_rect;
     c->item_hovered = sv->item_hovered; c->item_pressed = sv->item_pressed; c->item_key = sv->item_key;
@@ -3941,6 +4448,7 @@ LGDEF void lg_tooltip(const char *text) {
     const char *p, *e;
     float w = 0, h = 0, lh = lg__line_h(), x, y;
     int layer = c->layer;
+    if (c->ax_on && c->ax_last >= 0) lg__ax_set_text(c->ax_last, 1, text, 0);
     if (!c->item_hovered || c->active) return;
     if (c->npopups && c->pdepth == 0) return;   /* behind an open popup: the popup is what matters now */
     for (p = text;; p = e + 1) {
@@ -4022,6 +4530,9 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     t->x0 = l->x0; t->x1 = l->x1; t->indent = l->indent;
     t->top = t->row_y = t->bottom = l->cy;
     lg_push_id_str(name);
+    c->ax_table_mark = c->nax_stack;
+    lg__ax_push(lg__ax_add(LG_ROLE_TABLE, t->id, lg__r(t->colx[0], t->top, t->colx[columns] - t->colx[0], 0), name, lg__label_end(name), 0));
+    c->ax_cell_mark = c->nax_stack;
 }
 LGDEF void lg_table_next(void) {
     lg__ctx *c = &lg__c;
@@ -4031,6 +4542,7 @@ LGDEF void lg_table_next(void) {
     lg__rect cl;
     LOGUIA_ASSERT(t->on && "lg_table_next outside a table");
     if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
+    lg__ax_pop_to(c->ax_cell_mark);
     t->col++;
     if (t->col == t->cols || t->row < 0) {          /* a new row */
         int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? LG_COL_TITLE : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
@@ -4053,6 +4565,13 @@ LGDEF void lg_table_next(void) {
     cl = lg__clip();
     lg__push_clip(lg__r(t->colx[t->col], cl.y, t->colx[t->col + 1] - t->colx[t->col], cl.h));
     lg_push_id(t->row * t->cols + t->col);          /* the same label may be used in every cell */
+    if (c->ax_on) {
+        int k = t->row * t->cols + t->col;
+        int head = t->row == 0 && (t->flags & LG_TABLE_HEADER);
+        lg__ax_push(lg__ax_add(head ? LG_ROLE_COLUMN_HEADER : LG_ROLE_CELL, lg__hash(&k, (int)sizeof k, t->id ^ 0xCE11u),
+                               lg__r(t->colx[t->col], t->row_y, t->colx[t->col + 1] - t->colx[t->col], lg__line_h() + 2 * s->padding_y), 0, 0, 0));
+        if (c->ax_last >= 0) { c->ax[c->ax_last].row = t->row; c->ax[c->ax_last].column = t->col; }
+    }
 }
 LGDEF void lg_end_table(void) {
     lg__ctx *c = &lg__c;
@@ -4061,6 +4580,7 @@ LGDEF void lg_end_table(void) {
     int i;
     LOGUIA_ASSERT(t->on && "lg_end_table without lg_begin_table");
     if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
+    lg__ax_pop_to(c->ax_table_mark);
     if (t->row >= 0) lg__table_row_end();
     for (i = 1; i < t->cols && (t->flags & LG_TABLE_RESIZE); i++) {         /* the lines between columns can be dragged */
         int hov, held, *shift = lg__table_shift(i);
@@ -4095,15 +4615,21 @@ LGDEF int lg_table_sort(int *column, int *descending) {
 
 LGDEF void lg_text_colored(unsigned int rgba, const char *text) {
     const char *s = text;
+    lg__rect all = lg__r(0, 0, 0, 0);
+    int first = 1;
     for (;;) {                                  /* one layout line per line of text */
         const char *e = strchr(s, '\n');
         lg__rect r;
         if (!e) e = s + strlen(s);
         r = lg__place(lg__text_w(s, e), lg__line_h());
         lg__text(r.x, r.y, s, e, rgba);
+        if (first) all = r;
+        else { all.w = lg__max(all.w, r.x + r.w - all.x); all.h = r.y + r.h - all.y; }
+        first = 0;
         if (!*e) break;
         s = e + 1;
     }
+    lg__ax_add(LG_ROLE_LABEL, 0, all, text, 0, 0);
 }
 LGDEF void lg_text(const char *text) { lg_text_colored(lg__col(LG_COL_TEXT), text); }
 
@@ -4145,6 +4671,7 @@ LGDEF void lg_text_wrapped(const char *text) {
     lg__rect r;
     do { lg__wrap(s, max_w, &next); lines++; s = next; } while (*s);
     r = lg__place(max_w, lh * lines);
+    lg__ax_add(LG_ROLE_LABEL, 0, r, text, 0, 0);
     for (s = text, y = r.y; lines-- > 0; s = next, y += lh) {
         e = lg__wrap(s, max_w, &next);
         lg__text(r.x, y, s, e, lg__col(LG_COL_TEXT));
@@ -4174,6 +4701,7 @@ LGDEF int lg_button(const char *label) {
     unsigned int id = lg__id(label);
     int hov, held, clicked = lg__widget(id, r, &hov, &held), down = held && hov;
     float hot = lg__hot(id, hov || held), sink = down ? s->material.press : 0;
+    lg__ax_add(LG_ROLE_BUTTON, id, r, label, e, LG_ACCESS_FOCUSABLE | (down ? LG_ACCESS_PRESSED : 0));
     if (!lg__paint(LG_PART_BUTTON, r, hot, down, lg__c.nav_show && lg__c.nav_id == id, 0, 0, 0))
         lg__raised(r, down ? lg__col(LG_COL_BUTTON_ACTIVE) : lg_mix(lg__col(LG_COL_BUTTON), lg__col(LG_COL_BUTTON_HOVER), hot),
                    lg__part_round(r.h), down);
@@ -4193,6 +4721,7 @@ LGDEF int lg_checkbox(const char *label, int *value) {
     int hov, clicked = lg__widget(id, r, &hov, 0);
     float hot = lg__hot(id, hov);
     if (clicked) *value = !*value;
+    lg__ax_add(LG_ROLE_CHECKBOX, id, r, label, e, LG_ACCESS_FOCUSABLE | LG_ACCESS_CHECKABLE | (*value ? LG_ACCESS_CHECKED : 0));
     if (!lg__paint(LG_PART_CHECKBOX, box, hot, 0, lg__c.nav_show && lg__c.nav_id == id, *value, 0, (float)*value)) {
         lg__sunken(box, lg_mix(lg__col(LG_COL_FRAME), lg__col(LG_COL_FRAME_HOVER), hot), rad);
         lg__field_edge(box, rad, lg_mix(lg__col(LG_COL_BORDER), lg__col(LG_COL_ACCENT), hot));
@@ -4250,6 +4779,10 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     int hov, held, clicked, n;
     char buf[32];
 
+    if (c->nax_do && lg__ax_take(id, LG_ACCESS_SET_VALUE, &t, 0)) {     /* a screen reader set it */
+        if (whole) t = lg__floor(t + 0.5f);
+        *value = lo < hi ? lg__clamp(t, lo, hi) : lg__clamp(t, hi, lo);
+    }
     if (c->num_id == id) {          /* the number is being typed: the slider is a text field for now */
         int fresh = c->num_frame == c->frame - 1, shown = 0, cancel = !c->num[0];
         if (fresh && c->focus == id) {
@@ -4304,6 +4837,12 @@ static int lg__slider(const char *label, float *value, float lo, float hi, int w
     else
         lg__fill_round(knob, lg__col(LG_COL_ACCENT), lg__max(0, s->rounding - in), 15);
     n = lg__ftoa(*value, whole ? 0 : 2, buf);
+    if (lg__ax_add(LG_ROLE_SLIDER, id, r, label, lg__label_end(label), LG_ACCESS_FOCUSABLE) >= 0) {
+        lg_access_node *a = &c->ax[c->ax_last];
+        a->value = *value; a->min = lo < hi ? lo : hi; a->max = lo < hi ? hi : lo;
+        a->step = whole ? 1 : (a->max - a->min) / 100;
+        lg__ax_set_text(c->ax_last, 2, buf, buf + n);
+    }
     lg__push_clip(r);
     lg__text(r.x + (r.w - lg__text_w(buf, buf + n)) / 2, r.y + s->padding_y, buf, buf + n, lg__col(LG_COL_TEXT));
     lg__pop_clip();
@@ -4322,6 +4861,10 @@ LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi) {
 LGDEF void lg_progress(float fraction, const char *text) {
     lg_style *s = &lg__c.style;
     lg__rect r = lg__place(lg__width(0), lg__line_h() + 2 * s->padding_y);
+    if (lg__ax_add(LG_ROLE_PROGRESS, 0, r, 0, 0, 0) >= 0) {
+        lg__c.ax[lg__c.ax_last].value = lg__clamp(fraction, 0, 1); lg__c.ax[lg__c.ax_last].max = 1;
+        if (text) lg__ax_set_text(lg__c.ax_last, 2, text, 0);
+    }
     if (!lg__paint(LG_PART_PROGRESS, r, 0, 0, 0, 0, 0, lg__clamp(fraction, 0, 1))) {
         lg__sunken(r, lg__col(LG_COL_FRAME), lg__part_round(r.h));
         lg__field_edge(r, lg__part_round(r.h), lg__col(LG_COL_BORDER));
@@ -4332,14 +4875,19 @@ LGDEF void lg_progress(float fraction, const char *text) {
             lg__raised_lift(done, lg__col(LG_COL_ACCENT), lg__part_round(r.h), 0, 0);
     }
     if (text) {
-        lg__push_clip(r);
-        lg__text(r.x + (r.w - lg_text_width(text)) / 2, r.y + s->padding_y, text, text + strlen(text), lg__col(LG_COL_TEXT));
+        float tx = r.x + (r.w - lg_text_width(text)) / 2, filled = r.w * lg__clamp(fraction, 0, 1);
+        lg__push_clip(lg__r(r.x + filled, r.y, r.w - filled, r.h));
+        lg__text(tx, r.y + s->padding_y, text, text + strlen(text), lg__col(LG_COL_TEXT));
+        lg__pop_clip();
+        lg__push_clip(lg__r(r.x, r.y, filled, r.h));     /* over the fill: whichever of the two text colours stands out more on it */
+        lg__text(tx, r.y + s->padding_y, text, text + strlen(text), lg__on(lg__col(LG_COL_ACCENT)));
         lg__pop_clip();
     }
 }
 
 LGDEF void lg_image(void *texture, float w, float h) {
     lg__rect r = lg__place(w, h);
+    lg__ax_add(LG_ROLE_IMAGE, 0, r, 0, 0, 0);
     lg__quad(r.x, r.y, r.w, r.h, 0, 0, 1, 1, 0xFFFFFFFF, texture);
 }
 
@@ -4364,6 +4912,9 @@ LGDEF int lg_selectable(const char *label, int selected) {
     const char *e = lg__label_end(label);
     int hov, clicked;
     lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x, selected, -1, &hov, &clicked);
+    int in_menu = lg__ax_parent_role() == LG_ROLE_MENU || lg__ax_parent_role() == LG_ROLE_POPUP;
+    lg__ax_add(in_menu ? LG_ROLE_MENU_ITEM : LG_ROLE_LIST_ITEM, lg__c.item_id, r, label, e,
+               LG_ACCESS_FOCUSABLE | (in_menu ? 0 : LG_ACCESS_SELECTABLE) | (selected ? LG_ACCESS_SELECTED : 0));
     lg__push_clip(r);
     lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__col(LG_COL_TEXT));
     lg__pop_clip();
@@ -4397,6 +4948,8 @@ LGDEF int lg_begin_menu_bar(void) {
     b->lay.x0 = b->lay.max_x = strip.x; b->lay.x1 = strip.x + strip.w;
     b->lay.cy = b->lay.max_y = strip.y;
     c->in_bar = 1;
+    c->ax_bar_mark = c->nax_stack;
+    if (!c->main_bar) lg__ax_push(lg__ax_add(LG_ROLE_MENU_BAR, lg__hash("#menubar", 8, b->id), strip, 0, 0, 0));
     return 1;
 }
 LGDEF void lg_end_menu_bar(void) {
@@ -4404,6 +4957,7 @@ LGDEF void lg_end_menu_bar(void) {
     LOGUIA_ASSERT(c->in_bar && c->box && !c->box->is_popup && "lg_end_menu_bar without lg_begin_menu_bar (or a menu was left open)");
     c->box->lay = c->bar_lay;
     lg__pop_clip();
+    lg__ax_pop_to(c->ax_bar_mark);
     c->in_bar = 0;
     if (c->main_bar) lg_end();
     c->main_bar = 0;
@@ -4441,6 +4995,9 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__ring(r);
         if ((hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
+    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
+                                   LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     return lg__begin_popup(pid);
 }
 LGDEF void lg_end_menu(void) { lg_end_popup(); }
@@ -4452,6 +5009,9 @@ LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
     int hov, clicked;
     lg__rect r = lg__row(lg__id(label), lg__text_w(label, e) + 2 * s->padding_x + (sw > 0 ? sw + 2 * s->padding_x : 0) + (checked ? mark : 0), 0, -1, &hov, &clicked);
     x = r.x + r.w - s->padding_x;
+    if (lg__ax_add(checked ? LG_ROLE_CHECK_MENU_ITEM : LG_ROLE_MENU_ITEM, c->item_id, r, label, e,
+                   LG_ACCESS_FOCUSABLE | (checked ? LG_ACCESS_CHECKABLE | LG_ACCESS_CHECKED : 0)) >= 0 && shortcut)
+        lg__ax_set_text(c->ax_last, 3, shortcut, 0);
     lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__col(LG_COL_TEXT));
     if (checked) { x -= mark; lg__icon(0x2713, x, r.y + (r.h - mark) / 2, mark, lg__col(LG_COL_ACCENT)); }
     if (shortcut) lg__text(x - sw, r.y + lg__floor(s->padding_y / 2), shortcut, shortcut + strlen(shortcut), lg__col(LG_COL_TEXT_DIM));
@@ -4474,6 +5034,12 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
         if (c->key_pressed[LG_KEY_RIGHT]) *open = 1;
         if (c->key_pressed[LG_KEY_LEFT]) *open = 0;
     }
+    if (lg__ax_add(LG_ROLE_TREE_ITEM, id, r, label, e, LG_ACCESS_FOCUSABLE |
+                   ((flags & LG_TREE_SELECTED) ? LG_ACCESS_SELECTABLE | LG_ACCESS_SELECTED : 0) |
+                   (leaf ? 0 : LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0))) >= 0) {
+        lg_access_node *a = &c->ax[c->ax_last];
+        a->level = a->parent >= 0 && c->ax[a->parent].role == LG_ROLE_TREE_ITEM ? c->ax[a->parent].level + 1 : 1;
+    }
     if (leaf) lg__fill(lg__r(r.x + lg__floor(size / 2) - 2, r.y + lg__floor(size / 2) - 2, 4, 4), lg__col(LG_COL_TEXT_DIM));
     else lg__icon(*open ? 0x25BC : 0x25B6, r.x, r.y, size, lg__col(LG_COL_TEXT_DIM));
     lg__push_clip(r);
@@ -4483,9 +5049,10 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
     if (leaf || !*open) return 0;
     lg_indent(0);
     lg__push(id);
+    lg__ax_push(c->ax_last);            /* its children are inside it */
     return 1;
 }
-LGDEF void lg_tree_end(void) { lg_unindent(0); lg_pop_id(); }
+LGDEF void lg_tree_end(void) { lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
 
 LGDEF int lg_header(const char *label, int default_open) {
     const char *e = lg__label_end(label);
@@ -4494,6 +5061,7 @@ LGDEF int lg_header(const char *label, int default_open) {
     float size = lg__line_h() + lg__c.style.padding_y;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + lg__c.style.padding_x, 0, LG_COL_BUTTON, &hov, &clicked);
     if (clicked) *open = !*open;
+    lg__ax_add(LG_ROLE_EXPANDER, id, r, label, e, LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0));
     lg__icon(*open ? 0x25BC : 0x25B6, r.x, r.y, r.h, lg__col(LG_COL_TEXT));
     lg__push_clip(r);
     lg__text(r.x + r.h + 2, r.y + lg__floor(lg__c.style.padding_y / 2), label, e, lg__col(LG_COL_TEXT));
@@ -4522,6 +5090,10 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg__ring(r);
     /* a press on the field of an open list has just closed it (a click outside the popup): leave it closed */
     if (pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
+    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
+                                   LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
+    lg__ax_set_text(c->ax_popup_owner, 2, preview, 0);
     return lg__begin_popup(pid);
 }
 LGDEF int lg_combo(const char *label, int *current, const char *const *items, int count) {
@@ -4545,6 +5117,8 @@ LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *c
     lg_push_id_str(name);
     l->same_line = 0;
     s->spacing_x = 2;
+    c->ax_tabs_mark = c->nax_stack;
+    lg__ax_push(lg__ax_add(LG_ROLE_TAB_LIST, lg__seed(), lg__r(l->x0 + l->indent, l->cy, l->x1 - l->x0 - l->indent, h), 0, 0, 0));
     for (i = 0; i < count; i++) {
         const char *e = lg__label_end(labels[i]);
         float tw = lg__text_w(labels[i], e), w = tw + 2 * s->padding_x;
@@ -4555,12 +5129,14 @@ LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *c
         lg_push_id(i);
         if (lg__widget(lg__id(labels[i]), r, &hov, 0) && !on) { *current = i; changed = on = 1; }
         lg_pop_id();
+        lg__ax_add(LG_ROLE_TAB, c->item_id, r, labels[i], e, LG_ACCESS_FOCUSABLE | LG_ACCESS_SELECTABLE | (on ? LG_ACCESS_SELECTED : 0));
         lg__fill_round(r, lg__col(on ? LG_COL_BUTTON : hov ? LG_COL_BUTTON_HOVER : LG_COL_FRAME), s->rounding, 3);
         if (on) lg__fill(lg__r(r.x, r.y + r.h - 2, r.w, 2), lg__col(LG_COL_ACCENT));
         lg__text(r.x + s->padding_x, r.y + s->padding_y, labels[i], e, lg__col(on ? LG_COL_TEXT : LG_COL_TEXT_DIM));
         lg__ring(r);
     }
     s->spacing_x = gap;
+    lg__ax_pop_to(c->ax_tabs_mark);
     l->cy -= s->spacing_y;          /* the line sits right under the tabs */
     lg_separator();
     lg_pop_id();
@@ -4712,6 +5288,24 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
 
     lg__widget(id, r, &hov, &held);
     by_key = c->item_key;
+    if (c->nax_do) {            /* a screen reader set the text, or moved the caret */
+        char *t = 0;
+        float at;
+        if (lg__ax_take(id, LG_ACCESS_SET_TEXT, 0, &t)) {
+            if (t && !fixed) {
+                int n = (int)strlen(t);
+                if (n > cap - 1) n = cap - 1;
+                while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80) n--;      /* never half a character */
+                memcpy(buf, t, (size_t)n);
+                buf[n] = 0;
+                len = n;
+                result |= LG_INPUT_CHANGED;
+                if (c->focus == id) c->caret = c->sel = len;
+            }
+            LOGUIA_FREE(t);
+        }
+        if (lg__ax_take(id, LG_ACCESS_SET_CARET, &at, 0) && c->focus == id) c->caret = c->sel = lg__ax_bytes(buf, (int)at);
+    }
     if (hov && c->mpressed[1] && !c->active) {     /* a right click: the field's menu, at the mouse */
         if (c->focus != id) { c->focus = id; c->edit_multi = multi; c->edit_scroll = 0; c->sel = c->caret = len; }
         c->edit_menu = id;
@@ -4932,13 +5526,25 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->layer = layer;
     }
     if (multi) {
-        lg_end_panel();
+        lg__end_panel();
         c->item_rect = b->rect;
         c->item_hovered = hov;
     } else if (!at) {
         lg__label_after(r, label);
     }
     c->item_id = id;
+    {
+        const char *le = lg__label_end(label);
+        int role = multi ? LG_ROLE_TEXT_EDITOR : secret ? LG_ROLE_PASSWORD_FIELD : LG_ROLE_TEXT_FIELD;
+        if (lg__ax_add(role, id, multi ? b->rect : r, le > label ? label : c->edit_hint, le > label ? le : 0,
+                       LG_ACCESS_FOCUSABLE | (fixed ? LG_ACCESS_READ_ONLY : LG_ACCESS_EDITABLE) | (multi ? LG_ACCESS_MULTILINE : 0)) >= 0) {
+            int i = c->ax_last;
+            if (secret) c->ax_soff[i * 4 + 2] = lg__ax_dots(buf);       /* how long it is, never what it is */
+            else lg__ax_set_text(i, 2, buf, 0);
+            if (le > label && c->edit_hint) lg__ax_set_text(i, 1, c->edit_hint, 0);
+            if (c->focus == id) { c->ax[i].caret = lg__ax_chars(buf, c->caret); c->ax[i].selection = lg__ax_chars(buf, c->sel); }
+        }
+    }
     lg__ring(multi ? b->rect : r);
     if (c->edit_menu == id) {   /* its menu is drawn when its window ends (lg__edit_menu), in the window's own style */
         c->edit_menu_box = c->win;
@@ -5378,6 +5984,1249 @@ LGDEF void lg_glfw_begin_frame(void) {
 #endif /* LOGUIA_GLFW */
 
 /* ======================================================================================
+   LOGUIA_ATSPI: screen readers on Linux and BSD
+   AT-SPI is how programs there tell screen readers (Orca and others) what they show and let
+   them work it. It is spoken over D-Bus, a message bus; below is a small D-Bus client of its
+   own, over a Unix socket, so nothing more has to be linked. It only joins the accessibility
+   bus once the desktop says assistive technology is on (as other toolkits do): until then it
+   costs nothing but one quiet socket.
+   ====================================================================================== */
+#ifdef LOGUIA_ATSPI
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+/* ---------------------------------------------------------------- D-Bus messages, written */
+/* Every value is aligned to its own size from the start of the message; numbers are written
+   little-endian, which the message's first byte ('l') says. */
+typedef struct { unsigned char *p; int n, cap, bad, body; } lg__dw;
+
+static void lg__dw_need(lg__dw *w, int k) {
+    int cap;
+    unsigned char *q;
+    if (w->bad || w->n + k <= w->cap) return;
+    for (cap = w->cap ? w->cap : 1024; cap < w->n + k; cap *= 2) ;
+    q = (unsigned char *)LOGUIA_REALLOC(w->p, (size_t)cap);
+    if (!q) { w->bad = 1; return; }
+    w->p = q; w->cap = cap;
+}
+static void lg__dw_raw(lg__dw *w, const void *d, int k) {
+    lg__dw_need(w, k);
+    if (w->bad) return;
+    memcpy(w->p + w->n, d, (size_t)k);
+    w->n += k;
+}
+static void lg__dw_pad(lg__dw *w, int a) { static const unsigned char zero[8] = {0}; if (w->n % a) lg__dw_raw(w, zero, a - w->n % a); }
+static void lg__dw_y(lg__dw *w, int v) { unsigned char b = (unsigned char)v; lg__dw_raw(w, &b, 1); }
+static void lg__dw_u(lg__dw *w, unsigned int v) {
+    unsigned char b[4];
+    b[0] = (unsigned char)v; b[1] = (unsigned char)(v >> 8); b[2] = (unsigned char)(v >> 16); b[3] = (unsigned char)(v >> 24);
+    lg__dw_pad(w, 4);
+    lg__dw_raw(w, b, 4);
+}
+static void lg__dw_i(lg__dw *w, int v) { lg__dw_u(w, (unsigned int)v); }
+static void lg__dw_n(lg__dw *w, int v) { unsigned char b[2]; b[0] = (unsigned char)v; b[1] = (unsigned char)((unsigned int)v >> 8); lg__dw_pad(w, 2); lg__dw_raw(w, b, 2); }
+static void lg__dw_d(lg__dw *w, double v) {
+    unsigned char b[8], raw[8];
+    int i, little = 1;
+    memcpy(raw, &v, 8);
+    if (*(unsigned char *)&little) memcpy(b, raw, 8); else for (i = 0; i < 8; i++) b[i] = raw[7 - i];
+    lg__dw_pad(w, 8);
+    lg__dw_raw(w, b, 8);
+}
+/* the length of the valid UTF-8 character at s (D-Bus refuses anything else), 0 when it is not one */
+static int lg__u8_len(const unsigned char *s) {
+    unsigned char a = s[0], b = a ? s[1] : 0;
+    if (a < 0x80) return 1;
+    if (a >= 0xC2 && a <= 0xDF) return (b & 0xC0) == 0x80 ? 2 : 0;
+    if (a >= 0xE0 && a <= 0xEF) {
+        if ((a == 0xE0 && b < 0xA0) || (a == 0xED && b > 0x9F) || (b & 0xC0) != 0x80 || (s[2] & 0xC0) != 0x80) return 0;
+        return 3;
+    }
+    if (a >= 0xF0 && a <= 0xF4) {
+        if ((a == 0xF0 && b < 0x90) || (a == 0xF4 && b > 0x8F) || (b & 0xC0) != 0x80 || (s[2] & 0xC0) != 0x80 || (s[3] & 0xC0) != 0x80) return 0;
+        return 4;
+    }
+    return 0;
+}
+/* a string: its length, its bytes (anything that is not UTF-8 becomes '?') and a zero */
+static void lg__dw_sn(lg__dw *w, const char *s, int len) {
+    const unsigned char *p = (const unsigned char *)(s ? s : ""), *end;
+    int at;
+    if (len < 0) len = (int)strlen((const char *)p);
+    end = p + len;
+    lg__dw_u(w, 0);
+    at = w->n;
+    while (p < end && *p) {
+        int k = lg__u8_len(p);
+        if (k == 0 || p + k > end) { lg__dw_y(w, '?'); p++; }
+        else { lg__dw_raw(w, p, k); p += k; }
+    }
+    if (!w->bad) { unsigned int n = (unsigned int)(w->n - at); w->p[at - 4] = (unsigned char)n; w->p[at - 3] = (unsigned char)(n >> 8); w->p[at - 2] = (unsigned char)(n >> 16); w->p[at - 1] = (unsigned char)(n >> 24); }
+    lg__dw_y(w, 0);
+}
+static void lg__dw_s(lg__dw *w, const char *s) { lg__dw_sn(w, s, -1); }
+static void lg__dw_g(lg__dw *w, const char *sig) { int n = (int)strlen(sig); lg__dw_y(w, n); lg__dw_raw(w, sig, n + 1); }
+/* an array: its length is known only at its end */
+static int lg__dw_array(lg__dw *w, int align, int *start) { int at; lg__dw_u(w, 0); at = w->n; lg__dw_pad(w, align); *start = w->n; return at; }
+static void lg__dw_array_end(lg__dw *w, int at, int start) {
+    unsigned int n = (unsigned int)(w->n - start);
+    if (w->bad) return;
+    w->p[at - 4] = (unsigned char)n; w->p[at - 3] = (unsigned char)(n >> 8); w->p[at - 2] = (unsigned char)(n >> 16); w->p[at - 1] = (unsigned char)(n >> 24);
+}
+static void lg__dw_field(lg__dw *w, int code, const char *type, const char *s, unsigned int u) {
+    lg__dw_pad(w, 8);
+    lg__dw_y(w, code);
+    lg__dw_g(w, type);
+    if (*type == 'u') lg__dw_u(w, u); else if (*type == 'g') lg__dw_g(w, s); else lg__dw_s(w, s);
+}
+enum { LG__DB_CALL = 1, LG__DB_RETURN, LG__DB_ERROR, LG__DB_SIGNAL };
+/* the message's header; the body follows, then lg__dw_done */
+static void lg__dw_begin(lg__dw *w, int type, int flags, unsigned int serial, const char *path, const char *iface,
+                         const char *member, const char *error, unsigned int reply, const char *dest, const char *sig) {
+    int at, start;
+    w->n = 0; w->bad = 0;
+    lg__dw_y(w, 'l'); lg__dw_y(w, type); lg__dw_y(w, flags); lg__dw_y(w, 1);
+    lg__dw_u(w, 0);                                 /* the body's length, filled in at the end */
+    lg__dw_u(w, serial);
+    at = lg__dw_array(w, 8, &start);
+    if (path) lg__dw_field(w, 1, "o", path, 0);
+    if (iface) lg__dw_field(w, 2, "s", iface, 0);
+    if (member) lg__dw_field(w, 3, "s", member, 0);
+    if (error) lg__dw_field(w, 4, "s", error, 0);
+    if (reply) lg__dw_field(w, 5, "u", 0, reply);
+    if (dest) lg__dw_field(w, 6, "s", dest, 0);
+    if (sig && *sig) lg__dw_field(w, 8, "g", sig, 0);
+    lg__dw_array_end(w, at, start);
+    lg__dw_pad(w, 8);
+    w->body = w->n;
+}
+static void lg__dw_done(lg__dw *w) {
+    unsigned int n = (unsigned int)(w->n - w->body);
+    if (w->bad) return;
+    w->p[4] = (unsigned char)n; w->p[5] = (unsigned char)(n >> 8); w->p[6] = (unsigned char)(n >> 16); w->p[7] = (unsigned char)(n >> 24);
+}
+
+/* ---------------------------------------------------------------- D-Bus messages, read */
+typedef struct { const unsigned char *p; int n, at, bad, big; } lg__dr;
+
+static void lg__dr_pad(lg__dr *r, int a) { while (r->at % a) r->at++; if (r->at > r->n) r->bad = 1; }
+static int lg__dr_y(lg__dr *r) { if (r->at >= r->n) { r->bad = 1; return 0; } return r->p[r->at++]; }
+static unsigned int lg__dr_u(lg__dr *r) {
+    const unsigned char *b;
+    lg__dr_pad(r, 4);
+    if (r->bad || r->at + 4 > r->n) { r->bad = 1; return 0; }
+    b = r->p + r->at; r->at += 4;
+    return r->big ? (unsigned int)b[0] << 24 | (unsigned int)b[1] << 16 | (unsigned int)b[2] << 8 | b[3]
+                  : (unsigned int)b[3] << 24 | (unsigned int)b[2] << 16 | (unsigned int)b[1] << 8 | b[0];
+}
+static int lg__dr_i(lg__dr *r) { return (int)lg__dr_u(r); }
+static double lg__dr_d(lg__dr *r) {
+    unsigned char b[8];
+    double v;
+    int i, little = 1, swap;
+    lg__dr_pad(r, 8);
+    if (r->bad || r->at + 8 > r->n) { r->bad = 1; return 0; }
+    swap = r->big == !!*(unsigned char *)&little;
+    for (i = 0; i < 8; i++) b[i] = r->p[r->at + (swap ? 7 - i : i)];
+    r->at += 8;
+    memcpy(&v, b, 8);
+    return v;
+}
+static const char *lg__dr_s(lg__dr *r) {        /* strings arrive with their zero: they are used where they are */
+    unsigned int n = lg__dr_u(r);
+    const char *s;
+    if (r->bad || n > (unsigned int)(r->n - r->at - 1) || r->p[r->at + n]) { r->bad = 1; return ""; }
+    s = (const char *)r->p + r->at;
+    r->at += (int)n + 1;
+    return s;
+}
+static const char *lg__dr_g(lg__dr *r) {
+    int n = lg__dr_y(r);
+    const char *s;
+    if (r->bad || r->at + n + 1 > r->n || r->p[r->at + n]) { r->bad = 1; return ""; }
+    s = (const char *)r->p + r->at;
+    r->at += n + 1;
+    return s;
+}
+/* past one whole type of a signature: "a{sv}" -> "" */
+static const char *lg__sig_next(const char *s) {
+    int depth = 0;
+    do {
+        if (!*s) return s;
+        if (*s == '(' || *s == '{') depth++;
+        else if (*s == ')' || *s == '}') depth--;
+        else if (*s == 'a') { s++; continue; }
+        s++;
+    } while (depth > 0);
+    return s;
+}
+static int lg__sig_align(char t) {
+    switch (t) { case 'y': case 'g': case 'v': return 1; case 'n': case 'q': return 2;
+                 case 'x': case 't': case 'd': case '(': case '{': return 8; default: return 4; }
+}
+static void lg__dr_skip(lg__dr *r, const char **sig, int depth) {
+    char t = **sig;
+    if (r->bad || depth > 32) { r->bad = 1; return; }
+    (*sig)++;
+    switch (t) {
+    case 'y': lg__dr_y(r); break;
+    case 'b': case 'u': case 'i': case 'h': lg__dr_u(r); break;
+    case 'n': case 'q': lg__dr_pad(r, 2); r->at += 2; break;
+    case 'x': case 't': case 'd': lg__dr_pad(r, 8); r->at += 8; break;
+    case 's': case 'o': lg__dr_s(r); break;
+    case 'g': lg__dr_g(r); break;
+    case 'v': { const char *vs = lg__dr_g(r); lg__dr_skip(r, &vs, depth + 1); break; }
+    case 'a': {
+        unsigned int n = lg__dr_u(r);
+        lg__dr_pad(r, lg__sig_align(**sig));
+        if (n > (unsigned int)(r->n - r->at)) r->bad = 1; else r->at += (int)n;
+        *sig = lg__sig_next(*sig);
+        break;
+    }
+    case '(': case '{':
+        lg__dr_pad(r, 8);
+        while (**sig && **sig != ')' && **sig != '}' && !r->bad) lg__dr_skip(r, sig, depth + 1);
+        if (**sig) (*sig)++;
+        break;
+    default: r->bad = 1;
+    }
+    if (r->at > r->n) r->bad = 1;
+}
+typedef struct {
+    int type, flags;
+    unsigned int serial, reply;
+    const char *path, *iface, *member, *error, *sender, *sig;
+    lg__dr body;
+} lg__dmsg;
+/* how long the message at p is, once its first 16 bytes are there: 0 when they are not yet */
+static int lg__dmsg_len(const unsigned char *p, int n) {
+    unsigned int body, fields;
+    int big;
+    if (n < 16) return 0;
+    big = p[0] == 'B';
+    body = big ? (unsigned int)p[4] << 24 | (unsigned int)p[5] << 16 | (unsigned int)p[6] << 8 | p[7] : (unsigned int)p[7] << 24 | (unsigned int)p[6] << 16 | (unsigned int)p[5] << 8 | p[4];
+    fields = big ? (unsigned int)p[12] << 24 | (unsigned int)p[13] << 16 | (unsigned int)p[14] << 8 | p[15] : (unsigned int)p[15] << 24 | (unsigned int)p[14] << 16 | (unsigned int)p[13] << 8 | p[12];
+    if (body > (1u << 27) || fields > (1u << 26)) return -1;            /* D-Bus's own limit is 128 MiB */
+    return (int)(16 + ((fields + 7) & ~7u) + body);
+}
+static int lg__dmsg_parse(const unsigned char *p, int n, lg__dmsg *m) {
+    lg__dr r;
+    unsigned int body, fields;
+    int end;
+    memset(m, 0, sizeof *m);
+    if (n < 16 || (p[0] != 'l' && p[0] != 'B')) return 0;
+    r.p = p; r.n = n; r.at = 4; r.bad = 0; r.big = p[0] == 'B';
+    m->type = p[1]; m->flags = p[2];
+    body = lg__dr_u(&r);
+    m->serial = lg__dr_u(&r);
+    fields = lg__dr_u(&r);
+    end = r.at + (int)fields;
+    if (end > n) return 0;
+    while (r.at < end && !r.bad) {
+        int code;
+        const char *t;
+        lg__dr_pad(&r, 8);
+        code = lg__dr_y(&r);
+        t = lg__dr_g(&r);
+        if (code == 1 && !strcmp(t, "o")) m->path = lg__dr_s(&r);
+        else if (code == 2 && !strcmp(t, "s")) m->iface = lg__dr_s(&r);
+        else if (code == 3 && !strcmp(t, "s")) m->member = lg__dr_s(&r);
+        else if (code == 4 && !strcmp(t, "s")) m->error = lg__dr_s(&r);
+        else if (code == 5 && !strcmp(t, "u")) m->reply = lg__dr_u(&r);
+        else if (code == 7 && !strcmp(t, "s")) m->sender = lg__dr_s(&r);
+        else if (code == 8 && !strcmp(t, "g")) m->sig = lg__dr_g(&r);
+        else lg__dr_skip(&r, &t, 0);
+    }
+    lg__dr_pad(&r, 8);
+    if (r.bad || r.at + (int)body > n) return 0;
+    m->body = r;
+    m->body.n = r.at + (int)body;
+    if (!m->sig) m->sig = "";
+    return 1;
+}
+
+/* ---------------------------------------------------------------- a connection to a bus */
+typedef struct {
+    int fd;
+    unsigned int serial;
+    unsigned char *in;
+    int nin, capin;
+    char name[128];                 /* the name the bus gave us */
+} lg__dconn;
+
+static int lg__dc_socket(const char *addr) {
+    /* "unix:path=/run/user/1000/bus" or "unix:abstract=/tmp/dbus-x,guid=...", several split by ';' */
+    while (addr && *addr) {
+        const char *end = strchr(addr, ';');
+        int len = end ? (int)(end - addr) : (int)strlen(addr);
+        if (len > 5 && !strncmp(addr, "unix:", 5)) {
+            struct sockaddr_un sa;
+            const char *p = addr + 5, *stop = addr + len;
+            int abstract = -1, n = 0, fd;
+            memset(&sa, 0, sizeof sa);
+            sa.sun_family = AF_UNIX;
+            while (p < stop) {
+                const char *e = p;
+                while (e < stop && *e != ',') e++;
+                if (e - p > 5 && !strncmp(p, "path=", 5)) { abstract = 0; p += 5; }
+                else if (e - p > 9 && !strncmp(p, "abstract=", 9)) { abstract = 1; p += 9; }
+                else { p = e + 1; continue; }
+                n = abstract;
+                while (p < e && n < (int)sizeof sa.sun_path - 1) {        /* %2f and the like are escaped bytes */
+                    int c = *p++;
+                    if (c == '%' && e - p >= 2) {
+                        int hi = p[0], lo = p[1], v = 0, k;
+                        for (k = 0; k < 2; k++) {
+                            int ch = k ? lo : hi;
+                            v = v * 16 + (ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : 0);
+                        }
+                        c = v; p += 2;
+                    }
+                    sa.sun_path[n++] = (char)c;
+                }
+                p = e + 1;
+            }
+            if (abstract >= 0) {
+                fd = socket(AF_UNIX, SOCK_STREAM, 0);
+                if (fd >= 0) {
+                    fcntl(fd, F_SETFD, FD_CLOEXEC);
+                    if (connect(fd, (struct sockaddr *)&sa, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)n + (abstract ? 0 : 1))) == 0) return fd;
+                    close(fd);
+                }
+            }
+        }
+        addr = end ? end + 1 : 0;
+    }
+    return -1;
+}
+static int lg__dc_write(int fd, const void *data, int n) {
+    const char *p = (const char *)data;
+    while (n > 0) {
+        ssize_t k = send(fd, p, (size_t)n, MSG_NOSIGNAL);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && errno == EAGAIN) { struct pollfd pf; pf.fd = fd; pf.events = POLLOUT; if (poll(&pf, 1, 1000) <= 0) return 0; continue; }
+        if (k <= 0) return 0;
+        p += k; n -= (int)k;
+    }
+    return 1;
+}
+/* reads what is there; wait_ms: how long to wait for something. -1 when the bus went away */
+static int lg__dc_fill(lg__dconn *c, int wait_ms) {
+    struct pollfd pf;
+    ssize_t k;
+    if (c->fd < 0) return -1;
+    pf.fd = c->fd; pf.events = POLLIN;
+    if (poll(&pf, 1, wait_ms) <= 0) return 0;
+    if (c->nin + 65536 > c->capin) {
+        int cap = c->capin ? c->capin : 65536;
+        unsigned char *q;
+        while (cap < c->nin + 65536) cap *= 2;
+        q = (unsigned char *)LOGUIA_REALLOC(c->in, (size_t)cap);
+        if (!q) return -1;
+        c->in = q; c->capin = cap;
+    }
+    k = recv(c->fd, c->in + c->nin, 65536, MSG_DONTWAIT);
+    if (k == 0 || (k < 0 && errno != EAGAIN && errno != EINTR)) return -1;
+    if (k > 0) c->nin += (int)k;
+    return 1;
+}
+/* the first whole message waiting, or 0; *len: how many bytes to drop once it is dealt with */
+static int lg__dc_next(lg__dconn *c, lg__dmsg *m, int *len) {
+    int n = lg__dmsg_len(c->in, c->nin);
+    if (n < 0) { c->nin = 0; return 0; }
+    if (n == 0 || n > c->nin) return 0;
+    *len = n;
+    if (!lg__dmsg_parse(c->in, n, m)) { memset(m, 0, sizeof *m); m->type = 0; }
+    return 1;
+}
+static void lg__dc_drop(lg__dconn *c, int len) {
+    if (len >= c->nin) c->nin = 0;
+    else { memmove(c->in, c->in + len, (size_t)(c->nin - len)); c->nin -= len; }
+}
+static void lg__dc_close(lg__dconn *c) {
+    if (c->fd >= 0) close(c->fd);
+    LOGUIA_FREE(c->in);
+    memset(c, 0, sizeof *c);
+    c->fd = -1;
+}
+static int lg__dc_send(lg__dconn *c, lg__dw *w) {
+    lg__dw_done(w);
+    if (w->bad || c->fd < 0) return 0;
+    if (!lg__dc_write(c->fd, w->p, w->n)) { lg__dc_close(c); return 0; }
+    return 1;
+}
+/* waits (at most two seconds) for the reply to `serial`: 1 with it in m, to be dropped with *len after */
+static int lg__dc_wait(lg__dconn *c, unsigned int serial, lg__dmsg *m, int *len) {
+    int rounds;
+    for (rounds = 0; rounds < 40; rounds++) {
+        while (lg__dc_next(c, m, len)) {
+            if ((m->type == LG__DB_RETURN || m->type == LG__DB_ERROR) && m->reply == serial) return m->type == LG__DB_RETURN ? 1 : (lg__dc_drop(c, *len), 0);
+            lg__dc_drop(c, *len);
+        }
+        if (lg__dc_fill(c, 50) < 0) return 0;
+    }
+    return 0;
+}
+/* connects and signs in: "AUTH EXTERNAL" says who we are by our user id, which the bus checks */
+static int lg__dc_open(lg__dconn *c, const char *address) {
+    char line[160], uid[24], hex[48];
+    int n = 0, i, len, k;
+    unsigned int u = (unsigned int)getuid();
+    lg__dw w;
+    lg__dmsg m;
+    memset(c, 0, sizeof *c);
+    c->fd = lg__dc_socket(address);
+    if (c->fd < 0) return 0;
+    k = 0; do { uid[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < 20);
+    for (i = 0; i < k; i++) { static const char digits[] = "0123456789abcdef"; char ch = uid[k - 1 - i]; hex[2 * i] = digits[(ch >> 4) & 15]; hex[2 * i + 1] = digits[ch & 15]; }
+    hex[2 * k] = 0;
+    memcpy(line, "\0AUTH EXTERNAL ", 15); len = 15;
+    memcpy(line + len, hex, (size_t)(2 * k)); len += 2 * k;
+    line[len++] = '\r'; line[len++] = '\n';
+    if (!lg__dc_write(c->fd, line, len)) { lg__dc_close(c); return 0; }
+    while (n < (int)sizeof line - 1) {          /* "OK <the bus's id>\r\n", one byte at a time: nothing more may be read yet */
+        struct pollfd pf;
+        ssize_t got;
+        pf.fd = c->fd; pf.events = POLLIN;
+        if (poll(&pf, 1, 2000) <= 0) { lg__dc_close(c); return 0; }
+        got = recv(c->fd, line + n, 1, 0);
+        if (got <= 0) { lg__dc_close(c); return 0; }
+        if (line[n++] == '\n') break;
+    }
+    if (n < 3 || strncmp(line, "OK", 2) || !lg__dc_write(c->fd, "BEGIN\r\n", 7)) { lg__dc_close(c); return 0; }
+    memset(&w, 0, sizeof w);
+    lg__dw_begin(&w, LG__DB_CALL, 0, ++c->serial, "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", 0, 0, "org.freedesktop.DBus", "");
+    if (!lg__dc_send(c, &w) || !lg__dc_wait(c, c->serial, &m, &len)) { LOGUIA_FREE(w.p); lg__dc_close(c); return 0; }
+    if (!strcmp(m.sig, "s")) { const char *name = lg__dr_s(&m.body); size_t l = strlen(name); if (l < sizeof c->name) memcpy(c->name, name, l + 1); }
+    lg__dc_drop(c, len);
+    LOGUIA_FREE(w.p);
+    return c->name[0] != 0;
+}
+
+/* ---------------------------------------------------------------- the bridge */
+#define LG__AT_PATH "/org/a11y/atspi/accessible/"
+#define LG__AT_ROOT LG__AT_PATH "root"
+#define LG__AT_WINDOW LG__AT_PATH "window"
+enum { LG__AT_NONE = -5, LG__AT_GONE = -3, LG__AT_APP = -2, LG__AT_FRAME = -1 };      /* objects that are not nodes; NONE: no such child */
+
+static struct {
+    lg__dconn session, bus;
+    int on;                         /* on the accessibility bus */
+    unsigned int status_serial, embed_serial;
+    char desktop[128], desktop_path[128];
+    char app[128], title[256];
+    int app_id;
+    float x, y, scale;              /* the window on the screen */
+    int active, told_active;
+    lg__dw w;
+    int *first, *next, *index, cap; /* the children of each node: first[i + 1] (the window's at first[0]), then next[] */
+    int nodes;
+} lg__at;
+
+static void lg__at_children(void) {
+    int n, i, *last;
+    const lg_access_node *a = lg_access_nodes(&n);
+    if (n + 1 > lg__at.cap) {
+        int cap = (n + 1) * 2;
+        int *f = (int *)LOGUIA_REALLOC(lg__at.first, (size_t)cap * sizeof(int) * 4);
+        if (!f) { lg__at.nodes = 0; return; }
+        lg__at.first = f; lg__at.next = f + cap; lg__at.index = f + 2 * cap; lg__at.cap = cap;
+    }
+    last = lg__at.index + lg__at.cap;           /* the last child found so far, per parent */
+    for (i = 0; i <= n; i++) { lg__at.first[i] = -1; last[i] = -1; }
+    for (i = 0; i < n; i++) {
+        int p = a[i].parent + 1, before = last[p];
+        lg__at.next[i] = -1;
+        lg__at.index[i] = before >= 0 ? lg__at.index[before] + 1 : 0;
+        if (before >= 0) lg__at.next[before] = i; else lg__at.first[p] = i;
+        last[p] = i;
+    }
+    lg__at.nodes = n;
+}
+static const lg_access_node *lg__at_node(int obj) { return obj >= 0 && obj < lg__at.nodes ? &lg_access_nodes(0)[obj] : 0; }
+static void lg__at_path(int obj, char *buf) {
+    static const char hex[] = "0123456789abcdef";
+    const lg_access_node *a = lg__at_node(obj);
+    unsigned int id;
+    int i;
+    if (!a) { strcpy(buf, obj == LG__AT_APP ? LG__AT_ROOT : LG__AT_WINDOW); return; }
+    id = a->id;
+    memcpy(buf, LG__AT_PATH "n", sizeof LG__AT_PATH);
+    for (i = 0; i < 8; i++) buf[sizeof LG__AT_PATH + i] = hex[(id >> (28 - 4 * i)) & 15];
+    buf[sizeof LG__AT_PATH + 8] = 0;
+}
+static void lg__at_id_path(unsigned int id, char *buf) {
+    static const char hex[] = "0123456789abcdef";
+    int i;
+    memcpy(buf, LG__AT_PATH "n", sizeof LG__AT_PATH);
+    for (i = 0; i < 8; i++) buf[sizeof LG__AT_PATH + i] = hex[(id >> (28 - 4 * i)) & 15];
+    buf[sizeof LG__AT_PATH + 8] = 0;
+}
+static int lg__at_obj(const char *path) {
+    unsigned int id = 0;
+    int i;
+    if (!path) return LG__AT_GONE;
+    if (!strcmp(path, LG__AT_ROOT)) return LG__AT_APP;
+    if (!strcmp(path, LG__AT_WINDOW)) return LG__AT_FRAME;
+    if (strncmp(path, LG__AT_PATH "n", sizeof LG__AT_PATH) || strlen(path) != sizeof LG__AT_PATH + 8) return LG__AT_GONE;
+    for (i = 0; i < 8; i++) {
+        char ch = path[sizeof LG__AT_PATH + i];
+        id = id * 16 + (unsigned int)(ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : 0);
+    }
+    i = lg_access_find(id);
+    return i >= 0 && i < lg__at.nodes ? i : LG__AT_GONE;
+}
+static void lg__at_ref(lg__dw *w, int obj) {          /* (so): who holds the object, and its path */
+    char path[96];
+    lg__dw_pad(w, 8);
+    if (obj == LG__AT_GONE) { lg__dw_s(w, ""); lg__dw_s(w, "/org/a11y/atspi/null"); return; }
+    if (obj < LG__AT_APP) { lg__dw_s(w, lg__at.desktop); lg__dw_s(w, lg__at.desktop_path); return; }      /* the desktop, above us */
+    lg__at_path(obj, path);
+    lg__dw_s(w, lg__at.bus.name);
+    lg__dw_s(w, path);
+}
+#define LG__AT_DESKTOP (-4)
+static int lg__at_parent(int obj) {
+    const lg_access_node *a = lg__at_node(obj);
+    if (obj == LG__AT_APP) return LG__AT_DESKTOP;
+    if (obj == LG__AT_FRAME) return LG__AT_APP;
+    return a && a->parent >= 0 ? a->parent : LG__AT_FRAME;
+}
+static int lg__at_first_child(int obj) {
+    int f = -1;
+    if (obj == LG__AT_APP) return LG__AT_FRAME;
+    if (obj == LG__AT_FRAME && lg__at.nodes) f = lg__at.first[0];
+    else if (obj >= 0 && obj < lg__at.nodes) f = lg__at.first[obj + 1];
+    return f >= 0 ? f : LG__AT_NONE;
+}
+static int lg__at_next_child(int obj, int child) { return obj == LG__AT_APP || child < 0 || lg__at.next[child] < 0 ? LG__AT_NONE : lg__at.next[child]; }
+static int lg__at_count(int obj) { int n = 0, k; for (k = lg__at_first_child(obj); k != LG__AT_NONE; k = lg__at_next_child(obj, k)) n++; return n; }
+
+/* AT-SPI's numbers for what things are */
+static unsigned int lg__at_role(int obj) {
+    const lg_access_node *a = lg__at_node(obj);
+    if (obj == LG__AT_APP) return 75;           /* application */
+    if (!a) return 23;                          /* frame */
+    switch (a->role) {
+    case LG_ROLE_WINDOW: return a->name[0] ? 28 : 39;     /* internal frame; panel for a window without a title */
+    case LG_ROLE_DIALOG: return 16;          case LG_ROLE_PANEL: return 49;       case LG_ROLE_GROUP: return 39;
+    case LG_ROLE_TOOLBAR: return 63;         case LG_ROLE_STATUS: return 54;      case LG_ROLE_LABEL: return 29;
+    case LG_ROLE_HEADING: return 83;         case LG_ROLE_LINK: return 88;        case LG_ROLE_IMAGE: return 27;
+    case LG_ROLE_SEPARATOR: return 50;       case LG_ROLE_BUTTON: return 43;      case LG_ROLE_TOGGLE_BUTTON: return 62;
+    case LG_ROLE_CHECKBOX: return 7;         case LG_ROLE_RADIO: return 44;       case LG_ROLE_SLIDER: return 51;
+    case LG_ROLE_PROGRESS: return 42;        case LG_ROLE_TEXT_FIELD: return 79;  case LG_ROLE_PASSWORD_FIELD: return 40;
+    case LG_ROLE_TEXT_EDITOR: return 61;     case LG_ROLE_COMBO_BOX: return 11;   case LG_ROLE_LIST: return 31;
+    case LG_ROLE_LIST_ITEM: return 32;       case LG_ROLE_MENU_BAR: return 34;    case LG_ROLE_MENU: return 33;
+    case LG_ROLE_MENU_ITEM: return 35;       case LG_ROLE_CHECK_MENU_ITEM: return 8; case LG_ROLE_POPUP: return 41;
+    case LG_ROLE_TOOLTIP: return 64;         case LG_ROLE_TAB_LIST: return 38;    case LG_ROLE_TAB: return 37;
+    case LG_ROLE_TABLE: return 55;           case LG_ROLE_CELL: return 56;        case LG_ROLE_COLUMN_HEADER: return 57;
+    case LG_ROLE_TREE: return 65;            case LG_ROLE_TREE_ITEM: return 91;   case LG_ROLE_EXPANDER: return 62;
+    case LG_ROLE_DOCUMENT: return 82;
+    default: return 39;
+    }
+}
+static const char *lg__at_role_name(unsigned int role) {
+    switch (role) {
+    case 7: return "check box";       case 8: return "check menu item";   case 11: return "combo box";     case 16: return "dialog";
+    case 23: return "frame";          case 27: return "image";            case 28: return "internal frame"; case 29: return "label";
+    case 31: return "list";           case 32: return "list item";        case 33: return "menu";          case 34: return "menu bar";
+    case 35: return "menu item";      case 37: return "page tab";         case 38: return "page tab list"; case 39: return "panel";
+    case 40: return "password text";  case 41: return "popup menu";       case 42: return "progress bar";  case 43: return "push button";
+    case 44: return "radio button";   case 49: return "scroll pane";      case 50: return "separator";     case 51: return "slider";
+    case 54: return "status bar";     case 55: return "table";            case 56: return "table cell";    case 57: return "table column header";
+    case 61: return "text";           case 62: return "toggle button";    case 63: return "tool bar";      case 64: return "tool tip";
+    case 65: return "tree";           case 75: return "application";      case 79: return "entry";         case 82: return "document frame";
+    case 83: return "heading";        case 88: return "link";             case 91: return "tree item";
+    default: return "unknown";
+    }
+}
+static int lg__at_is_text(const lg_access_node *a) {
+    return a && (a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD || a->role == LG_ROLE_TEXT_EDITOR ||
+                 a->role == LG_ROLE_LABEL || a->role == LG_ROLE_HEADING || a->role == LG_ROLE_LINK || a->role == LG_ROLE_STATUS);
+}
+static const char *lg__at_text(const lg_access_node *a) {      /* what the Text interface reads */
+    if (!a) return "";
+    return a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD || a->role == LG_ROLE_TEXT_EDITOR ? a->text : a->name;
+}
+static int lg__at_acts(const lg_access_node *a) {
+    return a && (a->state & LG_ACCESS_FOCUSABLE) && !(a->state & LG_ACCESS_DISABLED);
+}
+static const char *lg__at_name(int obj) {
+    const lg_access_node *a = lg__at_node(obj);
+    if (obj == LG__AT_APP) return lg__at.app;
+    if (!a) return lg__at.title;
+    if (!a->name[0] && a->role == LG_ROLE_COMBO_BOX) return a->text;
+    return a->name;
+}
+/* the states, as AT-SPI numbers them: two words of bits */
+static void lg__at_states(int obj, unsigned int bits[2]) {
+    const lg_access_node *a = lg__at_node(obj);
+    int s, k;
+    static const int map[][2] = {
+        { LG_ACCESS_FOCUSABLE, 11 }, { LG_ACCESS_FOCUSED, 12 }, { LG_ACCESS_CHECKABLE, 41 }, { LG_ACCESS_CHECKED, 4 },
+        { LG_ACCESS_SELECTABLE, 22 }, { LG_ACCESS_SELECTED, 23 }, { LG_ACCESS_EXPANDABLE, 9 }, { LG_ACCESS_EXPANDED, 10 },
+        { LG_ACCESS_EDITABLE, 7 }, { LG_ACCESS_MULTILINE, 17 }, { LG_ACCESS_READ_ONLY, 43 }, { LG_ACCESS_HAS_POPUP, 42 },
+        { LG_ACCESS_ACTIVE, 1 }, { LG_ACCESS_PRESSED, 20 }, { LG_ACCESS_MODAL, 16 }, { LG_ACCESS_REQUIRED, 33 },
+        { LG_ACCESS_INVALID, 36 }, { LG_ACCESS_BUSY, 3 }
+    };
+    bits[0] = bits[1] = 0;
+#define LG__AT_SET(n) (bits[(n) / 32] |= 1u << ((n) % 32))
+    if (obj == LG__AT_APP) return;
+    if (!a) {
+        LG__AT_SET(8); LG__AT_SET(24); LG__AT_SET(25); LG__AT_SET(30); LG__AT_SET(21);
+        if (lg__at.active) LG__AT_SET(1);
+        return;
+    }
+    s = a->state;
+    for (k = 0; k < (int)(sizeof map / sizeof map[0]); k++) if (s & map[k][0]) LG__AT_SET(map[k][1]);
+    if (!(s & LG_ACCESS_DISABLED)) { LG__AT_SET(8); LG__AT_SET(24); }          /* enabled, sensitive */
+    if (!(s & LG_ACCESS_HIDDEN)) { LG__AT_SET(30); if (!(s & LG_ACCESS_OFFSCREEN)) LG__AT_SET(25); }   /* visible, showing */
+    if ((s & LG_ACCESS_EXPANDABLE) && !(s & LG_ACCESS_EXPANDED)) LG__AT_SET(5);       /* collapsed */
+    if (lg__at_is_text(a) && a->role != LG_ROLE_PASSWORD_FIELD) LG__AT_SET(38);       /* its text can be selected */
+    if (a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD) LG__AT_SET(26);   /* one line */
+    if (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS || a->role == LG_ROLE_TAB_LIST || a->role == LG_ROLE_MENU_BAR) LG__AT_SET(14);
+    if (a->role == LG_ROLE_WINDOW || a->role == LG_ROLE_DIALOG) LG__AT_SET(21);       /* resizable */
+#undef LG__AT_SET
+}
+/* where an object is, in screen pixels (coords 0), in the window's (1), or in its parent's (2) */
+static void lg__at_extents(int obj, unsigned int coords, int *x, int *y, int *w, int *h) {
+    const lg_access_node *a = lg__at_node(obj);
+    float s = lg__at.scale > 0 ? lg__at.scale : 1, fx, fy, fw, fh;
+    if (!a) { fx = 0; fy = 0; fw = lg__c.w; fh = lg__c.h; }
+    else { fx = a->x; fy = a->y; fw = a->w; fh = a->h; }
+    *x = (int)(fx * s); *y = (int)(fy * s); *w = (int)(fw * s + 0.5f); *h = (int)(fh * s + 0.5f);
+    if (obj == LG__AT_APP) { *x = *y = 0; *w = *h = 0; return; }
+    if (coords == 0) { *x += (int)lg__at.x; *y += (int)lg__at.y; }
+    else if (coords == 2 && a && a->parent >= 0) {
+        const lg_access_node *p = lg__at_node(a->parent);
+        if (p) { *x -= (int)(p->x * s); *y -= (int)(p->y * s); }
+    }
+}
+
+static void lg__at_reply(const lg__dmsg *m, const char *sig) {
+    lg__dw_begin(&lg__at.w, LG__DB_RETURN, 1, ++lg__at.bus.serial, 0, 0, 0, 0, m->serial, m->sender, sig);
+}
+static void lg__at_send(void) { lg__dc_send(&lg__at.bus, &lg__at.w); }
+static void lg__at_fail(const lg__dmsg *m, const char *error, const char *text) {
+    lg__dw_begin(&lg__at.w, LG__DB_ERROR, 1, ++lg__at.bus.serial, 0, 0, 0, error, m->serial, m->sender, "s");
+    lg__dw_s(&lg__at.w, text);
+    lg__at_send();
+}
+static void lg__at_bool(const lg__dmsg *m, int v) { lg__at_reply(m, "b"); lg__dw_u(&lg__at.w, v != 0); lg__at_send(); }
+static void lg__at_int(const lg__dmsg *m, int v) { lg__at_reply(m, "i"); lg__dw_i(&lg__at.w, v); lg__at_send(); }
+static void lg__at_str(const lg__dmsg *m, const char *s) { lg__at_reply(m, "s"); lg__dw_s(&lg__at.w, s); lg__at_send(); }
+
+/* a property's value as a variant; 0 when there is no such property */
+static int lg__at_prop(int obj, const char *iface, const char *name) {
+    lg__dw *w = &lg__at.w;
+    const lg_access_node *a = lg__at_node(obj);
+    if (!strcmp(iface, "org.a11y.atspi.Accessible")) {
+        if (!strcmp(name, "Name")) { lg__dw_g(w, "s"); lg__dw_s(w, lg__at_name(obj)); }
+        else if (!strcmp(name, "Description")) { lg__dw_g(w, "s"); lg__dw_s(w, a ? a->description : ""); }
+        else if (!strcmp(name, "Parent")) { lg__dw_g(w, "(so)"); lg__at_ref(w, lg__at_parent(obj)); }
+        else if (!strcmp(name, "ChildCount")) { lg__dw_g(w, "i"); lg__dw_i(w, lg__at_count(obj)); }
+        else if (!strcmp(name, "Locale")) { const char *l = getenv("LANG"); lg__dw_g(w, "s"); lg__dw_s(w, l ? l : ""); }
+        else if (!strcmp(name, "AccessibleId")) { char p[96]; lg__at_path(obj, p); lg__dw_g(w, "s"); lg__dw_s(w, p + sizeof LG__AT_PATH - 1); }
+        else if (!strcmp(name, "HelpText")) { lg__dw_g(w, "s"); lg__dw_s(w, ""); }
+        else return 0;
+    } else if (!strcmp(iface, "org.a11y.atspi.Application") && obj == LG__AT_APP) {
+        if (!strcmp(name, "ToolkitName")) { lg__dw_g(w, "s"); lg__dw_s(w, "Loguia"); }
+        else if (!strcmp(name, "Version") || !strcmp(name, "ToolkitVersion")) { lg__dw_g(w, "s"); lg__dw_s(w, LOGUIA_VERSION); }
+        else if (!strcmp(name, "AtspiVersion")) { lg__dw_g(w, "s"); lg__dw_s(w, "2.1"); }
+        else if (!strcmp(name, "Id")) { lg__dw_g(w, "i"); lg__dw_i(w, lg__at.app_id); }
+        else return 0;
+    } else if (!strcmp(iface, "org.a11y.atspi.Value") && a) {
+        double v = !strcmp(name, "MinimumValue") ? a->min : !strcmp(name, "MaximumValue") ? a->max :
+                   !strcmp(name, "MinimumIncrement") ? a->step : a->value;
+        if (!strcmp(name, "Text")) { lg__dw_g(w, "s"); lg__dw_s(w, a->text); return 1; }
+        if (strcmp(name, "MinimumValue") && strcmp(name, "MaximumValue") && strcmp(name, "MinimumIncrement") && strcmp(name, "CurrentValue")) return 0;
+        lg__dw_g(w, "d"); lg__dw_d(w, v);
+    } else if (!strcmp(iface, "org.a11y.atspi.Text") && lg__at_is_text(a)) {
+        const char *t = lg__at_text(a);
+        if (!strcmp(name, "CharacterCount")) { lg__dw_g(w, "i"); lg__dw_i(w, lg__ax_chars(t, (int)strlen(t))); }
+        else if (!strcmp(name, "CaretOffset")) { lg__dw_g(w, "i"); lg__dw_i(w, (a->state & LG_ACCESS_FOCUSED) ? a->caret : 0); }
+        else return 0;
+    } else if (!strcmp(iface, "org.a11y.atspi.Action") && !strcmp(name, "NActions")) {
+        lg__dw_g(w, "i"); lg__dw_i(w, lg__at_acts(a));
+    } else return 0;
+    return 1;
+}
+static void lg__at_props(const lg__dmsg *m, int obj, const char *iface) {      /* Properties.GetAll */
+    static const char *const accessible[] = { "Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText", 0 };
+    static const char *const application[] = { "ToolkitName", "Version", "ToolkitVersion", "AtspiVersion", "Id", 0 };
+    static const char *const value[] = { "MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text", 0 };
+    static const char *const text[] = { "CharacterCount", "CaretOffset", 0 };
+    static const char *const action[] = { "NActions", 0 };
+    const char *const *names = !strcmp(iface, "org.a11y.atspi.Accessible") ? accessible : !strcmp(iface, "org.a11y.atspi.Application") ? application :
+                               !strcmp(iface, "org.a11y.atspi.Value") ? value : !strcmp(iface, "org.a11y.atspi.Text") ? text :
+                               !strcmp(iface, "org.a11y.atspi.Action") ? action : 0;
+    int at, start, k;
+    lg__at_reply(m, "a{sv}");
+    at = lg__dw_array(&lg__at.w, 8, &start);
+    for (k = 0; names && names[k]; k++) {
+        int before = lg__at.w.n;
+        lg__dw_pad(&lg__at.w, 8);
+        lg__dw_s(&lg__at.w, names[k]);
+        if (!lg__at_prop(obj, iface, names[k])) lg__at.w.n = before;       /* not for this object: left out */
+    }
+    lg__dw_array_end(&lg__at.w, at, start);
+    lg__at_send();
+}
+
+/* ---- text: units of it around an offset, for reading by character, word, sentence or line */
+static void lg__at_unit(const char *t, int at, int kind, int *a, int *b) {
+    int len = (int)strlen(t), i;
+    if (at > len) at = len;
+    if (kind == 0) { *a = at; *b = at < len ? lg__next_char(t, at, len) : at; return; }
+    if (kind == 3) {                                    /* a line, with its line break */
+        *a = lg__line_start(t, at); *b = lg__line_end(t, at, len);
+        if (*b < len) (*b)++;
+        return;
+    }
+    if (kind == 1) {                                    /* a word, with the spaces after it */
+        i = at;
+        while (i > 0 && t[i - 1] != ' ' && t[i - 1] != '\n' && t[i - 1] != '\t') i--;
+        *a = i;
+        i = at;
+        while (i < len && t[i] != ' ' && t[i] != '\n' && t[i] != '\t') i++;
+        while (i < len && (t[i] == ' ' || t[i] == '\t')) i++;
+        *b = i;
+        return;
+    }
+    i = at;                                             /* a sentence: up to . ! or ? and the spaces after */
+    while (i > 0 && !((t[i - 1] == ' ' || t[i - 1] == '\n') && i > 1 && (t[i - 2] == '.' || t[i - 2] == '!' || t[i - 2] == '?'))) i--;
+    *a = i;
+    i = at;
+    while (i < len && t[i] != '.' && t[i] != '!' && t[i] != '?') i++;
+    if (i < len) i++;
+    while (i < len && (t[i] == ' ' || t[i] == '\n')) i++;
+    *b = i;
+}
+/* GetTextAtOffset and its kind: before (-1), at (0) or after (1) the offset */
+static void lg__at_text_at(const lg__dmsg *m, const char *t, int offset, int kind, int which) {
+    int at = lg__ax_bytes(t, offset < 0 ? 0 : offset), a, b, len = (int)strlen(t);
+    lg__at_unit(t, at, kind, &a, &b);
+    if (which < 0 && a > 0) lg__at_unit(t, lg__prev_char(t, a), kind, &a, &b);
+    else if (which < 0) b = a;
+    if (which > 0) { if (b < len) lg__at_unit(t, b, kind, &a, &b); else a = b; }
+    lg__at_reply(m, "sii");
+    lg__dw_sn(&lg__at.w, t + a, b - a);
+    lg__dw_i(&lg__at.w, lg__ax_chars(t, a));
+    lg__dw_i(&lg__at.w, lg__ax_chars(t, b));
+    lg__at_send();
+}
+static void lg__at_edit(const lg_access_node *a, int from, int to, const char *insert) {    /* EditableText: the new text, asked for */
+    const char *t = a->text;
+    int len = (int)strlen(t), x = lg__ax_bytes(t, from), y = to < 0 ? len : lg__ax_bytes(t, to), n = (int)strlen(insert);
+    char *s;
+    if (y < x) { int k = x; x = y; y = k; }
+    s = (char *)LOGUIA_MALLOC((size_t)(len - (y - x) + n + 1));
+    if (!s) return;
+    memcpy(s, t, (size_t)x);
+    memcpy(s + x, insert, (size_t)n);
+    memcpy(s + x + n, t + y, (size_t)(len - y + 1));
+    lg_access_do(a->id, LG_ACCESS_SET_TEXT, 0, s);
+    LOGUIA_FREE(s);
+}
+
+/* a method called on one of our objects: the answer */
+static void lg__at_method(const lg__dmsg *m) {
+    int obj = lg__at_obj(m->path);
+    const lg_access_node *a = lg__at_node(obj);
+    const char *iface = m->iface ? m->iface : "", *name = m->member ? m->member : "";
+    lg__dr r = m->body;
+    lg__dw *w = &lg__at.w;
+    if (!strcmp(iface, "org.freedesktop.DBus.Peer") && !strcmp(name, "Ping")) { lg__at_reply(m, ""); lg__at_send(); return; }
+    if (!strcmp(iface, "org.freedesktop.DBus.Introspectable")) { lg__at_str(m, "<node/>"); return; }
+    if (!strcmp(iface, "org.a11y.atspi.Cache") && !strcmp(name, "GetItems")) {     /* no cache: everything is asked for as it is needed */
+        int at, start;
+        lg__at_reply(m, "a((so)(so)(so)iiassusau)"); at = lg__dw_array(w, 8, &start); lg__dw_array_end(w, at, start); lg__at_send();
+        return;
+    }
+    if (obj == LG__AT_GONE) { lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownObject", "That part is not shown any more"); return; }
+
+    if (!strcmp(iface, "org.freedesktop.DBus.Properties")) {
+        const char *in = lg__dr_s(&r);
+        if (!strcmp(name, "Get")) {
+            const char *prop = lg__dr_s(&r);
+            lg__at_reply(m, "v");
+            if (lg__at_prop(obj, in, prop)) { lg__at_send(); return; }
+        } else if (!strcmp(name, "GetAll")) { lg__at_props(m, obj, in); return; }
+        else if (!strcmp(name, "Set")) {
+            const char *prop = lg__dr_s(&r), *vs = lg__dr_g(&r);
+            if (!strcmp(in, "org.a11y.atspi.Application") && !strcmp(prop, "Id") && !strcmp(vs, "i")) lg__at.app_id = lg__dr_i(&r);
+            else if (!strcmp(in, "org.a11y.atspi.Value") && !strcmp(prop, "CurrentValue") && !strcmp(vs, "d") && a)
+                lg_access_do(a->id, LG_ACCESS_SET_VALUE, (float)lg__dr_d(&r), 0);
+            lg__at_reply(m, ""); lg__at_send();
+            return;
+        }
+        lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownProperty", "No such property");
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.Accessible")) {
+        if (!strcmp(name, "GetChildAtIndex")) {
+            int i = lg__dr_i(&r), c = lg__at_first_child(obj);
+            while (c != LG__AT_NONE && i-- > 0) c = lg__at_next_child(obj, c);
+            lg__at_reply(m, "(so)"); lg__at_ref(w, c == LG__AT_NONE ? LG__AT_GONE : c); lg__at_send();
+        } else if (!strcmp(name, "GetChildren")) {
+            int at, start, c;
+            lg__at_reply(m, "a(so)");
+            at = lg__dw_array(w, 8, &start);
+            for (c = lg__at_first_child(obj); c != LG__AT_NONE; c = lg__at_next_child(obj, c)) lg__at_ref(w, c);
+            lg__dw_array_end(w, at, start);
+            lg__at_send();
+        } else if (!strcmp(name, "GetIndexInParent")) {
+            lg__at_int(m, obj == LG__AT_APP ? -1 : obj == LG__AT_FRAME ? 0 : lg__at.index[obj]);
+        } else if (!strcmp(name, "GetRelationSet")) {
+            int at, start;
+            lg__at_reply(m, "a(ua(so))"); at = lg__dw_array(w, 8, &start); lg__dw_array_end(w, at, start); lg__at_send();
+        } else if (!strcmp(name, "GetRole")) {
+            lg__at_reply(m, "u"); lg__dw_u(w, lg__at_role(obj)); lg__at_send();
+        } else if (!strcmp(name, "GetRoleName") || !strcmp(name, "GetLocalizedRoleName")) {
+            lg__at_str(m, lg__at_role_name(lg__at_role(obj)));
+        } else if (!strcmp(name, "GetState")) {
+            unsigned int bits[2];
+            int at, start;
+            lg__at_states(obj, bits);
+            lg__at_reply(m, "au"); at = lg__dw_array(w, 4, &start); lg__dw_u(w, bits[0]); lg__dw_u(w, bits[1]); lg__dw_array_end(w, at, start); lg__at_send();
+        } else if (!strcmp(name, "GetAttributes")) {
+            int at, start;
+            lg__at_reply(m, "a{ss}");
+            at = lg__dw_array(w, 8, &start);
+            lg__dw_pad(w, 8); lg__dw_s(w, "toolkit"); lg__dw_s(w, "Loguia");
+            if (a && a->level > 0) { char lv[12]; int n = lg__itoa((unsigned int)a->level, lv); lv[n] = 0; lg__dw_pad(w, 8); lg__dw_s(w, "level"); lg__dw_s(w, lv); }
+            lg__dw_array_end(w, at, start);
+            lg__at_send();
+        } else if (!strcmp(name, "GetApplication")) {
+            lg__at_reply(m, "(so)"); lg__at_ref(w, LG__AT_APP); lg__at_send();
+        } else if (!strcmp(name, "GetInterfaces")) {
+            int at, start;
+            lg__at_reply(m, "as");
+            at = lg__dw_array(w, 4, &start);
+            lg__dw_s(w, "org.a11y.atspi.Accessible");
+            if (obj == LG__AT_APP) lg__dw_s(w, "org.a11y.atspi.Application");
+            else lg__dw_s(w, "org.a11y.atspi.Component");
+            if (lg__at_acts(a)) lg__dw_s(w, "org.a11y.atspi.Action");
+            if (a && (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS)) lg__dw_s(w, "org.a11y.atspi.Value");
+            if (lg__at_is_text(a)) lg__dw_s(w, "org.a11y.atspi.Text");
+            if (a && (a->state & LG_ACCESS_EDITABLE)) lg__dw_s(w, "org.a11y.atspi.EditableText");
+            lg__dw_array_end(w, at, start);
+            lg__at_send();
+        } else lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownMethod", name);
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.Component")) {
+        int x, y, cw, ch;
+        if (!strcmp(name, "GetExtents")) {
+            lg__at_extents(obj, lg__dr_u(&r), &x, &y, &cw, &ch);
+            lg__at_reply(m, "(iiii)"); lg__dw_pad(w, 8); lg__dw_i(w, x); lg__dw_i(w, y); lg__dw_i(w, cw); lg__dw_i(w, ch); lg__at_send();
+        } else if (!strcmp(name, "GetPosition") || !strcmp(name, "GetSize")) {
+            int size = !strcmp(name, "GetSize");
+            lg__at_extents(obj, size ? 1 : lg__dr_u(&r), &x, &y, &cw, &ch);
+            lg__at_reply(m, "ii"); lg__dw_i(w, size ? cw : x); lg__dw_i(w, size ? ch : y); lg__at_send();
+        } else if (!strcmp(name, "Contains") || !strcmp(name, "GetAccessibleAtPoint")) {
+            int px = lg__dr_i(&r), py = lg__dr_i(&r);
+            unsigned int coords = lg__dr_u(&r);
+            if (!strcmp(name, "Contains")) {
+                lg__at_extents(obj, coords, &x, &y, &cw, &ch);
+                lg__at_bool(m, px >= x && py >= y && px < x + cw && py < y + ch);
+            } else {
+                int c, found = LG__AT_GONE;
+                for (c = lg__at_first_child(obj); c != LG__AT_NONE; c = lg__at_next_child(obj, c)) {
+                    const lg_access_node *k2 = lg__at_node(c);
+                    lg__at_extents(c, coords, &x, &y, &cw, &ch);
+                    if ((!k2 || !(k2->state & (LG_ACCESS_HIDDEN | LG_ACCESS_OFFSCREEN))) && px >= x && py >= y && px < x + cw && py < y + ch) found = c;
+                }
+                lg__at_reply(m, "(so)"); lg__at_ref(w, found); lg__at_send();
+            }
+        } else if (!strcmp(name, "GetLayer")) {
+            lg__at_reply(m, "u"); lg__dw_u(w, obj < 0 ? 7 : a && (a->role == LG_ROLE_POPUP || a->role == LG_ROLE_MENU) ? 5 : 3); lg__at_send();
+        } else if (!strcmp(name, "GetMDIZOrder")) {
+            lg__at_reply(m, "n"); lg__dw_n(w, 0); lg__at_send();
+        } else if (!strcmp(name, "GetAlpha")) {
+            lg__at_reply(m, "d"); lg__dw_d(w, 1.0); lg__at_send();
+        } else if (!strcmp(name, "GrabFocus")) {
+            if (a && (a->state & LG_ACCESS_FOCUSABLE)) lg_access_do(a->id, LG_ACCESS_FOCUS, 0, 0);
+            lg__at_bool(m, a && (a->state & LG_ACCESS_FOCUSABLE));
+        } else if (!strcmp(name, "ScrollTo") || !strcmp(name, "ScrollToPoint")) {
+            if (a) lg_access_do(a->id, LG_ACCESS_SHOW, 0, 0);
+            lg__at_bool(m, a != 0);
+        } else lg__at_bool(m, 0);       /* SetExtents and the like: the user places windows, not a screen reader */
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.Action")) {
+        const char *word = a && (a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD || a->role == LG_ROLE_TEXT_EDITOR) ? "activate" : "click";
+        if (!strcmp(name, "GetActions")) {
+            int at, start;
+            lg__at_reply(m, "a(sss)");
+            at = lg__dw_array(w, 8, &start);
+            if (lg__at_acts(a)) { lg__dw_pad(w, 8); lg__dw_s(w, word); lg__dw_s(w, ""); lg__dw_s(w, a->shortcut); }
+            lg__dw_array_end(w, at, start);
+            lg__at_send();
+        } else if (!strcmp(name, "GetName") || !strcmp(name, "GetLocalizedName")) lg__at_str(m, lg__at_acts(a) ? word : "");
+        else if (!strcmp(name, "GetDescription")) lg__at_str(m, "");
+        else if (!strcmp(name, "GetKeyBinding")) lg__at_str(m, a ? a->shortcut : "");
+        else if (!strcmp(name, "DoAction")) {
+            if (lg__at_acts(a)) lg_access_do(a->id, word[0] == 'a' ? LG_ACCESS_FOCUS : LG_ACCESS_PRESS, 0, 0);
+            lg__at_bool(m, lg__at_acts(a));
+        } else lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownMethod", name);
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.Value") && a && !strcmp(name, "SetCurrentValue")) {
+        lg_access_do(a->id, LG_ACCESS_SET_VALUE, (float)lg__dr_d(&r), 0);
+        lg__at_reply(m, ""); lg__at_send();
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.Text") && lg__at_is_text(a)) {
+        const char *t = lg__at_text(a);
+        int chars = lg__ax_chars(t, (int)strlen(t)), x, y, cw, ch;
+        if (!strcmp(name, "GetText")) {
+            int from = lg__dr_i(&r), to = lg__dr_i(&r), b0, b1;
+            if (to < 0 || to > chars) to = chars;
+            if (from < 0) from = 0;
+            if (from > to) from = to;
+            b0 = lg__ax_bytes(t, from); b1 = lg__ax_bytes(t, to);
+            lg__at_reply(m, "s"); lg__dw_sn(w, t + b0, b1 - b0); lg__at_send();
+        } else if (!strcmp(name, "GetCharacterAtOffset")) {
+            int at = lg__ax_bytes(t, lg__dr_i(&r));
+            unsigned int cp = 0;
+            if (t[at]) lg__utf8(t + at, t + strlen(t), &cp);
+            lg__at_int(m, (int)cp);
+        } else if (!strcmp(name, "GetStringAtOffset")) {
+            int off = lg__dr_i(&r);
+            unsigned int g = lg__dr_u(&r);
+            lg__at_text_at(m, t, off, g >= 4 ? 3 : (int)g, 0);         /* a paragraph is a line here */
+        } else if (!strcmp(name, "GetTextAtOffset") || !strcmp(name, "GetTextBeforeOffset") || !strcmp(name, "GetTextAfterOffset")) {
+            int off = lg__dr_i(&r);
+            unsigned int b = lg__dr_u(&r);                             /* char, word start/end, sentence start/end, line start/end */
+            lg__at_text_at(m, t, off, b == 0 ? 0 : b <= 2 ? 1 : b <= 4 ? 2 : 3,
+                           !strcmp(name, "GetTextBeforeOffset") ? -1 : !strcmp(name, "GetTextAfterOffset") ? 1 : 0);
+        } else if (!strcmp(name, "GetNSelections")) {
+            lg__at_int(m, (a->state & LG_ACCESS_FOCUSED) && a->caret != a->selection);
+        } else if (!strcmp(name, "GetSelection")) {
+            int lo = a->caret < a->selection ? a->caret : a->selection, hi = a->caret < a->selection ? a->selection : a->caret;
+            lg__at_reply(m, "ii"); lg__dw_i(w, lo); lg__dw_i(w, hi); lg__at_send();
+        } else if (!strcmp(name, "SetCaretOffset") || !strcmp(name, "SetSelection") || !strcmp(name, "AddSelection")) {
+            int v = lg__dr_i(&r);
+            if (!strcmp(name, "SetSelection")) v = lg__dr_i(&r), v = lg__dr_i(&r);       /* selection number, start, end: the caret goes to the end */
+            else if (!strcmp(name, "AddSelection")) v = lg__dr_i(&r);
+            lg_access_do(a->id, LG_ACCESS_SET_CARET, (float)v, 0);
+            lg__at_bool(m, 1);
+        } else if (!strcmp(name, "RemoveSelection")) lg__at_bool(m, 1);
+        else if (!strcmp(name, "GetAttributes") || !strcmp(name, "GetAttributeRun")) {
+            int at, start;
+            lg__at_reply(m, "a{ss}ii"); at = lg__dw_array(w, 8, &start); lg__dw_array_end(w, at, start); lg__dw_i(w, 0); lg__dw_i(w, chars); lg__at_send();
+        } else if (!strcmp(name, "GetDefaultAttributes") || !strcmp(name, "GetDefaultAttributeSet")) {
+            int at, start;
+            lg__at_reply(m, "a{ss}"); at = lg__dw_array(w, 8, &start); lg__dw_array_end(w, at, start); lg__at_send();
+        } else if (!strcmp(name, "GetAttributeValue")) lg__at_str(m, "");
+        else if (!strcmp(name, "GetCharacterExtents") || !strcmp(name, "GetRangeExtents")) {
+            unsigned int coords;
+            lg__dr_i(&r); if (name[3] == 'R') lg__dr_i(&r);
+            coords = lg__dr_u(&r);
+            lg__at_extents(obj, coords, &x, &y, &cw, &ch);
+            lg__at_reply(m, "iiii"); lg__dw_i(w, x); lg__dw_i(w, y); lg__dw_i(w, cw); lg__dw_i(w, ch); lg__at_send();
+        } else if (!strcmp(name, "GetOffsetAtPoint")) lg__at_int(m, 0);
+        else lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownMethod", name);
+        return;
+    }
+    if (!strcmp(iface, "org.a11y.atspi.EditableText") && a && (a->state & LG_ACCESS_EDITABLE)) {
+        if (!strcmp(name, "SetTextContents")) { lg_access_do(a->id, LG_ACCESS_SET_TEXT, 0, lg__dr_s(&r)); lg__at_bool(m, 1); }
+        else if (!strcmp(name, "InsertText")) { int at = lg__dr_i(&r); const char *s = lg__dr_s(&r); lg__at_edit(a, at, at, s); lg__at_bool(m, 1); }
+        else if (!strcmp(name, "DeleteText")) { int from = lg__dr_i(&r), to = lg__dr_i(&r); lg__at_edit(a, from, to, ""); lg__at_bool(m, 1); }
+        else lg__at_bool(m, 0);
+        return;
+    }
+    lg__at_fail(m, "org.freedesktop.DBus.Error.UnknownMethod", name);
+}
+
+/* ---- events: what changed, told to whoever listens */
+enum { LG__AT_V_INT, LG__AT_V_STR, LG__AT_V_DOUBLE, LG__AT_V_REF };
+static void lg__at_event(const char *path, const char *iface, const char *member, const char *detail, int d1, int d2,
+                         int kind, int vi, const char *vs, double vd) {
+    lg__dw *w = &lg__at.w;
+    int at, start;
+    lg__dw_begin(w, LG__DB_SIGNAL, 1, ++lg__at.bus.serial, path, iface, member, 0, 0, 0, "siiva{sv}");
+    lg__dw_s(w, detail);
+    lg__dw_i(w, d1);
+    lg__dw_i(w, d2);
+    if (kind == LG__AT_V_STR) { lg__dw_g(w, "s"); lg__dw_s(w, vs); }
+    else if (kind == LG__AT_V_DOUBLE) { lg__dw_g(w, "d"); lg__dw_d(w, vd); }
+    else if (kind == LG__AT_V_REF) { lg__dw_g(w, "(so)"); lg__at_ref(w, vi); }
+    else { lg__dw_g(w, "i"); lg__dw_i(w, vi); }
+    at = lg__dw_array(w, 8, &start);
+    lg__dw_array_end(w, at, start);
+    lg__at_send();
+}
+static void lg__at_object(int obj, const char *member, const char *detail, int d1, int d2, int kind, int vi, const char *vs, double vd) {
+    char path[96];
+    lg__at_path(obj, path);
+    lg__at_event(path, "org.a11y.atspi.Event.Object", member, detail, d1, d2, kind, vi, vs, vd);
+}
+static void lg__at_state_events(int i, int before, int now) {
+    static const struct { int bit; const char *name; } map[] = {
+        { LG_ACCESS_FOCUSED, "focused" }, { LG_ACCESS_CHECKED, "checked" }, { LG_ACCESS_SELECTED, "selected" },
+        { LG_ACCESS_EXPANDED, "expanded" }, { LG_ACCESS_PRESSED, "pressed" }, { LG_ACCESS_ACTIVE, "active" },
+        { LG_ACCESS_BUSY, "busy" }, { LG_ACCESS_INVALID, "invalid-entry" }, { LG_ACCESS_READ_ONLY, "read-only" },
+        { LG_ACCESS_EDITABLE, "editable" }, { LG_ACCESS_REQUIRED, "required" }
+    };
+    int k, changed = before ^ now;
+    for (k = 0; k < (int)(sizeof map / sizeof map[0]); k++)
+        if (changed & map[k].bit) lg__at_object(i, "StateChanged", map[k].name, (now & map[k].bit) != 0, 0, LG__AT_V_INT, 0, 0, 0);
+    if (changed & LG_ACCESS_DISABLED) {
+        lg__at_object(i, "StateChanged", "enabled", !(now & LG_ACCESS_DISABLED), 0, LG__AT_V_INT, 0, 0, 0);
+        lg__at_object(i, "StateChanged", "sensitive", !(now & LG_ACCESS_DISABLED), 0, LG__AT_V_INT, 0, 0, 0);
+    }
+    if (changed & (LG_ACCESS_HIDDEN | LG_ACCESS_OFFSCREEN))
+        lg__at_object(i, "StateChanged", "showing", !(now & (LG_ACCESS_HIDDEN | LG_ACCESS_OFFSCREEN)), 0, LG__AT_V_INT, 0, 0, 0);
+    if ((changed & LG_ACCESS_FOCUSED) && (now & LG_ACCESS_FOCUSED)) {
+        char path[96];
+        lg__at_path(i, path);
+        lg__at_event(path, "org.a11y.atspi.Event.Focus", "Focus", "", 0, 0, LG__AT_V_INT, 0, 0, 0);
+    }
+}
+/* the text that changed: what went and what came, found by what stayed the same at both ends */
+static void lg__at_text_events(int i, const char *was, const char *now) {
+    int la = (int)strlen(was), lb = (int)strlen(now), head = 0, tail = 0;
+    while (head < la && head < lb && was[head] == now[head]) head++;
+    while (head > 0 && ((unsigned char)now[head] & 0xC0) == 0x80) head--;        /* whole characters only */
+    while (tail < la - head && tail < lb - head && was[la - 1 - tail] == now[lb - 1 - tail]) tail++;
+    while (tail > 0 && ((unsigned char)now[lb - tail] & 0xC0) == 0x80) tail--;
+    if (la - head - tail > 0) {
+        char *gone = (char *)LOGUIA_MALLOC((size_t)(la - head - tail + 1));
+        if (gone) {
+            memcpy(gone, was + head, (size_t)(la - head - tail)); gone[la - head - tail] = 0;
+            lg__at_object(i, "TextChanged", "delete", lg__ax_chars(was, head), lg__ax_chars(gone, la - head - tail), LG__AT_V_STR, 0, gone, 0);
+            LOGUIA_FREE(gone);
+        }
+    }
+    if (lb - head - tail > 0) {
+        char *came = (char *)LOGUIA_MALLOC((size_t)(lb - head - tail + 1));
+        if (came) {
+            memcpy(came, now + head, (size_t)(lb - head - tail)); came[lb - head - tail] = 0;
+            lg__at_object(i, "TextChanged", "insert", lg__ax_chars(now, head), lg__ax_chars(came, lb - head - tail), LG__AT_V_STR, 0, came, 0);
+            LOGUIA_FREE(came);
+        }
+    }
+}
+
+static int lg__at_connect(void);
+/* the session bus said whether assistive technology is on */
+static int lg__at_status(lg__dmsg *m) {
+    lg__dr r = m->body;
+    if (m->type == LG__DB_RETURN && m->reply == lg__at.status_serial && !strcmp(m->sig, "v")) {
+        const char *vs = lg__dr_g(&r);
+        return !strcmp(vs, "b") && lg__dr_u(&r);
+    }
+    if (m->type == LG__DB_SIGNAL && m->member && !strcmp(m->member, "PropertiesChanged") && !strncmp(m->sig, "sa{sv}", 6)) {
+        int at, end, on = 0;
+        lg__dr_s(&r);
+        at = (int)lg__dr_u(&r);
+        lg__dr_pad(&r, 8);
+        end = r.at + at;
+        while (r.at < end && !r.bad) {
+            const char *key, *vs;
+            lg__dr_pad(&r, 8);
+            key = lg__dr_s(&r);
+            vs = lg__dr_g(&r);
+            if (!strcmp(vs, "b")) { unsigned int v = lg__dr_u(&r); if ((!strcmp(key, "IsEnabled") || !strcmp(key, "ScreenReaderEnabled")) && v) on = 1; }
+            else lg__dr_skip(&r, &vs, 0);
+        }
+        return on;
+    }
+    return 0;
+}
+
+LGDEF int lg_atspi_open(const char *app_name, const char *window_title) {
+    const char *address = getenv("DBUS_SESSION_BUS_ADDRESS"), *force = getenv("LOGUIA_ACCESSIBILITY");
+    char fallback[256];
+    lg__dw *w = &lg__at.w;
+    lg__dmsg m;
+    int len, on = 0;
+    size_t n;
+    lg_atspi_close();
+    lg__at.session.fd = lg__at.bus.fd = -1;
+    n = strlen(app_name ? app_name : ""); if (n >= sizeof lg__at.app) n = sizeof lg__at.app - 1;
+    memcpy(lg__at.app, app_name ? app_name : "", n); lg__at.app[n] = 0;
+    lg_atspi_title(window_title);
+    lg__at.scale = 1;
+    lg__at.active = 1;
+    if (force && force[0] == '0') return 0;                 /* switched off on purpose */
+    if (!address) {
+        const char *run = getenv("XDG_RUNTIME_DIR");
+        if (!run || strlen(run) > sizeof fallback - 20) return 0;
+        memcpy(fallback, "unix:path=", 10);
+        strcpy(fallback + 10, run);
+        strcat(fallback, "/bus");
+        address = fallback;
+    }
+    if (!lg__dc_open(&lg__at.session, address)) return 0;
+    /* is assistive technology on? and tell us when it comes on */
+    lg__dw_begin(w, LG__DB_CALL, 0, ++lg__at.session.serial, "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", 0, 0, "org.freedesktop.DBus", "s");
+    lg__dw_s(w, "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/a11y/bus'");
+    lg__dc_send(&lg__at.session, w);
+    lg__dw_begin(w, LG__DB_CALL, 0, ++lg__at.session.serial, "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get", 0, 0, "org.a11y.Bus", "ss");
+    lg__dw_s(w, "org.a11y.Status"); lg__dw_s(w, "IsEnabled");
+    lg__at.status_serial = lg__at.session.serial;
+    if (lg__dc_send(&lg__at.session, w) && lg__dc_wait(&lg__at.session, lg__at.status_serial, &m, &len)) {
+        on = lg__at_status(&m);
+        lg__dc_drop(&lg__at.session, len);
+    }
+    if (on || (force && force[0] == '1')) return lg__at_connect();
+    return 1;
+}
+/* onto the accessibility bus: our objects are there from now on */
+static int lg__at_connect(void) {
+    lg__dw *w = &lg__at.w;
+    lg__dmsg m;
+    int len, ok = 0;
+    const char *direct = getenv("AT_SPI_BUS_ADDRESS");
+    if (lg__at.on) return 1;
+    if (direct && *direct) ok = lg__dc_open(&lg__at.bus, direct);
+    if (!ok) {
+        lg__dw_begin(w, LG__DB_CALL, 0, ++lg__at.session.serial, "/org/a11y/bus", "org.a11y.Bus", "GetAddress", 0, 0, "org.a11y.Bus", "");
+        if (!lg__dc_send(&lg__at.session, w) || !lg__dc_wait(&lg__at.session, lg__at.session.serial, &m, &len)) return 0;
+        if (!strcmp(m.sig, "s")) { lg__dr r = m.body; ok = lg__dc_open(&lg__at.bus, lg__dr_s(&r)); }
+        lg__dc_drop(&lg__at.session, len);
+    }
+    if (!ok) return 0;
+    strcpy(lg__at.desktop, "org.a11y.atspi.Registry");
+    strcpy(lg__at.desktop_path, LG__AT_ROOT);
+    /* "here we are": the registry puts our application under the desktop */
+    lg__dw_begin(w, LG__DB_CALL, 0, ++lg__at.bus.serial, LG__AT_ROOT, "org.a11y.atspi.Socket", "Embed", 0, 0, "org.a11y.atspi.Registry", "(so)");
+    lg__dw_pad(w, 8); lg__dw_s(w, lg__at.bus.name); lg__dw_s(w, LG__AT_ROOT);
+    lg__at.embed_serial = lg__at.bus.serial;
+    if (!lg__dc_send(&lg__at.bus, w)) return 0;
+    lg__at.on = 1;
+    lg__at.told_active = -1;
+    lg__dc_close(&lg__at.session);         /* nothing more to hear from it */
+    lg_access_enable(1);
+    return 1;
+}
+LGDEF void lg_atspi_title(const char *title) {
+    size_t n = strlen(title ? title : "");
+    if (n >= sizeof lg__at.title) n = sizeof lg__at.title - 1;
+    while (n > 0 && ((unsigned char)title[n] & 0xC0) == 0x80) n--;
+    memcpy(lg__at.title, title ? title : "", n);
+    lg__at.title[n] = 0;
+}
+LGDEF int lg_atspi_fd(void) { return lg__at.on ? lg__at.bus.fd : lg__at.session.fd > 0 ? lg__at.session.fd : -1; }
+LGDEF int lg_atspi_read(void) {
+    lg__dmsg m;
+    int len, got;
+    if (lg__at.session.fd > 0 && !lg__at.on) {          /* waiting for a screen reader to be switched on */
+        if (lg__dc_fill(&lg__at.session, 0) < 0) { lg__dc_close(&lg__at.session); return 0; }
+        while (lg__dc_next(&lg__at.session, &m, &len)) {
+            int on = lg__at_status(&m);
+            lg__dc_drop(&lg__at.session, len);
+            if (on) { lg__at_connect(); return 1; }
+        }
+        return 0;
+    }
+    if (!lg__at.on) return 0;
+    for (got = 0; got < 64; got++) {                    /* what is there now; a flood is answered over the next frames */
+        int more = lg__dc_fill(&lg__at.bus, 0);
+        if (more < 0) { lg__at.on = 0; lg__dc_close(&lg__at.bus); lg_access_enable(0); return 1; }
+        if (!lg__dc_next(&lg__at.bus, &m, &len)) break;
+        if (m.type == LG__DB_CALL) lg__at_method(&m);
+        else if (m.type == LG__DB_RETURN && m.reply == lg__at.embed_serial && !strcmp(m.sig, "(so)")) {
+            lg__dr r = m.body;
+            const char *who, *path;
+            size_t a, b;
+            lg__dr_pad(&r, 8);
+            who = lg__dr_s(&r); path = lg__dr_s(&r);
+            a = strlen(who); b = strlen(path);
+            if (!r.bad && a < sizeof lg__at.desktop && b < sizeof lg__at.desktop_path) { memcpy(lg__at.desktop, who, a + 1); memcpy(lg__at.desktop_path, path, b + 1); }
+        }
+        lg__dc_drop(&lg__at.bus, len);
+    }
+    return lg_access_waiting();
+}
+LGDEF void lg_atspi_window(float x, float y, float scale, int active) {
+    lg__at.x = x; lg__at.y = y; lg__at.scale = scale > 0 ? scale : 1;
+    lg__at.active = active != 0;
+}
+LGDEF void lg_atspi_frame(void) {
+    int n, i, k, urgent;
+    const lg_access_node *a;
+    const unsigned int *gone, *gone_in;
+    const char *say;
+    if (!lg__at.on) return;
+    lg__at_children();
+    a = lg_access_nodes(&n);
+    if (lg__at.told_active != lg__at.active) {           /* the window got or lost the keyboard */
+        if (lg__at.told_active >= 0 || lg__at.active) {
+            lg__at_event(LG__AT_WINDOW, "org.a11y.atspi.Event.Window", lg__at.active ? "Activate" : "Deactivate", "", 0, 0, LG__AT_V_INT, 0, 0, 0);
+            lg__at_object(LG__AT_FRAME, "StateChanged", "active", lg__at.active, 0, LG__AT_V_INT, 0, 0, 0);
+        }
+        lg__at.told_active = lg__at.active;
+    }
+    for (i = 0; i < n; i++) {
+        const lg_access_node *b;
+        int ch = a[i].changes;
+        if (!ch) continue;
+        if (ch & LG_ACCESS_NEW) {
+            if (a[i].parent < 0 || !(a[a[i].parent].changes & LG_ACCESS_NEW))     /* the top of what came: its children come with it */
+                lg__at_object(a[i].parent >= 0 ? a[i].parent : LG__AT_FRAME, "ChildrenChanged", "add", lg__at.index[i], 0, LG__AT_V_REF, i, 0, 0);
+            if (a[i].state & LG_ACCESS_FOCUSED) lg__at_state_events(i, 0, LG_ACCESS_FOCUSED);
+            continue;
+        }
+        b = lg_access_before(a[i].id);
+        if (!b) continue;
+        if (ch & LG_ACCESS_NAME_CHANGED) lg__at_object(i, "PropertyChange", "accessible-name", 0, 0, LG__AT_V_STR, 0, lg__at_name(i), 0);
+        if (ch & LG_ACCESS_DESCRIPTION_CHANGED) lg__at_object(i, "PropertyChange", "accessible-description", 0, 0, LG__AT_V_STR, 0, a[i].description, 0);
+        if ((ch & LG_ACCESS_VALUE_CHANGED) && (a[i].role == LG_ROLE_SLIDER || a[i].role == LG_ROLE_PROGRESS))
+            lg__at_object(i, "PropertyChange", "accessible-value", 0, 0, LG__AT_V_DOUBLE, 0, 0, a[i].value);
+        if (lg__at_is_text(&a[i]) && ((ch & LG_ACCESS_TEXT_CHANGED) || ((ch & LG_ACCESS_NAME_CHANGED) && lg__at_text(&a[i]) == a[i].name)))
+            lg__at_text_events(i, lg__at_text(b), lg__at_text(&a[i]));
+        if (ch & LG_ACCESS_STATE_CHANGED) lg__at_state_events(i, b->state, a[i].state);
+        if ((ch & LG_ACCESS_CARET_MOVED) && (a[i].state & LG_ACCESS_FOCUSED)) {
+            lg__at_object(i, "TextCaretMoved", "", a[i].caret, 0, LG__AT_V_INT, 0, 0, 0);
+            if (a[i].selection != b->selection || (a[i].caret != a[i].selection) != (b->caret != b->selection))
+                lg__at_object(i, "TextSelectionChanged", "", 0, 0, LG__AT_V_INT, 0, 0, 0);
+        }
+    }
+    k = lg_access_removed(&gone, &gone_in);
+    for (i = 0; i < k; i++) {
+        int parent = gone_in[i] ? lg_access_find(gone_in[i]) : LG__AT_FRAME;
+        char path[96], from[96];
+        if (gone_in[i] && parent < 0) continue;            /* its parent went too: that one is told */
+        lg__at_id_path(gone[i], path);
+        lg__at_path(parent, from);
+        {   /* ChildrenChanged "remove", with the child that went */
+            lg__dw *w = &lg__at.w;
+            int at, start;
+            lg__dw_begin(w, LG__DB_SIGNAL, 1, ++lg__at.bus.serial, from, "org.a11y.atspi.Event.Object", "ChildrenChanged", 0, 0, 0, "siiva{sv}");
+            lg__dw_s(w, "remove"); lg__dw_i(w, -1); lg__dw_i(w, 0);
+            lg__dw_g(w, "(so)"); lg__dw_pad(w, 8); lg__dw_s(w, lg__at.bus.name); lg__dw_s(w, path);
+            at = lg__dw_array(w, 8, &start); lg__dw_array_end(w, at, start);
+            lg__at_send();
+        }
+        lg__at_event(path, "org.a11y.atspi.Event.Object", "StateChanged", "defunct", 1, 0, LG__AT_V_INT, 0, 0, 0);
+    }
+    say = lg_access_announcement(&urgent);
+    if (say) lg__at_object(LG__AT_FRAME, "Announcement", "", urgent ? 2 : 1, 0, LG__AT_V_STR, 0, say, 0);
+}
+LGDEF int lg_atspi_listening(void) { return lg__at.on; }
+LGDEF void lg_atspi_close(void) {
+    if (lg__at.on) lg_access_enable(0);
+    if (lg__at.session.in || lg__at.session.fd > 0) lg__dc_close(&lg__at.session);
+    if (lg__at.bus.in || lg__at.bus.fd > 0) lg__dc_close(&lg__at.bus);
+    LOGUIA_FREE(lg__at.w.p);
+    LOGUIA_FREE(lg__at.first);
+    memset(&lg__at, 0, sizeof lg__at);
+    lg__at.session.fd = lg__at.bus.fd = -1;
+}
+#endif /* LOGUIA_ATSPI */
+
+/* ======================================================================================
    LOGUIA_WINDOW: a native window, drawn with the software module
    ====================================================================================== */
 #ifdef LOGUIA_WINDOW
@@ -5398,6 +7247,9 @@ static void lg__w_size(int w, int h) {
 static void lg__w_draw(unsigned int bg, int bgr) {
     unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
     lg_end_frame();
+#ifdef LOGUIA_ATSPI
+    lg_atspi_frame();           /* what changed, for screen readers */
+#endif
     if (lg_wants_frame() && lg__w.idle < 1) lg__w.idle = 1;     /* a popup opened from code shows at once */
     for (; p < end; p += 4) { p[0] = (unsigned char)(bg >> 24); p[1] = (unsigned char)(bg >> 16); p[2] = (unsigned char)(bg >> 8); p[3] = 255; }
     lg_soft_render(lg__w.px, lg__w.w, lg__w.h);
@@ -6215,12 +8067,18 @@ static void lg__wl_key_enter(void *d, struct wl_keyboard *k, uint32_t serial, st
     (void)d; (void)k; (void)s; (void)keys;
     lg__wl.serial = serial;
     lg__w.idle = 3;
+#ifdef LOGUIA_ATSPI
+    lg_atspi_window(0, 0, lg__w.scale, 1);      /* Wayland keeps where windows are to itself */
+#endif
 }
 static void lg__wl_key_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
     (void)d; (void)k; (void)serial; (void)s;
     lg__wl.repeat_key = 0;
     lg__w.idle = 3;
     lg_input_key(LG_KEY_CTRL, 0); lg_input_key(LG_KEY_SHIFT, 0);
+#ifdef LOGUIA_ATSPI
+    lg_atspi_window(0, 0, lg__w.scale, 0);
+#endif
 }
 static void lg__wl_key_event(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     unsigned int code = key + 8;        /* xkb counts keys from 8 */
@@ -6472,6 +8330,9 @@ static int lg__wl_open(const char *title, int width, int height) {
     lg__wl_resize();
     lg__wl.last = lg__wl_now();
     lg__w.open = 1;
+#ifdef LOGUIA_ATSPI
+    lg_atspi_open(title, title);
+#endif
     return 1;
 }
 static int lg__wl_begin_frame(void) {
@@ -6479,17 +8340,24 @@ static int lg__wl_begin_frame(void) {
     double now;
     if (!lg__w.open) return 0;
     for (;;) {
-        struct pollfd fd;
-        int wait = lg__w.idle > 0 ? 0 : 250, got;
+        struct pollfd fd[2];
+        int wait = lg__w.idle > 0 ? 0 : 250, got, nfd = 1;
+#ifdef LOGUIA_ATSPI
+        if (lg_atspi_read() && lg__w.idle < 1) { lg__w.idle = 1; wait = 0; }
+#endif
         while (wl_display_prepare_read(d) != 0) wl_display_dispatch_pending(d);
         wl_display_flush(d);
         if (lg__wl.repeat_key && wait > 0) {        /* a held key repeats: wake up in time for it */
             double left = (lg__wl.repeat_at - lg__wl_now()) * 1000;
             if (left < wait) wait = left > 0 ? (int)left + 1 : 0;
         }
-        fd.fd = wl_display_get_fd(d); fd.events = POLLIN;
-        got = poll(&fd, 1, wait);
-        if (got > 0) wl_display_read_events(d); else wl_display_cancel_read(d);
+        fd[0].fd = wl_display_get_fd(d); fd[0].events = POLLIN; fd[0].revents = 0;
+#ifdef LOGUIA_ATSPI
+        if (lg_atspi_fd() >= 0) { fd[1].fd = lg_atspi_fd(); fd[1].events = POLLIN; fd[1].revents = 0; nfd = 2; }
+#endif
+        got = poll(fd, (nfds_t)nfd, wait);
+        if (got > 0 && fd[0].revents) wl_display_read_events(d); else wl_display_cancel_read(d);
+        if (got > 0 && !fd[0].revents) got = 0;
         if (wl_display_dispatch_pending(d) < 0) lg__w.open = 0;        /* the compositor is gone */
         now = lg__wl_now();
         if (lg__wl.repeat_key && now >= lg__wl.repeat_at) {
@@ -6547,6 +8415,7 @@ static struct {
     XPoint spot;
     Atom wm_delete, clipboard, utf8, targets, prop;
     int bgr;
+    int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
 } lg__x;
 
@@ -6668,7 +8537,10 @@ static void lg__x_event(XEvent *ev) {
     lg__w.idle = 3;
     switch (ev->type) {
     case ClientMessage: if ((Atom)ev->xclient.data.l[0] == lg__x.wm_delete) lg__w.open = 0; break;
-    case ConfigureNotify: if (ev->xconfigure.width != lg__w.w || ev->xconfigure.height != lg__w.h) lg__x_resize(ev->xconfigure.width, ev->xconfigure.height); break;
+    case ConfigureNotify:
+        lg__x.moved = 1;
+        if (ev->xconfigure.width != lg__w.w || ev->xconfigure.height != lg__w.h) lg__x_resize(ev->xconfigure.width, ev->xconfigure.height);
+        break;
     case MotionNotify: lg_input_mouse_pos((float)ev->xmotion.x / lg__w.scale, (float)ev->xmotion.y / lg__w.scale); break;
     case ButtonPress: case ButtonRelease: {
         int b = (int)ev->xbutton.button, down = ev->type == ButtonPress;
@@ -6693,8 +8565,9 @@ static void lg__x_event(XEvent *ev) {
     case KeyRelease: lg_input_key(lg__x_key(XLookupKeysym(&ev->xkey, 0)), 0); break;
     case MappingNotify: XRefreshKeyboardMapping(&ev->xmapping); break;      /* the keyboard layout changed */
     case DestroyNotify: lg__w.open = 0; break;
-    case FocusIn: if (lg__x.ic) XSetICFocus(lg__x.ic); break;
+    case FocusIn: if (lg__x.ic) XSetICFocus(lg__x.ic); lg__x.focused = lg__x.moved = 1; break;
     case FocusOut:
+        lg__x.focused = 0; lg__x.moved = 1;
         lg_input_key(LG_KEY_CTRL, 0); lg_input_key(LG_KEY_SHIFT, 0);
         if (lg__x.ic) XUnsetICFocus(lg__x.ic);
         break;
@@ -6814,6 +8687,10 @@ static int lg__x_open(const char *title, int width, int height) {
     XMapWindow(d, lg__x.win);
     clock_gettime(CLOCK_MONOTONIC, &lg__x.last);
     lg__w.open = 1;
+#ifdef LOGUIA_ATSPI
+    lg_atspi_open(title, title);
+    lg__x.moved = 1;
+#endif
     return 1;
 }
 static int lg__x_begin_frame(void) {
@@ -6821,17 +8698,29 @@ static int lg__x_begin_frame(void) {
     XEvent ev;
     if (!lg__w.open) return 0;
     for (;;) {
+        struct pollfd fd[2];
+        int nfd = 1;
         while (XPending(lg__x.dpy)) {
             XNextEvent(lg__x.dpy, &ev);
             if (!XFilterEvent(&ev, None)) lg__x_event(&ev);
         }
         if (!lg__w.open) return 0;
-        if (lg__w.idle > 0) break;
-        {
-            struct pollfd fd;
-            fd.fd = ConnectionNumber(lg__x.dpy); fd.events = POLLIN;
-            if (poll(&fd, 1, 250) == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
+#ifdef LOGUIA_ATSPI
+        if (lg_atspi_read() && lg__w.idle < 1) lg__w.idle = 1;     /* a screen reader asked for something: a frame does it */
+        if (lg__x.moved) {
+            int x = 0, y = 0;
+            Window child;
+            XTranslateCoordinates(lg__x.dpy, lg__x.win, DefaultRootWindow(lg__x.dpy), 0, 0, &x, &y, &child);
+            lg_atspi_window((float)x, (float)y, lg__w.scale, lg__x.focused);
+            lg__x.moved = 0;
         }
+#endif
+        if (lg__w.idle > 0) break;
+        fd[0].fd = ConnectionNumber(lg__x.dpy); fd[0].events = POLLIN; fd[0].revents = 0;
+#ifdef LOGUIA_ATSPI
+        if (lg_atspi_fd() >= 0) { fd[1].fd = lg_atspi_fd(); fd[1].events = POLLIN; fd[1].revents = 0; nfd = 2; }
+#endif
+        if (poll(fd, (nfds_t)nfd, 250) == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
     }
     clock_gettime(CLOCK_MONOTONIC, &now);
     lg__w_begin((float)(now.tv_sec - lg__x.last.tv_sec) + (float)(now.tv_nsec - lg__x.last.tv_nsec) / 1e9f);
@@ -6896,6 +8785,9 @@ LGDEF void lg_window_close(void) {
 #endif
 #ifndef LOGUIA_NO_X11
     lg__x_close();
+#endif
+#ifdef LOGUIA_ATSPI
+    lg_atspi_close();
 #endif
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
     memset(&lg__w, 0, sizeof lg__w);
