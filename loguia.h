@@ -8945,8 +8945,7 @@ static int lg__mac_drag_add_urls(id items, id first, const char *p, int size) {
             id url = string ? lg__m1(lg__mac_class("NSURL"), "URLWithString:", string) : NULL;
             if (url && lg__m(url, "scheme")) {
                 id item = any ? lg__mac_drag_item() : first;
-                id type = ((BOOL (*)(id, SEL))objc_msgSend)(url, sel_registerName("isFileURL")) ?
-                    NSPasteboardTypeFileURL : NSPasteboardTypeURL;
+                id type = lg__mb(url, "isFileURL") ? NSPasteboardTypeFileURL : NSPasteboardTypeURL;
                 if (lg__mac_drag_set(item, "setString:forType:", lg__m(url, "absoluteString"), type)) {
                     if (any) lg__mac_add(items, item);
                     any = 1;
@@ -9064,7 +9063,7 @@ static BOOL lg__mac_drag_perform(id self, SEL cmd, id info) {
     board = lg__m(info, "draggingPasteboard");
     if (!strcmp(want, "text/plain")) {
         id text = lg__m1(board, "stringForType:", NSPasteboardTypeString);
-        if (text) { bytes = lg__mac_text(text); size = (unsigned long)strlen(bytes); }
+        data = ((id (*)(id, SEL, unsigned long))objc_msgSend)(text, sel_registerName("dataUsingEncoding:"), 4ul /* UTF-8 */);
     } else if (!strcmp(want, "text/uri-list")) data = lg__mac_drag_urls(board);
     else data = lg__m1(board, "dataForType:", lg__mac_mime_type(want));
     if (data) {
