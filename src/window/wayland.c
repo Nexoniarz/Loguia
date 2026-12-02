@@ -78,6 +78,19 @@ static struct {
     int lw, lh, want_w, want_h;             /* the window in the compositor's units; the size it asked for */
     int configured, out_scale, comp_version, offer_text, fresh_text, rate, delay;
     unsigned int serial, repeat_key;
+    unsigned int press_serial;              /* the left button's last press: a drag out of the window starts with it */
+    int dev_version;                        /* the data device's: 3 knows copy and move */
+    /* drag and drop */
+    char *fresh_types[16];                  /* the types of the offer announced last */
+    int nfresh;
+    struct wl_data_offer *dnd;              /* another program's drag over us */
+    char *dnd_types[LOGUIA_DRAG_TYPES];     /* its types as Loguia's programs name them ... */
+    char *dnd_mimes[LOGUIA_DRAG_TYPES];     /* ... and as it named them */
+    int ndnd, dnd_due, dnd_self;            /* dnd_self: it is our own drag, come back */
+    int dnd_dropped;                        /* let go just now: the "leave" that follows must not move the pointer away from where it went */
+    unsigned int dnd_serial;
+    struct wl_data_source *drag;            /* our drag, out over other programs */
+    int drag_action;
     double repeat_at, last;
     struct wl_registry_listener registry_l;
     struct wl_seat_listener seat_l;
@@ -226,6 +239,7 @@ static lg__wl_buf *lg__wl_buffer(int w, int h) {
 }
 
 /* --- the mouse */
+static void lg__wl_drag_out(void);         /* drag and drop: below, with the clipboard */
 static void lg__wl_pointer_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)s;
     lg__wl.serial = serial;
@@ -238,17 +252,22 @@ static void lg__wl_pointer_enter(void *d, struct wl_pointer *p, uint32_t serial,
 static void lg__wl_pointer_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
     (void)d; (void)p; (void)serial; (void)s;
     lg__w.idle = 3;
+    if (lg_drag_types(0, 0) > 0) lg__wl_drag_out();
     lg_input_mouse_pos(-1000, -1000);
 }
 static void lg__wl_pointer_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    float fx = (float)wl_fixed_to_double(x), fy = (float)wl_fixed_to_double(y);
     (void)d; (void)p; (void)time;
     lg__w.idle = 3;
-    lg_input_mouse_pos((float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+    lg_input_mouse_pos(fx, fy);
+    /* a drag from here that leaves the window: other programs may take it now */
+    if ((fx < 0 || fy < 0 || fx >= (float)lg__wl.lw || fy >= (float)lg__wl.lh) && lg_drag_types(0, 0) > 0) lg__wl_drag_out();
 }
 static void lg__wl_pointer_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
     (void)d; (void)p; (void)time;
     lg__wl.serial = serial;
     lg__w.idle = 3;
+    if (button == 0x110 && state) lg__wl.press_serial = serial;          /* a drag out of the window would start with this press */
     if (button >= 0x110 && button <= 0x112) lg_input_mouse_button(button == 0x110 ? 0 : button == 0x111 ? 1 : 2, state != 0);    /* left, right, middle */
 }
 static void lg__wl_pointer_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
@@ -374,38 +393,208 @@ static void lg__wl_out_mode(void *d, struct wl_output *o, uint32_t flags, int32_
 static void lg__wl_out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
 static void lg__wl_out_scale(void *d, struct wl_output *o, int32_t scale) { (void)d; (void)o; if (scale > lg__wl.out_scale) lg__wl.out_scale = scale; }
 
-/* --- the clipboard */
+/* --- the clipboard, and drag and drop: both come as offers from the data device */
+static char *lg__wl_strdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)LOGUIA_MALLOC(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+static void lg__wl_fresh_forget(void) { while (lg__wl.nfresh > 0) LOGUIA_FREE(lg__wl.fresh_types[--lg__wl.nfresh]); }
+static void lg__wl_dnd_forget(void) {
+    int i;
+    for (i = 0; i < lg__wl.ndnd; i++) { LOGUIA_FREE(lg__wl.dnd_types[i]); LOGUIA_FREE(lg__wl.dnd_mimes[i]); }
+    lg__wl.ndnd = 0;
+    if (lg__wl.dnd) wl_data_offer_destroy(lg__wl.dnd);
+    lg__wl.dnd = 0;
+    lg__wl.dnd_due = lg__wl.dnd_self = 0;
+}
+static int lg__wl_is_text(const char *m) {
+    return !strcmp(m, "text/plain;charset=utf-8") || !strcmp(m, "text/plain;charset=UTF-8") || !strcmp(m, "UTF8_STRING") ||
+           !strcmp(m, "text/plain") || !strcmp(m, "STRING") || !strcmp(m, "TEXT");
+}
 static void lg__wl_offer_type(void *d, struct wl_data_offer *o, const char *mime) {
     (void)d;
     if (o != lg__wl.fresh) return;
+    if (lg__wl.nfresh < 16) lg__wl.fresh_types[lg__wl.nfresh++] = lg__wl_strdup(mime);
     if (strcmp(mime, "text/plain;charset=utf-8") == 0) lg__wl.fresh_text = 1;
     else if (strcmp(mime, "text/plain") == 0 && !lg__wl.fresh_text) lg__wl.fresh_text = 2;
 }
 static void lg__wl_device_offer(void *d, struct wl_data_device *dev, struct wl_data_offer *o) {
     (void)d; (void)dev;
     lg__wl.fresh = o; lg__wl.fresh_text = 0;
+    lg__wl_fresh_forget();
     wl_data_offer_add_listener(o, &lg__wl.offer_l, 0);
 }
+static void lg__wl_offer_actions(void *d, struct wl_data_offer *o, uint32_t actions) { (void)d; (void)o; (void)actions; }
+static void lg__wl_offer_action(void *d, struct wl_data_offer *o, uint32_t action) { (void)d; (void)o; (void)action; }
+
+/* something is dragged in over the window */
 static void lg__wl_device_enter(void *d, struct wl_data_device *dev, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {
-    (void)d; (void)dev; (void)serial; (void)s; (void)x; (void)y;
-    if (o) { if (o == lg__wl.fresh) lg__wl.fresh = 0; wl_data_offer_destroy(o); }       /* something is dragged over the window: not taken */
+    const char *names[LOGUIA_DRAG_TYPES];
+    int i, text = -1;
+    (void)d; (void)dev; (void)s;
+    lg__wl_dnd_forget();
+    lg__w.idle = 3;
+    lg_input_mouse_pos((float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+    if (!o) return;
+    if (o == lg__wl.fresh) lg__wl.fresh = 0;
+    lg__wl.dnd = o;
+    lg__wl.dnd_serial = serial;
+    lg__wl.dnd_due = 1;
+    if (lg__wl.drag) {                  /* our own drag, back over us: our own targets take it */
+        lg__wl.dnd_self = 1;
+        lg__wl_fresh_forget();
+        lg_drag_returned();
+        return;
+    }
+    for (i = 0; i < lg__wl.nfresh && lg__wl.ndnd < LOGUIA_DRAG_TYPES; i++) {
+        const char *m = lg__wl.fresh_types[i];
+        if (!m) continue;
+        if (lg__wl_is_text(m)) {        /* one text/plain, the UTF-8 one if there is one */
+            if (text >= 0) {
+                if (strstr(m, "utf-8") || strstr(m, "UTF-8") || !strcmp(m, "UTF8_STRING")) {
+                    LOGUIA_FREE(lg__wl.dnd_mimes[text]);
+                    lg__wl.dnd_mimes[text] = lg__wl_strdup(m);
+                }
+                continue;
+            }
+            text = lg__wl.ndnd;
+            lg__wl.dnd_types[lg__wl.ndnd] = lg__wl_strdup("text/plain");
+        } else lg__wl.dnd_types[lg__wl.ndnd] = lg__wl_strdup(m);
+        lg__wl.dnd_mimes[lg__wl.ndnd] = lg__wl_strdup(m);
+        names[lg__wl.ndnd] = lg__wl.dnd_types[lg__wl.ndnd];
+        lg__wl.ndnd++;
+    }
+    lg__wl_fresh_forget();
+    lg_input_drag_enter(names, lg__wl.ndnd);
 }
-static void lg__wl_device_leave(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
-static void lg__wl_device_motion(void *d, struct wl_data_device *dev, uint32_t time, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)dev; (void)time; (void)x; (void)y; }
-static void lg__wl_device_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static const char *lg__wl_dnd_mime(const char *type) {
+    int i;
+    for (i = 0; type && i < lg__wl.ndnd; i++) if (!strcmp(lg__wl.dnd_types[i], type)) return lg__wl.dnd_mimes[i];
+    return 0;
+}
+/* after a frame: tell the other program whether it can be let go where the pointer is */
+static void lg__wl_dnd_answer(void) {
+    int action = 0;
+    const char *want, *mime;
+    if (!lg__wl.dnd || !lg__wl.dnd_due) return;
+    lg__wl.dnd_due = 0;
+    want = lg_drop_wanted(&action);
+    if (lg__wl.dnd_self) mime = want ? "application/x-loguia-self" : 0;
+    else mime = lg__wl_dnd_mime(want);
+    wl_data_offer_accept(lg__wl.dnd, lg__wl.dnd_serial, mime);
+    if (lg__wl.dev_version >= 3)
+        wl_data_offer_set_actions(lg__wl.dnd, mime ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0,
+                                  !mime ? 0 : action == LG_DROP_MOVE ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+}
+static void lg__wl_device_leave(void *d, struct wl_data_device *dev) {
+    (void)d; (void)dev;
+    if (lg__wl.dnd && !lg__wl.dnd_self) lg_input_drag_leave();
+    lg__wl_dnd_forget();
+    if (!lg__wl.dnd_dropped) lg_input_mouse_pos(-1000, -1000);
+    lg__wl.dnd_dropped = 0;
+    lg__w.idle = 3;
+}
+static void lg__wl_device_motion(void *d, struct wl_data_device *dev, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)dev; (void)time;
+    lg_input_mouse_pos((float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+    lg__wl.dnd_due = 1;
+    lg__w.idle = 3;
+}
+/* let go over us: fetch the data (another program writes it into a pipe) and give it to the target */
+static void lg__wl_device_drop(void *d, struct wl_data_device *dev) {
+    int action = 0, fds[2];
+    const char *want = lg_drop_wanted(&action), *mime;
+    char *data = 0;
+    size_t n = 0, cap = 0;
+    (void)d; (void)dev;
+    lg__w.idle = 3;
+    lg__wl.dnd_dropped = 1;
+    if (lg__wl.dnd_self) {              /* our own drag: Loguia sees the button let go, as without Wayland in between */
+        lg_input_mouse_button(0, 0);
+        lg__wl_dnd_forget();
+        return;
+    }
+    mime = lg__wl_dnd_mime(want);
+    if (!lg__wl.dnd || !mime || pipe(fds) != 0) { lg_input_drag_leave(); lg__wl_dnd_forget(); return; }
+    wl_data_offer_receive(lg__wl.dnd, mime, fds[1]);
+    close(fds[1]);
+    wl_display_flush(lg__wl.display);
+    for (;;) {                          /* until the other program closes the pipe (or is silent for two seconds) */
+        struct pollfd fd;
+        ssize_t got;
+        fd.fd = fds[0]; fd.events = POLLIN;
+        if (poll(&fd, 1, 2000) <= 0) break;
+        if (n + 4096 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(data, cap * 2 + 8192);
+            if (!more) break;
+            data = more; cap = cap * 2 + 8192;
+        }
+        got = read(fds[0], data + n, 4096);
+        if (got <= 0) break;
+        n += (size_t)got;
+    }
+    close(fds[0]);
+    lg_input_drop(want, data ? data : "", (int)n);
+    LOGUIA_FREE(data);
+    if (lg__wl.dev_version >= 3) wl_data_offer_finish(lg__wl.dnd);
+    lg__wl_dnd_forget();
+}
+
+/* our drag leaves the window: the compositor carries it to other programs from now on */
+static void lg__wl_drag_out(void) {
+    const char *types[LOGUIA_DRAG_TYPES];
+    int n, i;
+    if (lg__wl.drag || !lg__wl.data_mgr || !lg__wl.data_dev || !lg__wl.press_serial) return;
+    n = lg_drag_types(types, LOGUIA_DRAG_TYPES);
+    if (n <= 0) return;
+    lg__wl.drag = wl_data_device_manager_create_data_source(lg__wl.data_mgr);
+    wl_data_source_add_listener(lg__wl.drag, &lg__wl.source_l, 0);
+    for (i = 0; i < n; i++) {
+        if (!strcmp(types[i], "text/plain")) {
+            wl_data_source_offer(lg__wl.drag, "text/plain;charset=utf-8");
+            wl_data_source_offer(lg__wl.drag, "UTF8_STRING");
+        }
+        wl_data_source_offer(lg__wl.drag, types[i]);
+    }
+    wl_data_source_offer(lg__wl.drag, "application/x-loguia-self");
+    if (lg__wl.dev_version >= 3)
+        wl_data_source_set_actions(lg__wl.drag, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | (lg_drag_allows_move() ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0));
+    lg__wl.drag_action = 0;
+    wl_data_device_start_drag(lg__wl.data_dev, lg__wl.drag, lg__wl.surface, 0, lg__wl.press_serial);
+    lg_drag_outside();
+}
+/* our drag is over: what became of it */
+static void lg__wl_drag_over(int action) {
+    if (!lg__wl.drag) return;
+    wl_data_source_destroy(lg__wl.drag);
+    lg__wl.drag = 0;
+    lg_input_mouse_button(0, 0);        /* the button was let go somewhere else */
+    lg_drag_outside_done(action);
+    lg__w.idle = 3;
+}
 static void lg__wl_device_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *o) {
     (void)d; (void)dev;
+    if (o == lg__wl.fresh) lg__wl_fresh_forget();
     if (lg__wl.offer && lg__wl.offer != o) wl_data_offer_destroy(lg__wl.offer);
     lg__wl.offer = o;
     lg__wl.offer_text = o && o == lg__wl.fresh ? lg__wl.fresh_text : 0;
 }
 static void lg__wl_source_target(void *d, struct wl_data_source *s, const char *mime) { (void)d; (void)s; (void)mime; }
-/* another program pastes what we copied */
+/* another program pastes what we copied, or takes what we drag */
 static void lg__wl_source_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
     const char *p = lg__w.clip ? lg__w.clip : "";
     size_t left = strlen(p);
     void (*old)(int) = signal(SIGPIPE, SIG_IGN);        /* it may stop reading half-way */
-    (void)d; (void)s; (void)mime;
+    (void)d;
+    if (s == lg__wl.drag) {
+        int size = 0;
+        p = (const char *)lg_drag_data(mime, &size);
+        if (!p && lg__wl_is_text(mime)) p = (const char *)lg_drag_data("text/plain", &size);
+        if (!p) size = 0, p = "";
+        left = (size_t)size;
+    }
     while (left > 0) {
         ssize_t n = write(fd, p, left);
         if (n <= 0) break;
@@ -414,8 +603,15 @@ static void lg__wl_source_send(void *d, struct wl_data_source *s, const char *mi
     close(fd);
     signal(SIGPIPE, old);
 }
-static void lg__wl_source_cancelled(void *d, struct wl_data_source *s) {      /* somebody else copied something */
+static void lg__wl_source_dropped(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void lg__wl_source_finished(void *d, struct wl_data_source *s) {           /* the other program took what we dragged */
     (void)d;
+    if (s == lg__wl.drag) lg__wl_drag_over(lg__wl.drag_action == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE ? LG_DROP_MOVE : LG_DROP_COPY);
+}
+static void lg__wl_source_action(void *d, struct wl_data_source *s, uint32_t action) { (void)d; if (s == lg__wl.drag) lg__wl.drag_action = (int)action; }
+static void lg__wl_source_cancelled(void *d, struct wl_data_source *s) {      /* somebody else copied something; or our drag was let go where nobody took it */
+    (void)d;
+    if (s == lg__wl.drag) { lg__wl_drag_over(0); return; }
     if (lg__wl.source == s) lg__wl.source = 0;
     wl_data_source_destroy(s);
 }
@@ -468,7 +664,10 @@ static void lg__wl_global(void *d, struct wl_registry *r, uint32_t name, const c
         wl_seat_add_listener(lg__wl.seat, &lg__wl.seat_l, 0);
     } else if (strcmp(iface, "wl_output") == 0 && ver >= 2) {
         wl_output_add_listener((struct wl_output *)wl_registry_bind(r, name, &wl_output_interface, 2), &lg__wl.output_l, 0);
-    } else if (strcmp(iface, "wl_data_device_manager") == 0) lg__wl.data_mgr = (struct wl_data_device_manager *)wl_registry_bind(r, name, &wl_data_device_manager_interface, 1);
+    } else if (strcmp(iface, "wl_data_device_manager") == 0) {
+        lg__wl.dev_version = ver < 3 ? (int)ver : 3;           /* 3: drags can copy or move */
+        lg__wl.data_mgr = (struct wl_data_device_manager *)wl_registry_bind(r, name, &wl_data_device_manager_interface, (uint32_t)lg__wl.dev_version);
+    }
     else if (strcmp(iface, "xdg_wm_base") == 0) lg__wl.wm_base = (struct wl_proxy *)wl_registry_bind(r, name, &lg__xdg_wm_base_if, 1);
     else if (strcmp(iface, "zxdg_decoration_manager_v1") == 0) lg__wl.deco_mgr = (struct wl_proxy *)wl_registry_bind(r, name, &lg__deco_mgr_if, 1);
     else if (strcmp(iface, "wp_viewporter") == 0) lg__wl.viewporter = (struct wl_proxy *)wl_registry_bind(r, name, &lg__viewporter_if, 1);
@@ -487,6 +686,9 @@ static void lg__wl_close(void) {
         if (lg__wl.xkb) xkb_context_unref(lg__wl.xkb);
         if (lg__wl.source) wl_data_source_destroy(lg__wl.source);
         if (lg__wl.offer) wl_data_offer_destroy(lg__wl.offer);
+        if (lg__wl.drag) wl_data_source_destroy(lg__wl.drag);
+        lg__wl_dnd_forget();
+        lg__wl_fresh_forget();
         LOGUIA_FREE(lg__wl.ti_pre); LOGUIA_FREE(lg__wl.ti_commit);
         if (lg__wl.toplevel) wl_proxy_marshal_flags(lg__wl.toplevel, 0, 0, lg__wl_ver(lg__wl.toplevel), WL_MARSHAL_FLAG_DESTROY);
         if (lg__wl.xdg_surface) wl_proxy_marshal_flags(lg__wl.xdg_surface, 0, 0, lg__wl_ver(lg__wl.xdg_surface), WL_MARSHAL_FLAG_DESTROY);
@@ -519,7 +721,10 @@ static int lg__wl_open(const char *title, int width, int height) {
     lg__wl.device_l.data_offer = lg__wl_device_offer; lg__wl.device_l.enter = lg__wl_device_enter; lg__wl.device_l.leave = lg__wl_device_leave;
     lg__wl.device_l.motion = lg__wl_device_motion; lg__wl.device_l.drop = lg__wl_device_drop; lg__wl.device_l.selection = lg__wl_device_selection;
     lg__wl.offer_l.offer = lg__wl_offer_type;
+    lg__wl.offer_l.source_actions = lg__wl_offer_actions; lg__wl.offer_l.action = lg__wl_offer_action;     /* version 3 sends these: none may be left empty */
     lg__wl.source_l.target = lg__wl_source_target; lg__wl.source_l.send = lg__wl_source_send; lg__wl.source_l.cancelled = lg__wl_source_cancelled;
+    lg__wl.source_l.dnd_drop_performed = lg__wl_source_dropped; lg__wl.source_l.dnd_finished = lg__wl_source_finished;
+    lg__wl.source_l.action = lg__wl_source_action;
     lg__wl.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     lg__wl.registry = wl_display_get_registry(d);
     wl_registry_add_listener(lg__wl.registry, &lg__wl.registry_l, 0);
@@ -615,6 +820,7 @@ static int lg__wl_begin_frame(void) {
 static void lg__wl_end_frame(unsigned int background_rgba) {
     lg__wl_buf *b;
     lg__w_draw(background_rgba, 1);
+    lg__wl_dnd_answer();
     b = lg__wl_buffer(lg__w.w, lg__w.h);
     if (b) {
         memcpy(b->data, lg__w.px, b->size);

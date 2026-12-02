@@ -227,6 +227,7 @@ LGDEF void lg_drag_returned(void) { if (lg__c.drag.on == 1) { lg__c.drag.out = 0
 LGDEF void lg_drag_outside_done(int action) {
     lg__ctx *c = &lg__c;
     if (c->drag.on != 1) return;
+    c->active = 0;                      /* the button was let go somewhere else: the dragged widget is not clicked */
     if (action) { c->drag.ended = c->drag.source; c->drag.ended_action = action; c->drag.ended_frame = c->frame + 1; }
     lg__drag_clear();
     c->again = 1;

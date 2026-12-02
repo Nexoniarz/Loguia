@@ -41,7 +41,7 @@ What is not there yet, so you can decide honestly:
 | | Loguia now | Coming |
 |---|---|---|
 | Screen readers | Linux and BSD (AT-SPI: Orca and others) | Windows (UI Automation), macOS (NSAccessibility) |
-| Drag and drop between programs | X11 (XDND) | Wayland, Windows (OLE), macOS |
+| Drag and drop between programs | X11 (XDND), Wayland | Windows (OLE), macOS |
 | Text | left to right, any script a font has, every input method | right-to-left (Arabic, Hebrew) and shaping of joined scripts |
 | Drawing | software, OpenGL 1.1 | Vulkan, Metal, Direct3D through painters of your own today |
 | Native look | its own looks and style packs | |
@@ -192,7 +192,7 @@ if (lg_begin_drop()) {
 }
 ```
 
-With `LOGUIA_WINDOW`, the same code drags between programs in each system's standard way: drop files from a file manager into your program, or drag a row out of it into a text editor. On X11 this is XDND, tested against GTK in both directions; Wayland, Windows and macOS follow. A drag can be a copy or a move, Escape lets go of it, and a widget that was dragged is never also clicked. With window code of your own, `lg_input_drag_enter`, `lg_drop_wanted` and `lg_input_drop` bring drags in, and `lg_drag_types`, `lg_drag_data` and `lg_drag_outside_done` take them out.
+With `LOGUIA_WINDOW`, the same code drags between programs in each system's standard way: drop files from a file manager into your program, or drag a row out of it into a text editor. On X11 this is XDND, and on Wayland the data device of the compositor; both are tested against GTK in both directions, and a drag can leave the window and come back. Windows and macOS follow. A drag can be a copy or a move, Escape lets go of it, and a widget that was dragged is never also clicked. With window code of your own, `lg_input_drag_enter`, `lg_drop_wanted` and `lg_input_drop` bring drags in, and `lg_drag_types`, `lg_drag_data` and `lg_drag_outside_done` take them out.
 
 ### Accessibility
 
