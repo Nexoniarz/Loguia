@@ -82,6 +82,7 @@ The core is plain C99 and never talks to the system: mouse and keyboard go in, a
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
+| `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
 | `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
 
@@ -214,7 +215,6 @@ Loguia programs work with screen readers. Every frame Loguia also builds a descr
 
   Each sets the sizes, the colours and the material; change any of them after. `brand` is a colour like `0x80C0DFFF`, or 0 for the pack's own.
 - **Painters**: `lg_set_painter(fn, user)` hands each part (button, check box, slider and its knob, progress and its fill, combo, text field, popup, tooltip) to `fn` before it is drawn, with where it is and how it is: under the pointer (fading), held, focused, checked, how far a popup has opened, a slider's value. `fn` draws it with `lg_draw_*` and returns 1, or returns 0 for the style's own drawing. Labels and values are drawn on top by Loguia.
-- **Lua, sandboxed**: `loguia_lua.h` (with Lua 5.4) runs a script that draws with Loguia and, as a painter, draws its parts: a look someone else wrote can be loaded safely. The script gets Loguia's drawing (`lg.rect`, `lg.rounded`, `lg.gradient`, `lg.shadow`, `lg.text`, `lg.mix`, `lg.anim`, the style's colours, ...) and nothing else: no files, programs, network, other scripts or precompiled code. Each call has a budget of steps and the script one of memory, so an endless loop or a memory hog is stopped, not the program. `lg_lua_open(bytes)`, `lg_lua_run(...)`, then `lg_set_painter(lg_lua_painter, L)` and a script with `parts.button = function(p) ... return true end`. The header's top comment lists everything.
 - **HiDPI**: `lg_set_pixel_scale(1.5)` keeps text and curves sharp on scaled screens. The window and GLFW modules set it themselves.
 - **Memory**: `LOGUIA_MALLOC`, `LOGUIA_REALLOC`, `LOGUIA_FREE`.
 - **Size**: `LOGUIA_NO_DEFAULT_FONT`, `LOGUIA_NO_FONT_2X` and `LOGUIA_NO_STDIO` leave parts out; `LOGUIA_STATIC` keeps everything private to one file.
@@ -234,6 +234,54 @@ cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no wind
 ```
 
 `headless.c` is also Loguia's test suite. Give it font files as further arguments to test fonts too.
+
+## Lua
+
+Define `LOGUIA_LUA` alongside `LOGUIA_IMPLEMENTATION` before including `loguia.h`, and compile with Lua 5.4's headers and library. A state opened with `lg_lua_open(bytes)` has the drawing API. A state opened with `lg_lua_open_app(bytes)` also has windows, widgets, layout and input. Both accept source text through `lg_lua_run` and have a Lua heap limit and an instruction budget. They expose no filesystem, process, network or module loading API.
+
+An application defines a global `frame(width, height, dt)`. Lua locals and tables live across frames, so use them to hold application state.
+
+```lua
+local count = 0
+local enabled = true
+local name = ""
+
+function frame(width, height, dt)
+    lg.window("Counter", 20, 20, 320, 220, 0, function()
+        name = lg.input_text("Name", name, 256, "Your name")
+        enabled = lg.checkbox("Count clicks", enabled)
+        if lg.button("Add one") and enabled then
+            count = count + 1
+        end
+        lg.label("Total: " .. count)
+    end)
+end
+```
+
+In the host, load the source with `lg_lua_run(L, source, length, "app.lua", error, sizeof error)`. Call `lg_lua_frame(L)` after `lg_begin_frame` and before `lg_end_frame` (or between the corresponding `lg_window_*` calls). On failure it returns zero and `lg_lua_last_error(L)` gives the message. Call the end-of-frame function even after a Lua error. The host opens the native window, feeds input and renders as usual. Close the Lua state with `lg_lua_close(L)` when finished.
+
+| Lua app functions | Arguments and results |
+| --- | --- |
+| `window`, `panel` | `window(title, x, y, w, h, flags, body)` returns whether the body was visible. `panel(name, w, h, flags, body)` makes a scrolling area. Use `0` or combine `lg.WINDOW_*` flags with `\|`. |
+| `tree`, `with_id` | `tree(label, flags, body)` calls the body when the node is open. The `lg.TREE_*` flags match the C API. `with_id(id, body)` scopes repeated labels. |
+| `open_popup`, `popup` | `open_popup(name)` opens at the mouse. `popup(name, body)` calls the body while open. |
+| `label`, `label_wrapped`, `button`, `selectable`, `progress` | `button(label)` and `selectable(label, selected)` return a click event. `progress(fraction, text)` takes optional text. |
+| `checkbox`, `slider`, `input_text` | `checkbox(label, value)` and `slider(label, value, min, max)` return the updated value and a changed boolean. `input_text(label, value, capacity, hint)` returns the updated text, changed and Enter booleans. Capacity counts bytes including the terminator and defaults to 4096. Hint is optional. |
+| Layout and last item | `same_line()`, `next_width(w)`, `next_height(h)`, `spacing(h)`, `separator()`, `focus_next()`, `tooltip(text)`, `item_hovered()`, `item_focused()`, `item_rect()` (x, y, w, h). |
+| Input | `mouse_pressed(button)`, `mouse_released(button)` and `mouse_down(button)` default to button 0 (left). `mouse_wheel()` gives vertical movement. `key_pressed(name)` and `key_down(name)` take names such as `"left"`, `"enter"` and `"page_down"`. |
+
+Painters define a global `parts` table. Install it with `lg_set_painter(lg_lua_painter, L)`. Each part receives `x`, `y`, `w`, `h`, `hover`, `open`, `value`, `held`, `focused` and `checked`. Return true to keep the scripted drawing. Part names match the lower-case `LG_PART_*` names.
+
+```lua
+parts = {}
+function parts.button(p)
+    lg.rounded(p.x, p.y, p.w, p.h, p.h / 2,
+               lg.mix(lg.color("button"), lg.color("accent"), p.hover))
+    return true
+end
+```
+
+The drawing API includes `rect`, `rounded`, `outline`, `rounded_outline`, `gradient`, `rounded_gradient`, `shadow`, `line`, `triangle`, `circle`, `arc`, `text`, `text_width`, `push_clip` and `pop_clip`. The arguments follow the C drawing functions. Colours use `0xRRGGBBAA`. Use `rgba`, `mix`, `fade`, and `color(name)` for style colours. `anim`, `time`, `mouse` and `again` expose animation, time, mouse position and repaint requests.
 
 ## Working on Loguia
 

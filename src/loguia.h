@@ -37,6 +37,7 @@
                                     X11 only where that is not possible (LOGUIA_NO_X11 leaves X11 out)
        LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
+       LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
 
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
@@ -119,6 +120,11 @@ extern "C" {
 #endif
 #endif /* LOGUIA_H */
 
+#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DECLARED)
+#define LOGUIA_LUA_DECLARED
+#include "header/lua.h"
+#endif
+
 /* ======================================================================================
    IMPLEMENTATION
    ====================================================================================== */
@@ -179,3 +185,8 @@ extern "C" {
 #endif /* LOGUIA_WINDOW */
 
 #endif /* LOGUIA_IMPLEMENTATION */
+
+#if ((defined(LOGUIA_IMPLEMENTATION) && defined(LOGUIA_LUA)) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DONE)
+#define LOGUIA_LUA_DONE
+#include "modules/lua.c"
+#endif

@@ -73,6 +73,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     lg__ctx *c = &lg__c;
     int i;
     LOGUIA_ASSERT(c->font.pixels && "lg_init() or lg_set_font() first");
+    c->frame_open = 1;
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;
@@ -134,6 +135,7 @@ LGDEF void lg_end_frame(void) {
     lg__ctx *c = &lg__c;
     int i, j;
     LOGUIA_ASSERT(!c->box && "lg_begin without lg_end");
+    c->frame_open = 0;
     /* windows draw in their stacking order; inside one window the order stays as it was made */
     for (i = 1; i < c->ncmd; i++) {
         lg_cmd cmd = c->cmds[i];

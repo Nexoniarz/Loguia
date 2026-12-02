@@ -58,7 +58,7 @@ typedef struct {
     float pixel_scale;
     float w, h, dt;
     double time;
-    int frame;
+    int frame, frame_open;
 
     float mx, my, pmx, pmy, wheel;
     int again;                          /* this frame left something for the next one to show */
