@@ -33,3 +33,36 @@ static void lg__w_begin(float dt) {
 }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
+
+static int lg__window_open(const char *title, int width, int height);
+static int lg__window_begin_frame(void);
+static void lg__window_end_frame(unsigned int background_rgba);
+static void lg__window_close(void);
+
+LGDEF int lg_window_open(const char *title, int width, int height) {
+    if (lg__native_context || lg__c.frame_open) return 0;
+    lg__native_context = lg__current;
+    if (lg__window_open(title, width, height)) return 1;
+    lg__native_context = NULL;
+    return 0;
+}
+LGDEF int lg_window_begin_frame(void) {
+    if (!lg__native_context || lg__native_context->state.frame_open) return 0;
+    lg_context_set(lg__native_context);
+    return lg__window_begin_frame();
+}
+LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+    lg_context *previous;
+    if (!lg__native_context || !lg__native_context->state.frame_open) return;
+    previous = lg_context_set(lg__native_context);
+    lg__window_end_frame(background_rgba);
+    lg_context_set(previous);
+}
+LGDEF void lg_window_close(void) {
+    lg_context *previous;
+    if (!lg__native_context) return;
+    previous = lg_context_set(lg__native_context);
+    lg__window_close();
+    lg__native_context = NULL;
+    lg_context_set(previous);
+}

@@ -28,6 +28,7 @@
 
    OPTIONAL MODULES (define next to LOGUIA_IMPLEMENTATION)
        LOGUIA_GL        lg_gl_*     draws with OpenGL 1.1 (any compatibility / legacy context)
+       LOGUIA_GL3       lg_gl3_*    draws with OpenGL 3.3 core or OpenGL ES 3.0
        LOGUIA_GLFW      lg_glfw_*   input and timing from a GLFW window
                                     (Linux and BSD on X11 or Wayland, macOS, Windows)
        LOGUIA_SOFTWARE  lg_soft_*   draws into a plain RGBA pixel buffer, no GPU needed
@@ -39,6 +40,7 @@
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
        LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
        LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
+       LOGUIA_SHAPING   HarfBuzz and FriBidi for shaped labels and drawing
 
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
@@ -66,7 +68,8 @@
        LOGUIA_STATE_SLOTS            remembered open/closed tree nodes (default 1024, power of two)
        LOGUIA_ID_STACK, LOGUIA_CLIP_STACK                nesting depth (default 32)
        LOGUIA_MAX_POPUPS             popups open inside each other (default 4)
-       LOGUIA_MAX_COLUMNS            columns in a table (default 16)
+       LOGUIA_MAX_COLUMNS            columns in a table or tracks in a layout (default 16)
+       LOGUIA_MAX_LAYOUTS            nested layouts (default 8)
        LOGUIA_MAX_DOCKS              pieces the screen can be split into by docked windows (default 32)
        LOGUIA_UNDO_LEVELS            steps Ctrl+Z can take back in a text field (default 64)
        LOGUIA_GL_HEADER              the OpenGL header to include, e.g. <glad/gl.h>
@@ -266,6 +269,16 @@ LGDEF void lg_set_pixel_scale(float scale);
 
 /* ---------------------------------------------------------------- setup and frames */
 
+/* Each context has its own style, input, widgets and draw list. Create initializes a new
+   context. Set selects it for subsequent calls and returns the previous one; NULL selects
+   the original context. Switch on the UI thread. A frame belongs to the context it began in. */
+typedef struct lg_context lg_context;
+LGDEF lg_context *lg_context_create(void);
+LGDEF lg_context *lg_context_get(void);
+LGDEF lg_context *lg_context_set(lg_context *ctx);
+/* Returns 0 for the original context, an open frame, or a context still owning a native
+   window or an OpenGL font texture. Destroying the current context selects the original. */
+LGDEF int lg_context_destroy(lg_context *ctx);
 LGDEF void lg_init(void);
 LGDEF void lg_shutdown(void);
 LGDEF void lg_begin_frame(float width, float height, float dt);
@@ -274,6 +287,16 @@ LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at
                                      first, settling softly). It starts at target the first time the id is
                                      seen; while it moves, lg_wants_frame() is 1 so the host keeps drawing. */
+enum { LG_EASE_LINEAR, LG_EASE_IN, LG_EASE_OUT, LG_EASE_IN_OUT };
+typedef struct lg_animation {
+    double when;
+    float start, target, duration;
+    int curve, initialized;
+} lg_animation;
+LGDEF float lg_ease(float progress, int curve);
+/* Start with a zeroed animation. A new target starts from the value on screen.
+   Keep one animation per property, and call once per frame to get the current value. */
+LGDEF float lg_animate(lg_animation *animation, float target, float seconds, int curve);
 LGDEF double lg_time(void);       /* seconds since lg_init, as frames have counted them */
 LGDEF void lg_request_frame(void);  /* something drawn this frame moves: draw another one soon */
 LGDEF int lg_wants_frame(void);   /* after lg_end_frame: 1 when the next frame would look different without
@@ -419,6 +442,18 @@ LGDEF void lg_unindent(float w);
 LGDEF void lg_separator(void);
 LGDEF float lg_available_width(void);
 
+typedef struct lg_rect { float x, y, w, h; } lg_rect;
+enum { LG_HORIZONTAL, LG_VERTICAL };
+/* Positive tracks are pixels, zero shares the leftover space, and negative tracks are
+   proportional shares (-2 gets twice what 0 or -1 gets). NULL means equal tracks. */
+LGDEF int lg_layout_split(lg_rect area, int axis, int count, const float *tracks, float gap, lg_rect *cells);
+/* Reserve space in the current window or panel. Step into each cell with lg_layout_next.
+   The cells clip their contents and can contain other layouts. Zero dimensions fill the
+   space left, as for panels. Finish a successful begin with lg_layout_end. */
+LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count, const float *tracks, float gap);
+LGDEF int lg_layout_next(void);
+LGDEF void lg_layout_end(void);
+
 LGDEF void lg_push_id(int n);                  /* use in loops, so repeated labels stay distinct */
 LGDEF void lg_push_id_str(const char *s);
 LGDEF void lg_pop_id(void);
@@ -443,6 +478,25 @@ LGDEF void lg_textf(const char *fmt, ...);
 #endif
 LGDEF int lg_button(const char *label);                              /* 1 when clicked */
 LGDEF int lg_checkbox(const char *label, int *value);                /* 1 when changed */
+LGDEF int lg_radio(const char *label, int *selection, int choice);    /* radio buttons share the same selection */
+LGDEF int lg_toggle(const char *label, int *value);                   /* an on/off switch */
+LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step);
+/* Drag the divider or use the arrow keys. first_size is the width or height of the first
+   pane, in pixels. Both output rectangles are optional. */
+LGDEF int lg_splitter(const char *id, lg_rect area, int axis, float *first_size, float first_min, float second_min,
+                      lg_rect *first, lg_rect *second);
+LGDEF void lg_begin_toolbar(const char *name);
+LGDEF int lg_toolbar_button(const char *label);
+LGDEF void lg_toolbar_separator(void);
+LGDEF void lg_end_toolbar(void);
+/* Only lay out the rows between first and end (end is exclusive). row_height includes any
+   gap between rows. Call lg_virtual_list_row before drawing each row, and end after begin. */
+LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, float w, float h, int *first, int *end);
+LGDEF void lg_virtual_list_row(int row);
+LGDEF void lg_virtual_list_end(void);
+typedef const char *(*lg_list_text)(int row, void *user);
+/* A scrolling list with a single selected row. text is called only for visible rows. */
+LGDEF int lg_list_view(const char *name, int count, int *selected, lg_list_text text, void *user, float w, float h);
 /* Sliders: 1 when the value changed. A click on the number (or Enter) lets the user type
    one instead; what was typed is kept between lo and hi. */
 LGDEF int lg_slider(const char *label, float *value, float lo, float hi);
@@ -541,7 +595,7 @@ enum {
     LG_ROLE_TEXT_FIELD, LG_ROLE_PASSWORD_FIELD, LG_ROLE_TEXT_EDITOR, LG_ROLE_COMBO_BOX,
     LG_ROLE_LIST, LG_ROLE_LIST_ITEM, LG_ROLE_MENU_BAR, LG_ROLE_MENU, LG_ROLE_MENU_ITEM, LG_ROLE_CHECK_MENU_ITEM,
     LG_ROLE_POPUP, LG_ROLE_TOOLTIP, LG_ROLE_TAB_LIST, LG_ROLE_TAB, LG_ROLE_TABLE, LG_ROLE_CELL, LG_ROLE_COLUMN_HEADER,
-    LG_ROLE_TREE, LG_ROLE_TREE_ITEM, LG_ROLE_EXPANDER, LG_ROLE_DOCUMENT,
+    LG_ROLE_TREE, LG_ROLE_TREE_ITEM, LG_ROLE_EXPANDER, LG_ROLE_DOCUMENT, LG_ROLE_SPIN_BUTTON, LG_ROLE_SPLITTER,
     LG_ROLE_COUNT
 };
 enum {      /* lg_access_node.state */
@@ -701,11 +755,30 @@ LGDEF const lg_draw_list *lg_get_draw_list(void);     /* valid after lg_end_fram
 /* ---------------------------------------------------------------- optional modules */
 
 /* With LOGUIA_STATIC only the modules that are switched on are declared. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_SHAPING)
+enum { LG_TEXT_AUTO, LG_TEXT_LTR, LG_TEXT_RTL };
+/* LOGUIA_SHAPING shapes a single UTF-8 line using the current loaded font.
+   The same direction must be used for measuring and drawing. */
+LGDEF float lg_shaped_text_width(const char *text, int direction);
+LGDEF void lg_draw_shaped_text(float x, float y, const char *text, int direction, unsigned int rgba);
+LGDEF void lg_shaped_label(const char *text, int direction);
+#endif
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GL)
 /* LOGUIA_GL */
 LGDEF void lg_gl_init(void);                                    /* needs a current GL context */
 LGDEF void lg_gl_render(int framebuffer_w, int framebuffer_h);
 LGDEF void lg_gl_shutdown(void);
+#endif
+
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_GL3)
+/* LOGUIA_GL3: OpenGL 3.3 core or OpenGL ES 3.0. Supply your window system's
+   function loader. Call create, render and destroy while its GL context is current. */
+typedef struct lg_gl3 lg_gl3;
+typedef void (*lg_gl3_proc)(void);
+typedef lg_gl3_proc (*lg_gl3_load)(const char *name);
+LGDEF lg_gl3 *lg_gl3_create(lg_gl3_load load, int embedded_gl);
+LGDEF void lg_gl3_render(lg_gl3 *renderer, int framebuffer_w, int framebuffer_h);
+LGDEF void lg_gl3_destroy(lg_gl3 *renderer);
 #endif
 
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GLFW)
@@ -827,7 +900,7 @@ LGDEF int lg_retained_draw(lg_retained *tree);
 #endif
 #endif /* LOGUIA_H */
 
-#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DECLARED)
+#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA)) && !defined(LOGUIA_LUA_DECLARED)
 #define LOGUIA_LUA_DECLARED
 /* -------- src/header/lua.h */
 /* LOGUIA_LUA: compile with Lua 5.4's headers and link its library. */
@@ -904,6 +977,9 @@ LGDEF int lg_lua_painter(void *L, const lg_part_state *part);
 #endif
 #ifndef LOGUIA_MAX_COLUMNS
 #define LOGUIA_MAX_COLUMNS 16
+#endif
+#ifndef LOGUIA_MAX_LAYOUTS
+#define LOGUIA_MAX_LAYOUTS 8
 #endif
 #ifndef LOGUIA_MAX_DOCKS
 #define LOGUIA_MAX_DOCKS 32
@@ -1684,7 +1760,7 @@ static const char *const lg__font2_rle[] = {
 /* LG_FONT2X_END */
 #endif
 /* -------- src/core/context.h */
-typedef struct { float x, y, w, h; } lg__rect;
+typedef lg_rect lg__rect;
 
 typedef struct {
     float x0, x1;                   /* left and right edge of the contents */
@@ -1698,6 +1774,8 @@ typedef struct lg__box {            /* a window or a panel */
     unsigned int id;
     lg__rect rect, inner;
     float scroll, content_w, content_h, pad;
+    float row_height;
+    int row_count;
     int z, flags, last_frame, is_window, is_popup, has_bar;
     int placed;                     /* it has been given its first position */
     int back;                       /* stays behind floating windows: 1 fills the screen, 2 docked or the main menu bar */
@@ -1736,6 +1814,13 @@ typedef struct {
     float colx[LOGUIA_MAX_COLUMNS + 1];
     unsigned int id;
 } lg__table;
+
+typedef struct {
+    lg__box *box;
+    lg__layout parent;
+    lg_rect cells[LOGUIA_MAX_COLUMNS];
+    int count, index, active;
+} lg__layout_frame;
 
 typedef struct {
     lg_style style;
@@ -1779,6 +1864,8 @@ typedef struct {
     void *painter_user;
     lg__saved saved[LOGUIA_MAX_POPUPS];
     lg__table table;
+    lg__layout_frame layouts[LOGUIA_MAX_LAYOUTS];
+    int nlayouts;
     struct {                        /* drag and drop */
         int on;                     /* 1: a drag from here, 2: one from another program over us */
         int out;                    /* the drag from here went to other programs: their window code carries it */
@@ -1877,7 +1964,25 @@ typedef struct {
     int ax_said, ax_urgent;
 } lg__ctx;
 
-static lg__ctx lg__c;
+struct lg_context {
+    lg__ctx state;
+    struct lg_context *next;
+#ifdef LOGUIA_GL
+    unsigned int gl_font, gl_version;
+    const unsigned char *gl_pixels;
+#endif
+#ifdef LOGUIA_GLFW
+    struct GLFWwindow *glfw_window;
+    double glfw_time;
+    float glfw_mouse;
+#endif
+};
+static lg_context lg__default_context;
+static lg_context *lg__current = &lg__default_context;
+#ifdef LOGUIA_WINDOW
+static lg_context *lg__native_context;
+#endif
+#define lg__c (lg__current->state)
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);
@@ -2044,6 +2149,7 @@ static unsigned char *lg__unpack_font(const char *const *rle, int total) {
     int p = 0, i;
     const char *s;
     unsigned char *px = (unsigned char *)LOGUIA_MALLOC((size_t)total);
+    if (!px) return NULL;
     memset(px, 0, (size_t)total);
     memset(code, 0, sizeof code);
     for (i = 0; alphabet[i]; i++) code[(int)alphabet[i]] = (unsigned char)i;
@@ -2084,6 +2190,10 @@ static void lg__default_font(int big) {
 /* -------- src/core/truetype.c */
 /* ---------------------------------------------------------------- fonts from TrueType and OpenType files */
 
+#ifdef LOGUIA_SHAPING
+#include <hb.h>
+#endif
+
 /* a piece of the file, and a place in it; reading past its end gives zeros */
 typedef struct { const unsigned char *p; int n, at; } lg__rd;
 
@@ -2111,6 +2221,9 @@ typedef struct lg__tt {
     unsigned char *pixels_own;
     float *acc;                     /* the rasteriser's work area */
     int acc_cap;
+#ifdef LOGUIA_SHAPING
+    hb_font_t *shaper;
+#endif
 } lg__tt;
 
 static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return at + 2 <= (unsigned int)f->size ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
@@ -2602,16 +2715,23 @@ static int lg__tt_grow(lg__tt *f) {
 /* A character drawn at another size than the font's (style.font_scale) is kept as its own glyph:
    its key is the character with the size above it, in eighths (LG__ZOOM_SHIFT). */
 #define LG__ZOOM_SHIFT 21
+#define LG__GLYPH_ID (1u << 30)
 static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     lg__path p;
     lg_glyph g;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
-    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = key >> LG__ZOOM_SHIFT;
+    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 255u;
     float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
-    for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;      /* this font, or the ones behind it */
-    if (!gid || !src || f->full) return 0;
+    if (key & LG__GLYPH_ID) {
+        if (cp >= (unsigned int)f->glyphs_total) return 0;
+        gid = (int)cp;
+    } else {
+        for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;
+        if (!gid || !src) return 0;
+    }
+    if (f->full) return 0;
     memset(&p, 0, sizeof p);
     memset(&g, 0, sizeof g);
     p.k = f->pixels * f->scale * zoom / (float)src->units;
@@ -2626,7 +2746,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     if (p.n) {
         x0 = lg__floor(x0); y0 = lg__floor(y0);
         w = (int)-lg__floor(-x1) - (int)x0; h = (int)-lg__floor(-y1) - (int)y0;
-        if (w > 1000 || h > 1000) w = h = 0;
+        if (w + 2 > f->font.width || h > 1000) w = h = 0;
     }
     if (w > 0 && h > 0) {
         int stride = w + 2, y, x;
@@ -2656,7 +2776,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
         if (h + 2 > f->row_h) f->row_h = h + 2;
     }
     LOGUIA_FREE(p.seg);
-    while (lo < hi) { int mid = (lo + hi) / 2; if (f->glyphs[mid].cp < cp) lo = mid + 1; else hi = mid; }     /* the list stays sorted */
+    while (lo < hi) { int mid = (lo + hi) / 2; if (f->glyphs[mid].cp < key) lo = mid + 1; else hi = mid; }
     if (f->count == f->cap) { f->cap = f->cap * 2 + 128; f->glyphs = (lg_glyph *)LOGUIA_REALLOC(f->glyphs, (size_t)f->cap * sizeof *f->glyphs); }
     memmove(f->glyphs + lo + 1, f->glyphs + lo, (size_t)(f->count - lo) * sizeof *f->glyphs);
     f->glyphs[lo] = g;
@@ -2753,14 +2873,21 @@ LGDEF void lg_font_fallback(lg_font *font, lg_font *other) {
 }
 LGDEF void lg_font_free(lg_font *font) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
+    lg_context *ctx, *previous = lg__current;
     if (!f) return;
-    if (lg__c.font.source == f) {       /* it was in use: back to the built-in one */
+    for (ctx = &lg__default_context; ctx; ctx = ctx->next) {
+        if (ctx->state.font.source != f) continue;
+        lg__current = ctx;
 #ifndef LOGUIA_NO_DEFAULT_FONT
         lg__default_font(lg__c.pixel_scale >= 1.25f);
 #else
         memset(&lg__c.font, 0, sizeof lg__c.font);
 #endif
     }
+    lg__current = previous;
+#ifdef LOGUIA_SHAPING
+    if (f->shaper) hb_font_destroy(f->shaper);
+#endif
     LOGUIA_FREE(f->pixels_own); LOGUIA_FREE(f->glyphs); LOGUIA_FREE(f->acc); LOGUIA_FREE(f->own_data);
     LOGUIA_FREE(f);
 }
@@ -3341,6 +3468,38 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
     }
     return value;
 }
+LGDEF float lg_ease(float progress, int curve) {
+    float t = lg__clamp(progress, 0, 1), a = 1 - t;
+    switch (curve) {
+    case LG_EASE_IN: return t * t * t;
+    case LG_EASE_OUT: return 1 - a * a * a;
+    case LG_EASE_IN_OUT: return t * t * (3 - 2 * t);
+    default: return t;
+    }
+}
+LGDEF float lg_animate(lg_animation *a, float target, float seconds, int curve) {
+    double now = lg_time();
+    float progress, value;
+    if (!a) return target;
+    if (!a->initialized || !(seconds > 0) || lg_reduced_motion() || now < a->when) {
+        a->initialized = 1;
+        a->when = now;
+        a->start = a->target = target;
+        a->duration = 0;
+        return target;
+    }
+    progress = a->duration > 0 ? (float)((now - a->when) / a->duration) : 1;
+    value = progress >= 1 ? a->target : a->start + (a->target - a->start) * lg_ease(progress, a->curve);
+    if (target != a->target) {
+        a->when = now;
+        a->start = value;
+        a->target = target;
+        a->duration = seconds;
+        a->curve = curve;
+    }
+    if (value != a->target) lg_request_frame();
+    return value;
+}
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }
@@ -3644,7 +3803,7 @@ static uint64_t lg__frame_serial;       /* keeps counting if lg_init starts over
 #endif
 
 LGDEF void lg_init(void) {
-    memset(&lg__c, 0, sizeof lg__c);
+    lg_shutdown();
     lg__c.pixel_scale = 1;
     lg__c.docks[0].kind = LG__D_HOLE;
     lg__c.docks[0].parent = -1;
@@ -3661,6 +3820,48 @@ LGDEF void lg_shutdown(void) {
     lg__ax_free();
     lg__drag_clear();
     memset(&lg__c, 0, sizeof lg__c);
+#ifdef LOGUIA_GLFW
+    lg__current->glfw_window = NULL;
+#endif
+}
+
+LGDEF lg_context *lg_context_get(void) { return lg__current; }
+LGDEF lg_context *lg_context_set(lg_context *ctx) {
+    lg_context *previous = lg__current;
+    lg__current = ctx ? ctx : &lg__default_context;
+    return previous;
+}
+LGDEF lg_context *lg_context_create(void) {
+    lg_context *ctx = (lg_context *)LOGUIA_MALLOC(sizeof *ctx), *previous;
+    if (!ctx) return NULL;
+    memset(ctx, 0, sizeof *ctx);
+    previous = lg_context_set(ctx);
+    lg_init();
+    lg_context_set(previous);
+#ifndef LOGUIA_NO_DEFAULT_FONT
+    if (!ctx->state.font.pixels) { LOGUIA_FREE(ctx); return NULL; }
+#endif
+    ctx->next = lg__default_context.next;
+    lg__default_context.next = ctx;
+    return ctx;
+}
+LGDEF int lg_context_destroy(lg_context *ctx) {
+    lg_context **link, *previous;
+    if (!ctx || ctx == &lg__default_context || ctx->state.frame_open) return 0;
+#ifdef LOGUIA_WINDOW
+    if (ctx == lg__native_context) return 0;
+#endif
+#ifdef LOGUIA_GL
+    if (ctx->gl_font) return 0;
+#endif
+    for (link = &lg__default_context.next; *link && *link != ctx; link = &(*link)->next) ;
+    if (!*link) return 0;
+    *link = ctx->next;
+    previous = lg_context_set(ctx);
+    lg_shutdown();
+    lg_context_set(previous == ctx ? NULL : previous);
+    LOGUIA_FREE(ctx);
+    return 1;
 }
 
 LGDEF void lg_input_mouse_pos(float x, float y) { lg__c.mx = x; lg__c.my = y; }
@@ -3762,6 +3963,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     }
     c->pdepth = 0;
     c->table.on = 0;
+    c->nlayouts = 0;
     lg__dock_splits();
     /* keyboard navigation: which way to go this frame */
     c->nav_first = c->nav_last = 0;
@@ -3781,6 +3983,7 @@ LGDEF void lg_end_frame(void) {
     lg__ctx *c = &lg__c;
     int i, j;
     LOGUIA_ASSERT(!c->box && "lg_begin without lg_end");
+    LOGUIA_ASSERT(!c->nlayouts && "lg_layout_begin without lg_layout_end");
     c->frame_open = 0;
     /* windows draw in their stacking order; inside one window the order stays as it was made */
     for (i = 1; i < c->ncmd; i++) {
@@ -4272,6 +4475,101 @@ LGDEF int lg_interact(const char *name, float x, float y, float w, float h) {
 LGDEF void lg_push_id(int n) { lg__push(lg__hash(&n, (int)sizeof n, lg__seed())); }
 LGDEF void lg_push_id_str(const char *s) { lg__push(lg__id(s)); }
 LGDEF void lg_pop_id(void) { if (lg__c.nids) lg__c.nids--; }
+
+LGDEF int lg_layout_split(lg_rect area, int axis, int count, const float *tracks, float gap, lg_rect *cells) {
+    float length = axis == LG_VERTICAL ? area.h : area.w, edge = 0;
+    double fixed = 0, weight = 0, free_space;
+    int i;
+    if (!cells || count < 1 || (axis != LG_HORIZONTAL && axis != LG_VERTICAL) ||
+        !(area.w >= 0 && area.h >= 0 && area.w <= 1e9f && area.h <= 1e9f && gap >= 0)) return 0;
+    for (i = 0; i < count; i++) {
+        float track = tracks ? tracks[i] : 0;
+        if (!(track >= -1e9f && track <= 1e9f)) return 0;
+        if (track > 0) fixed += track;
+        else weight += track < 0 ? -track : 1;
+    }
+    gap = count > 1 ? lg__min(gap, length / (float)(count - 1)) : 0;
+    free_space = lg__max(0, length - gap * (float)(count - 1));
+    for (i = 0; i < count; i++) {
+        float track = tracks ? tracks[i] : 0;
+        float size = track > 0 ? (float)(track * (fixed > free_space ? free_space / fixed : 1)) :
+            (float)((track < 0 ? -track : 1) * (free_space > fixed ? (free_space - fixed) / weight : 0));
+        lg_rect cell = area;
+        size = lg__clamp(size, 0, lg__max(0, length - edge));
+        if (axis == LG_VERTICAL) { cell.y += edge; cell.h = size; }
+        else { cell.x += edge; cell.w = size; }
+        cells[i] = cell;
+        edge += size + gap;
+    }
+    return 1;
+}
+
+LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count, const float *tracks, float gap) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    lg__rect clip, area;
+    lg__layout *lay;
+    float y;
+    if (!c->box || !id || count < 1 || count > LOGUIA_MAX_COLUMNS || c->nlayouts >= LOGUIA_MAX_LAYOUTS ||
+        c->nids > LOGUIA_ID_STACK - 2 || c->nclips > LOGUIA_CLIP_STACK - 2 ||
+        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
+    f = &c->layouts[c->nlayouts];
+    lay = &c->box->lay;
+    clip = lg__clip();
+    y = c->has_next_pos ? c->next_y : lay->same_line ? lay->line_y : lay->cy;
+    w = lg__size(w, lg_available_width());
+    h = lg__size(h, lg__max(0, clip.y + clip.h - y));
+    if (!lg_layout_split(lg__r(0, 0, w, h), axis, count, tracks, gap, f->cells)) return 0;
+    area = lg__place(w, h);
+    if (area.h != h) lg_layout_split(lg__r(0, 0, area.w, area.h), axis, count, tracks, gap, f->cells);
+    f->box = c->box;
+    f->parent = *lay;
+    f->count = count;
+    f->index = f->active = 0;
+    for (count = 0; count < f->count; count++) { f->cells[count].x += area.x; f->cells[count].y += area.y; }
+    c->nlayouts++;
+    lg_push_id_str(id);
+    return 1;
+}
+
+static void lg__layout_leave_cell(lg__layout_frame *f) {
+    if (!f->active) return;
+    lg__pop_clip();
+    lg_pop_id();
+    f->box->lay = f->parent;
+    lg__c.next_w = lg__c.next_h = 0;
+    lg__c.has_next_pos = 0;
+    f->active = 0;
+}
+LGDEF int lg_layout_next(void) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    lg__rect r;
+    lg__layout *lay;
+    if (!c->nlayouts) return 0;
+    f = &c->layouts[c->nlayouts - 1];
+    LOGUIA_ASSERT(c->box == f->box);
+    lg__layout_leave_cell(f);
+    if (f->index >= f->count) return 0;
+    r = f->cells[f->index];
+    lg_push_id(f->index++);
+    lg__push_clip(r);
+    lay = &f->box->lay;
+    memset(lay, 0, sizeof *lay);
+    lay->x0 = lay->max_x = r.x; lay->x1 = r.x + r.w;
+    lay->cy = lay->max_y = r.y;
+    f->active = 1;
+    return 1;
+}
+LGDEF void lg_layout_end(void) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    LOGUIA_ASSERT(c->nlayouts);
+    f = &c->layouts[--c->nlayouts];
+    LOGUIA_ASSERT(c->box == f->box);
+    lg__layout_leave_cell(f);
+    lg_pop_id();
+}
 /* -------- src/core/windows.c */
 /* ---------------------------------------------------------------- windows and panels */
 
@@ -6109,6 +6407,259 @@ LGDEF int lg_input_password(const char *label, const char *hint, char *buf, int 
 LGDEF int lg_input_text_multiline(const char *label, char *buf, int cap, float w, float h, int flags) {
     return lg__edit(lg__id(label), label, buf, cap, (flags & 0xFF) | LG__EDIT_MULTI, w, h, 0);
 }
+/* -------- src/core/controls.c */
+/* Radio buttons, switches, spin boxes, toolbars and scrolling lists. */
+#include <stdlib.h>
+
+static int lg__choice(const char *label, int value, int radio) {
+    lg_style *s = &lg__c.style;
+    const char *end = lg__label_end(label);
+    float h = lg__line_h(), w = radio ? h : 1.8f * h;
+    lg__rect r = lg__place(w + (end > label ? s->spacing_x + lg__text_w(label, end) : 0), h);
+    unsigned int id = lg__id(label);
+    int hover, clicked = lg__widget(id, r, &hover, NULL);
+    float cy = r.y + r.h / 2, t;
+    if (clicked) value = radio || !value;
+    t = lg__anim_key(lg__hash("#switch", 7, id), (float)value, s->material.motion);
+    lg__ax_add(radio ? LG_ROLE_RADIO : LG_ROLE_TOGGLE_BUTTON, id, r, label, end,
+               LG_ACCESS_FOCUSABLE | LG_ACCESS_CHECKABLE | (value ? LG_ACCESS_CHECKED : 0));
+    if (radio) {
+        lg_draw_circle(r.x + h / 2, cy, h / 2, lg__col(LG_COL_BORDER));
+        lg_draw_circle(r.x + h / 2, cy, h / 2 - 1, lg__col(hover ? LG_COL_FRAME_HOVER : LG_COL_FRAME));
+        if (value) lg_draw_circle(r.x + h / 2, cy, h / 4, lg__col(LG_COL_ACCENT));
+    } else {
+        lg_draw_rounded(r.x, cy - h / 2, w, h, h / 2,
+                        lg_mix(lg__col(hover ? LG_COL_FRAME_HOVER : LG_COL_FRAME), lg__col(LG_COL_ACCENT), t));
+        lg_draw_circle(r.x + h / 2 + t * (w - h), cy, h / 2 - 2, lg__col(LG_COL_TEXT));
+    }
+    if (end > label) lg__text(r.x + w + s->spacing_x, cy - h / 2, label, end, lg__col(LG_COL_TEXT));
+    lg__ring(r);
+    return clicked;
+}
+LGDEF int lg_radio(const char *label, int *selection, int choice) {
+    if (lg__choice(label, *selection == choice, 1) && *selection != choice) { *selection = choice; return 1; }
+    return 0;
+}
+LGDEF int lg_toggle(const char *label, int *value) {
+    if (!lg__choice(label, *value != 0, 0)) return 0;
+    *value = !*value;
+    return 1;
+}
+
+LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step) {
+    lg__ctx *c = &lg__c;
+    lg_style *s = &c->style;
+    unsigned int id = lg__id(label);
+    float h = lg__line_h() + 2 * s->padding_y, w = lg__max(lg__field_width(label), h * 3);
+    lg__rect r = lg__place(w, h), number = lg__r(r.x + h, r.y, r.w - h * 2, r.h);
+    int old = *value, hov, held, direction = 0, n, typing;
+    char text[32], *end;
+    long parsed;
+    double v;
+    if (min > max) { int t = min; min = max; max = t; }
+    if (step < 1) step = 1;
+    if (lg__ax_take(id, LG_ACCESS_SET_VALUE, &w, NULL) && w == w)
+        *value = w <= (double)min ? min : w >= (double)max ? max : (int)w;
+    typing = c->num_id == id && c->num_frame == c->frame - 1 && c->focus == id;
+    if (typing) {
+        lg__edit(id, label, c->num, (int)sizeof c->num, 0, 0, 0, &number);
+        c->num_frame = c->frame;
+        if (c->focus != id) {
+            parsed = strtol(c->num, &end, 10);
+            if (!c->key_pressed[LG_KEY_ESCAPE] && end != c->num && !*end)
+                *value = parsed < min ? min : parsed > max ? max : (int)parsed;
+            c->num_id = 0;
+        }
+    } else if (lg__widget(id, number, &hov, NULL)) {
+        /* Print the exact integer, including values that a float cannot represent. */
+        n = *value < 0;
+        if (n) c->num[0] = '-';
+        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, c->num + n);
+        c->num_id = c->focus = id; c->num_frame = c->frame;
+        c->focus_seen = c->focus_keep = 1; c->caret = n; c->sel = 0; c->edit_multi = 0; c->edit_scroll = 0;
+    }
+    if (!typing) {
+        lg__fillr(number, lg__col(LG_COL_FRAME));
+        n = *value < 0;
+        if (n) text[0] = '-';
+        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, text + n);
+        lg__push_clip(number);
+        lg__text(number.x + (number.w - lg__text_w(text, text + n)) / 2, r.y + s->padding_y, text, text + n, lg__col(LG_COL_TEXT));
+        lg__pop_clip();
+        lg__ring(number);
+    }
+    if (!typing && lg__ax_add(LG_ROLE_SPIN_BUTTON, id, r, label, lg__label_end(label), LG_ACCESS_FOCUSABLE) >= 0) {
+        lg_access_node *a = &c->ax[c->ax_last];
+        a->value = (float)*value; a->min = (float)min; a->max = (float)max; a->step = (float)step;
+    }
+    {
+        int i;
+        for (i = 0; i < 2; i++) {
+            const char *mark = i ? "+" : "-";
+            lg__rect b = lg__r(i ? r.x + r.w - h : r.x, r.y, h, r.h);
+            unsigned int bid = lg__hash(mark, 1, id);
+            if (lg__behavior(bid, b, &hov, &held)) direction = i ? 1 : -1;
+            lg__raised(b, lg__col(held ? LG_COL_BUTTON_ACTIVE : hov ? LG_COL_BUTTON_HOVER : LG_COL_BUTTON), s->rounding, held);
+            lg__text(b.x + (h - lg__text_w(mark, mark + 1)) / 2, r.y + s->padding_y, mark, mark + 1, lg__col(LG_COL_TEXT));
+        }
+    }
+    if (!typing && c->nav_show && c->nav_id == id)
+        direction += c->key_pressed[LG_KEY_RIGHT] - c->key_pressed[LG_KEY_LEFT];
+    v = (double)*value + (double)direction * step;
+    *value = v < min ? min : v > max ? max : (int)v;
+    lg__label_after(r, label);
+    c->item_id = id; c->item_rect = r;
+    if (*value != old) lg_request_frame();
+    return *value != old;
+}
+
+LGDEF int lg_splitter(const char *name, lg_rect area, int axis, float *first_size, float first_min, float second_min,
+                      lg_rect *first, lg_rect *second) {
+    lg__ctx *c = &lg__c;
+    float length = axis == LG_VERTICAL ? area.h : area.w, bar, lo, hi, pos, mouse, requested;
+    unsigned int id;
+    int hover, held;
+    lg_rect grip = area, a = area, b = area;
+    if (!first_size || !name || !c->box || !(length >= 0) || (axis != LG_HORIZONTAL && axis != LG_VERTICAL)) return 0;
+    bar = lg__min(6, length);
+    lo = lg__clamp(first_min, 0, length - bar);
+    hi = lg__clamp(length - bar - second_min, lo, length - bar);
+    pos = lg__clamp(*first_size, lo, hi);
+    id = lg__id(name);
+    if (axis == LG_VERTICAL) { grip.y += pos; grip.h = bar; mouse = c->my - area.y; }
+    else { grip.x += pos; grip.w = bar; mouse = c->mx - area.x; }
+    if (axis == LG_VERTICAL && c->nav_show && c->nav_id == id &&
+        (c->key_pressed[LG_KEY_DOWN] || c->key_pressed[LG_KEY_UP])) c->nav_req = 0;
+    lg__widget(id, grip, &hover, &held);
+    if (c->item_pressed) c->grab_x = mouse - pos;
+    else if (held) pos = mouse - c->grab_x;
+    if (lg__ax_take(id, LG_ACCESS_SET_VALUE, &requested, NULL) && requested == requested) pos = requested;
+    if (c->nav_show && c->nav_id == id)
+        pos += 8 * (float)(c->key_pressed[axis == LG_VERTICAL ? LG_KEY_DOWN : LG_KEY_RIGHT] -
+                          c->key_pressed[axis == LG_VERTICAL ? LG_KEY_UP : LG_KEY_LEFT]);
+    pos = lg__clamp(pos, lo, hi);
+    if (axis == LG_VERTICAL) { grip.y = area.y + pos; a.h = pos; b.y += pos + bar; b.h -= pos + bar; }
+    else { grip.x = area.x + pos; a.w = pos; b.x += pos + bar; b.w -= pos + bar; }
+    lg__fillr(grip, lg__col(held || hover ? LG_COL_ACCENT : LG_COL_SEPARATOR));
+    lg__ax_add(LG_ROLE_SPLITTER, id, grip, name, lg__label_end(name), LG_ACCESS_FOCUSABLE);
+    lg_access_value(pos, lo, hi, NULL);
+    if (c->ax_on && c->ax_last >= 0) c->ax[c->ax_last].step = 8;
+    lg__ring(grip);
+    c->item_rect = grip;
+    if (first) *first = a;
+    if (second) *second = b;
+    if (pos == *first_size) return 0;
+    *first_size = pos;
+    lg_request_frame();
+    return 1;
+}
+
+LGDEF void lg_begin_toolbar(const char *name) {
+    lg__layout *lay = &lg__c.box->lay;
+    lg_access_begin_group(LG_ROLE_TOOLBAR, name, lg__next_x(), lay->cy, lg_available_width(),
+                          lg__line_h() + 2 * lg__c.style.padding_y);
+    lg_push_id_str(name);
+}
+LGDEF int lg_toolbar_button(const char *label) {
+    int clicked = lg_button(label);
+    lg_same_line();
+    return clicked;
+}
+LGDEF void lg_toolbar_separator(void) {
+    lg__rect r = lg__place(1, lg__line_h());
+    lg__fill(r, lg__col(LG_COL_SEPARATOR));
+    lg_same_line();
+}
+LGDEF void lg_end_toolbar(void) {
+    lg__c.box->lay.same_line = 0;
+    lg_pop_id();
+    lg_access_end_group();
+}
+
+LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, float w, float h, int *first, int *end) {
+    lg__ctx *c = &lg__c;
+    lg__box *b;
+    unsigned int id;
+    float view, scroll, total, bottom, top;
+    lg__rect clip;
+    int lo, hi;
+    if (!c->box || !name || count < 0 || !(row_height >= 1 && row_height <= 1e6f) ||
+        (double)count * row_height > 1e9 || c->nids >= LOGUIA_ID_STACK || c->nclips > LOGUIA_CLIP_STACK - 2 ||
+        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
+    id = lg__id(name);
+    b = lg__box_slot(id);
+    if (!b || (b->id == id && b->last_frame == c->frame)) return 0;
+    total = row_height * (float)count;
+    if (b->id == id) b->content_h = total;
+    lg__begin_panel(id, name, w, h, 0);
+    b = c->box;
+    b->row_height = row_height; b->row_count = count;
+    view = lg__max(0, b->inner.h - 2 * b->pad);
+    scroll = lg__clamp(b->scroll, 0, lg__max(0, total - view));
+    b->lay.cy += b->scroll - scroll;
+    b->scroll = scroll;
+    clip = lg__clip();
+    top = b->inner.y + b->pad;
+    lo = (int)(lg__min(total, scroll + lg__clamp(clip.y - top, 0, view)) / row_height);
+    bottom = lg__min(total, scroll + lg__clamp(clip.y + clip.h - top, 0, view)) / row_height;
+    hi = (int)bottom + (bottom > (float)(int)bottom);
+    if (clip.w <= 0 || clip.h <= 0 || view <= 0) hi = lo;
+    if (lo > count) lo = count;
+    if (hi > count) hi = count;
+    if (first) *first = lo;
+    if (end) *end = hi;
+    return 1;
+}
+LGDEF void lg_virtual_list_row(int row) {
+    lg__box *b = lg__c.box;
+    LOGUIA_ASSERT(b && b->row_height > 0 && row >= 0 && row < b->row_count);
+    lg_set_cursor(b->lay.x0, b->inner.y + b->pad - b->scroll + (float)row * b->row_height);
+}
+LGDEF void lg_virtual_list_end(void) {
+    lg__box *b = lg__c.box;
+    LOGUIA_ASSERT(b && b->row_height > 0);
+    b->lay.max_y = b->inner.y + b->pad - b->scroll + b->row_height * (float)b->row_count;
+    b->row_height = 0;
+    lg__c.has_next_pos = 0;
+    lg_end_panel();
+}
+
+LGDEF int lg_list_view(const char *name, int count, int *selected, lg_list_text text, void *user, float w, float h) {
+    lg__ctx *c = &lg__c;
+    lg__box *b;
+    float rh = lg__line_h() + 2 * lg__c.style.padding_y + lg__c.style.spacing_y;
+    float jump = -1;
+    int lo, hi, row, old, moved = 0;
+    if (!selected || !text || !lg_virtual_list_begin(name, count, rh, w, h, &lo, &hi)) return 0;
+    b = c->box;
+    if (c->ax_on && c->ax_last >= 0) c->ax[c->ax_last].role = LG_ROLE_LIST;
+    old = *selected;
+    if (*selected < -1 || *selected >= count) *selected = -1;
+    for (row = lo; row < hi; row++) {
+        const char *label = text(row, user);
+        unsigned int id = lg__hash(&row, (int)sizeof row, lg__seed());
+        if (!moved && c->nav_show && c->nav_id == id && !c->focus && !c->npopups) {
+            int step = (int)(c->key_pressed[LG_KEY_DOWN] != 0) - (int)(c->key_pressed[LG_KEY_UP] != 0);
+            if (step) {
+                int next = row + step;
+                c->nav_req = c->nav_take = 0;
+                moved = 1;
+                if (next >= 0 && next < count) {
+                    if (next < lo) jump = (float)next * rh;
+                    if (next >= hi) jump = (float)(next + 1) * rh - (b->inner.h - 2 * b->pad);
+                    c->nav_id = lg__hash(&next, (int)sizeof next, lg__seed());
+                    *selected = next;
+                    lg_request_frame();
+                }
+            }
+        }
+        lg_virtual_list_row(row);
+        if (lg__selectable(id, label ? label : "", row == *selected)) *selected = row;
+    }
+    if (jump >= 0) b->scroll = jump;
+    lg_virtual_list_end();
+    return *selected != old;
+}
 /* -------- src/core/dock_text.c */
 /* ---------------------------------------------------------------- the docked layout as text */
 
@@ -6392,31 +6943,27 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
 #include <GL/gl.h>
 #endif
 
-static GLuint lg__gl_font;
-static const unsigned char *lg__gl_pixels;      /* the font picture that is in the texture */
-static unsigned int lg__gl_version;
-
 LGDEF void lg_gl_init(void) {
     const lg_font *f = lg_get_font();
-    if (!lg__gl_font) glGenTextures(1, &lg__gl_font);
-    glBindTexture(GL_TEXTURE_2D, lg__gl_font);
+    if (!lg__current->gl_font) glGenTextures(1, &lg__current->gl_font);
+    glBindTexture(GL_TEXTURE_2D, lg__current->gl_font);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, f->width, f->height, 0, GL_ALPHA, GL_UNSIGNED_BYTE, f->pixels);
-    lg__gl_pixels = f->pixels;
-    lg__gl_version = f->version;
+    lg__current->gl_pixels = f->pixels;
+    lg__current->gl_version = f->version;
 }
 LGDEF void lg_gl_shutdown(void) {
-    if (lg__gl_font) glDeleteTextures(1, &lg__gl_font);
-    lg__gl_font = 0;
+    if (lg__current->gl_font) glDeleteTextures(1, &lg__current->gl_font);
+    lg__current->gl_font = 0;
 }
 LGDEF void lg_gl_render(int fb_w, int fb_h) {
     const lg_draw_list *d = lg_get_draw_list();
     float sx, sy;
     int i;
     if (lg__c.w <= 0 || lg__c.h <= 0 || fb_w <= 0 || fb_h <= 0 || !d->cmd_count) return;
-    if (lg__gl_pixels != lg__c.font.pixels || lg__gl_version != lg__c.font.version) lg_gl_init();     /* another font, or new characters in it */
+    if (!lg__current->gl_font || lg__current->gl_pixels != lg__c.font.pixels || lg__current->gl_version != lg__c.font.version) lg_gl_init();     /* another font, or new characters in it */
     sx = (float)fb_w / lg__c.w; sy = (float)fb_h / lg__c.h;      /* screens where a point is several pixels */
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT | GL_SCISSOR_BIT | GL_VIEWPORT_BIT | GL_TEXTURE_BIT);
     glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
@@ -6435,7 +6982,7 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
     for (i = 0; i < d->cmd_count; i++) {
         const lg_cmd *c = &d->cmds[i];
         glScissor((GLint)(c->clip_x * sx), (GLint)((float)fb_h - (c->clip_y + c->clip_h) * sy), (GLsizei)(c->clip_w * sx + 0.5f), (GLsizei)(c->clip_h * sy + 0.5f));
-        glBindTexture(GL_TEXTURE_2D, c->texture ? (GLuint)(size_t)c->texture : lg__gl_font);
+        glBindTexture(GL_TEXTURE_2D, c->texture ? (GLuint)(size_t)c->texture : lg__current->gl_font);
         glDrawElements(GL_TRIANGLES, (GLsizei)c->index_count, GL_UNSIGNED_INT, d->indices + c->first_index);
     }
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
@@ -6443,6 +6990,230 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
     glPopClientAttrib();
     glPopAttrib();
 }
+#endif
+#ifdef LOGUIA_GL3
+/* -------- src/modules/gl3.c */
+/* OpenGL core and OpenGL ES share the same draw path. Names are loaded by the
+   host so this module works with any window system and needs no GL headers. */
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#define LG__GL3_CALL __stdcall
+#else
+#define LG__GL3_CALL
+#endif
+#define LG__GL3_FUNCTIONS(F) \
+    F(void, GetIntegerv, (unsigned int, int *)) \
+    F(unsigned char, IsEnabled, (unsigned int)) \
+    F(void, Enable, (unsigned int)) \
+    F(void, Disable, (unsigned int)) \
+    F(void, Viewport, (int, int, int, int)) \
+    F(void, Scissor, (int, int, int, int)) \
+    F(void, BlendFuncSeparate, (unsigned int, unsigned int, unsigned int, unsigned int)) \
+    F(void, BlendEquationSeparate, (unsigned int, unsigned int)) \
+    F(void, BindBuffer, (unsigned int, unsigned int)) \
+    F(void, BufferData, (unsigned int, ptrdiff_t, const void *, unsigned int)) \
+    F(void, GenBuffers, (int, unsigned int *)) \
+    F(void, DeleteBuffers, (int, const unsigned int *)) \
+    F(void, BindVertexArray, (unsigned int)) \
+    F(void, GenVertexArrays, (int, unsigned int *)) \
+    F(void, DeleteVertexArrays, (int, const unsigned int *)) \
+    F(void, EnableVertexAttribArray, (unsigned int)) \
+    F(void, VertexAttribPointer, (unsigned int, int, unsigned int, unsigned char, int, const void *)) \
+    F(unsigned int, CreateShader, (unsigned int)) \
+    F(void, ShaderSource, (unsigned int, int, const char *const *, const int *)) \
+    F(void, CompileShader, (unsigned int)) \
+    F(void, GetShaderiv, (unsigned int, unsigned int, int *)) \
+    F(void, DeleteShader, (unsigned int)) \
+    F(unsigned int, CreateProgram, (void)) \
+    F(void, AttachShader, (unsigned int, unsigned int)) \
+    F(void, LinkProgram, (unsigned int)) \
+    F(void, GetProgramiv, (unsigned int, unsigned int, int *)) \
+    F(void, DeleteProgram, (unsigned int)) \
+    F(void, UseProgram, (unsigned int)) \
+    F(int, GetUniformLocation, (unsigned int, const char *)) \
+    F(void, Uniform2f, (int, float, float)) \
+    F(void, Uniform1i, (int, int)) \
+    F(void, ActiveTexture, (unsigned int)) \
+    F(void, BindSampler, (unsigned int, unsigned int)) \
+    F(void, BindTexture, (unsigned int, unsigned int)) \
+    F(void, GenTextures, (int, unsigned int *)) \
+    F(void, DeleteTextures, (int, const unsigned int *)) \
+    F(void, TexParameteri, (unsigned int, unsigned int, int)) \
+    F(void, TexImage2D, (unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void *)) \
+    F(void, PixelStorei, (unsigned int, int)) \
+    F(void, DrawElements, (unsigned int, int, unsigned int, const void *))
+
+#define LG__GL3_TYPE(ret, name, args) typedef ret (LG__GL3_CALL *lg__gl3_##name) args;
+LG__GL3_FUNCTIONS(LG__GL3_TYPE)
+#undef LG__GL3_TYPE
+
+struct lg_gl3 {
+#define LG__GL3_MEMBER(ret, name, args) lg__gl3_##name name;
+    LG__GL3_FUNCTIONS(LG__GL3_MEMBER)
+#undef LG__GL3_MEMBER
+    unsigned int program, vao, vbo, ebo, atlas, version;
+    int transform, sampler, is_atlas, font_w, font_h;
+    const unsigned char *pixels;
+    lg_context *context;
+};
+
+enum {
+    LG__GL_ARRAY = 0x8892, LG__GL_ELEMENTS = 0x8893, LG__GL_STREAM = 0x88E0,
+    LG__GL_FLOAT = 0x1406, LG__GL_UNSIGNED_BYTE = 0x1401, LG__GL_UNSIGNED_INT = 0x1405,
+    LG__GL_TEXTURE = 0x0DE1, LG__GL_TEXTURE0 = 0x84C0, LG__GL_RED = 0x1903, LG__GL_R8 = 0x8229,
+    LG__GL_BLEND = 0x0BE2, LG__GL_SCISSOR = 0x0C11, LG__GL_DEPTH = 0x0B71, LG__GL_CULL = 0x0B44,
+    LG__GL_STENCIL = 0x0B90, LG__GL_RASTER_DISCARD = 0x8C89,
+    LG__GL_SRC_ALPHA = 0x0302, LG__GL_ONE_MINUS_SRC_ALPHA = 0x0303, LG__GL_ADD = 0x8006,
+    LG__GL_UNPACK = 0x88EC
+};
+
+static unsigned int lg__gl3_shader(lg_gl3 *g, unsigned int type, const char *version, const char *body) {
+    const char *sources[2];
+    unsigned int shader = g->CreateShader(type);
+    int ok = 0;
+    if (!shader) return 0;
+    sources[0] = version; sources[1] = body;
+    g->ShaderSource(shader, 2, sources, NULL);
+    g->CompileShader(shader);
+    g->GetShaderiv(shader, 0x8B81 /* compile status */, &ok);
+    if (!ok) { g->DeleteShader(shader); return 0; }
+    return shader;
+}
+
+LGDEF void lg_gl3_destroy(lg_gl3 *g) {
+    if (!g) return;
+    if (g->program) g->DeleteProgram(g->program);
+    if (g->vao) g->DeleteVertexArrays(1, &g->vao);
+    if (g->vbo) g->DeleteBuffers(1, &g->vbo);
+    if (g->ebo) g->DeleteBuffers(1, &g->ebo);
+    if (g->atlas) g->DeleteTextures(1, &g->atlas);
+    LOGUIA_FREE(g);
+}
+LGDEF lg_gl3 *lg_gl3_create(lg_gl3_load load, int embedded_gl) {
+    static const char vert[] =
+        "layout(location=0) in vec2 pos; layout(location=1) in vec2 uv; layout(location=2) in vec4 color;\n"
+        "uniform vec2 size; out vec2 texcoord; out vec4 tint;\n"
+        "void main() { texcoord=uv; tint=color; gl_Position=vec4(pos/size*vec2(2.,-2.)+vec2(-1.,1.),0.,1.); }\n";
+    static const char frag[] =
+        "in vec2 texcoord; in vec4 tint; out vec4 pixel; uniform sampler2D image; uniform bool atlas;\n"
+        "void main() { vec4 texel=texture(image,texcoord); pixel=tint*(atlas ? vec4(1.,1.,1.,texel.r) : texel); }\n";
+    const char *version = embedded_gl ? "#version 300 es\nprecision highp float;\n" : "#version 330 core\n";
+    unsigned int v, f;
+    int ok = 0;
+    lg_gl3 *g;
+    if (!load || !(g = (lg_gl3 *)LOGUIA_MALLOC(sizeof *g))) return NULL;
+    memset(g, 0, sizeof *g);
+#define LG__GL3_LOAD(ret, name, args) \
+    g->name = (lg__gl3_##name)load("gl" #name); \
+    if (!g->name) { LOGUIA_FREE(g); return NULL; }
+    LG__GL3_FUNCTIONS(LG__GL3_LOAD)
+#undef LG__GL3_LOAD
+    v = lg__gl3_shader(g, 0x8B31, version, vert);
+    f = lg__gl3_shader(g, 0x8B30, version, frag);
+    if (v && f) {
+        g->program = g->CreateProgram();
+        if (g->program) {
+            g->AttachShader(g->program, v);
+            g->AttachShader(g->program, f);
+            g->LinkProgram(g->program);
+            g->GetProgramiv(g->program, 0x8B82 /* link status */, &ok);
+        }
+    }
+    if (v) g->DeleteShader(v);
+    if (f) g->DeleteShader(f);
+    if (!ok) { lg_gl3_destroy(g); return NULL; }
+    g->transform = g->GetUniformLocation(g->program, "size");
+    g->sampler = g->GetUniformLocation(g->program, "image");
+    g->is_atlas = g->GetUniformLocation(g->program, "atlas");
+    g->GenVertexArrays(1, &g->vao);
+    g->GenBuffers(1, &g->vbo);
+    g->GenBuffers(1, &g->ebo);
+    g->GenTextures(1, &g->atlas);
+    if (!g->vao || !g->vbo || !g->ebo || !g->atlas) { lg_gl3_destroy(g); return NULL; }
+    return g;
+}
+
+static void lg__gl3_atlas(lg_gl3 *g, const lg_font *f) {
+    static const unsigned int unpack[] = {0x0CF5, 0x0CF2, 0x0CF3, 0x0CF4};   /* alignment, row length, skipped rows and pixels */
+    int i, old[4], pbo;
+    if (g->context == lg__current && f->pixels == g->pixels && f->version == g->version &&
+        f->width == g->font_w && f->height == g->font_h) return;
+    g->GetIntegerv(0x88EF /* unpack buffer binding */, &pbo);
+    g->BindBuffer(LG__GL_UNPACK, 0);
+    for (i = 0; i < 4; i++) { g->GetIntegerv(unpack[i], &old[i]); g->PixelStorei(unpack[i], i == 0 ? 1 : 0); }
+    g->BindTexture(LG__GL_TEXTURE, g->atlas);
+    g->TexParameteri(LG__GL_TEXTURE, 0x2801 /* min filter */, 0x2601 /* linear */);
+    g->TexParameteri(LG__GL_TEXTURE, 0x2800 /* mag filter */, 0x2601);
+    g->TexImage2D(LG__GL_TEXTURE, 0, LG__GL_R8, f->width, f->height, 0, LG__GL_RED, LG__GL_UNSIGNED_BYTE, f->pixels);
+    for (i = 0; i < 4; i++) g->PixelStorei(unpack[i], old[i]);
+    g->BindBuffer(LG__GL_UNPACK, (unsigned int)pbo);
+    g->pixels = f->pixels; g->version = f->version; g->context = lg__current;
+    g->font_w = f->width; g->font_h = f->height;
+}
+
+LGDEF void lg_gl3_render(lg_gl3 *g, int fw, int fh) {
+    static const unsigned int caps[] = {LG__GL_BLEND, LG__GL_SCISSOR, LG__GL_DEPTH, LG__GL_CULL, LG__GL_STENCIL, LG__GL_RASTER_DISCARD};
+    static const unsigned int queries[] = {0x8B8D, 0x85B5, 0x8894, 0x84E0, 0x0BA2, 0x0C10,
+                                           0x80C9, 0x80C8, 0x80CB, 0x80CA, 0x8009, 0x883D};
+    int state[12][4], enabled[6], texture, sampler, i;
+    const lg_draw_list *d = lg_get_draw_list();
+    const lg_font *font = lg_get_font();
+    float sx, sy;
+    if (!g || fw < 1 || fh < 1 || fw > 1000000 || fh > 1000000 || !d->cmd_count ||
+        !font->pixels || lg__c.w <= 0 || lg__c.h <= 0) return;
+    sx = (float)fw / lg__c.w; sy = (float)fh / lg__c.h;
+    for (i = 0; i < 12; i++) g->GetIntegerv(queries[i], state[i]);
+    for (i = 0; i < 6; i++) {
+        enabled[i] = g->IsEnabled(caps[i]);
+        if (i < 2) g->Enable(caps[i]); else g->Disable(caps[i]);
+    }
+    g->ActiveTexture(LG__GL_TEXTURE0);
+    g->GetIntegerv(0x8069 /* 2D texture binding */, &texture);
+    g->GetIntegerv(0x8919 /* sampler binding */, &sampler);
+    g->BindSampler(0, 0);
+    lg__gl3_atlas(g, font);
+    g->Viewport(0, 0, fw, fh);
+    g->BlendEquationSeparate(LG__GL_ADD, LG__GL_ADD);
+    g->BlendFuncSeparate(LG__GL_SRC_ALPHA, LG__GL_ONE_MINUS_SRC_ALPHA, 1, LG__GL_ONE_MINUS_SRC_ALPHA);
+    g->UseProgram(g->program);
+    g->Uniform2f(g->transform, lg__c.w, lg__c.h);
+    g->Uniform1i(g->sampler, 0);
+    g->BindVertexArray(g->vao);
+    g->BindBuffer(LG__GL_ARRAY, g->vbo);
+    g->BufferData(LG__GL_ARRAY, (ptrdiff_t)d->vertex_count * (ptrdiff_t)sizeof *d->vertices, d->vertices, LG__GL_STREAM);
+    g->BindBuffer(LG__GL_ELEMENTS, g->ebo);
+    g->BufferData(LG__GL_ELEMENTS, (ptrdiff_t)d->index_count * (ptrdiff_t)sizeof *d->indices, d->indices, LG__GL_STREAM);
+    g->EnableVertexAttribArray(0); g->EnableVertexAttribArray(1); g->EnableVertexAttribArray(2);
+    g->VertexAttribPointer(0, 2, LG__GL_FLOAT, 0, sizeof(lg_vertex), (const void *)(uintptr_t)offsetof(lg_vertex, x));
+    g->VertexAttribPointer(1, 2, LG__GL_FLOAT, 0, sizeof(lg_vertex), (const void *)(uintptr_t)offsetof(lg_vertex, u));
+    g->VertexAttribPointer(2, 4, LG__GL_UNSIGNED_BYTE, 1, sizeof(lg_vertex), (const void *)(uintptr_t)offsetof(lg_vertex, r));
+    for (i = 0; i < d->cmd_count; i++) {
+        const lg_cmd *c = &d->cmds[i];
+        int x = (int)lg__clamp(c->clip_x * sx, 0, (float)fw), y = (int)lg__clamp(c->clip_y * sy, 0, (float)fh);
+        int right = (int)lg__clamp((c->clip_x + c->clip_w) * sx + 0.999f, (float)x, (float)fw);
+        int bottom = (int)lg__clamp((c->clip_y + c->clip_h) * sy + 0.999f, (float)y, (float)fh);
+        if (right == x || bottom == y) continue;
+        g->Scissor(x, fh - bottom, right - x, bottom - y);
+        g->BindTexture(LG__GL_TEXTURE, c->texture ? (unsigned int)(uintptr_t)c->texture : g->atlas);
+        g->Uniform1i(g->is_atlas, c->texture == NULL);
+        g->DrawElements(4 /* triangles */, (int)c->index_count, LG__GL_UNSIGNED_INT, (const void *)((uintptr_t)c->first_index * sizeof *d->indices));
+    }
+    g->BindTexture(LG__GL_TEXTURE, (unsigned int)texture);
+    g->BindSampler(0, (unsigned int)sampler);
+    g->ActiveTexture((unsigned int)state[3][0]);
+    g->BindVertexArray((unsigned int)state[1][0]);
+    g->BindBuffer(LG__GL_ARRAY, (unsigned int)state[2][0]);
+    g->UseProgram((unsigned int)state[0][0]);
+    g->Viewport(state[4][0], state[4][1], state[4][2], state[4][3]);
+    g->Scissor(state[5][0], state[5][1], state[5][2], state[5][3]);
+    g->BlendFuncSeparate((unsigned int)state[6][0], (unsigned int)state[7][0], (unsigned int)state[8][0], (unsigned int)state[9][0]);
+    g->BlendEquationSeparate((unsigned int)state[10][0], (unsigned int)state[11][0]);
+    for (i = 0; i < 6; i++) if (enabled[i]) g->Enable(caps[i]); else g->Disable(caps[i]);
+}
+#undef LG__GL3_FUNCTIONS
+#undef LG__GL3_CALL
 #endif
 #ifdef LOGUIA_GLFW
 /* -------- src/modules/glfw.c */
@@ -6453,20 +7224,41 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
 #include <GLFW/glfw3.h>
 #endif
 
-static GLFWwindow *lg__glfw_win;
-static double lg__glfw_time;
-static float lg__glfw_mouse = 1;        /* GLFW's mouse coordinates to interface units */
+static lg_context *lg__glfw_owner(GLFWwindow *window) {
+    lg_context *ctx;
+    for (ctx = &lg__default_context; ctx; ctx = ctx->next) if (ctx->glfw_window == window) return ctx;
+    return NULL;
+}
 
 static void lg__glfw_button(GLFWwindow *w, int button, int action, int mods) {
-    (void)w; (void)mods;
+    lg_context *ctx = lg__glfw_owner(w), *previous;
+    (void)mods;
+    if (!ctx) return;
+    previous = lg_context_set(ctx);
     lg_input_mouse_button(button == GLFW_MOUSE_BUTTON_LEFT ? 0 : button == GLFW_MOUSE_BUTTON_RIGHT ? 1 : 2, action != GLFW_RELEASE);
+    lg_context_set(previous);
 }
-static void lg__glfw_cursor(GLFWwindow *w, double x, double y) { (void)w; lg_input_mouse_pos((float)x * lg__glfw_mouse, (float)y * lg__glfw_mouse); }
-static void lg__glfw_scroll(GLFWwindow *w, double dx, double dy) { (void)w; lg_input_scroll((float)dx, (float)dy); }
-static void lg__glfw_char(GLFWwindow *w, unsigned int cp) { (void)w; lg_input_char(cp); }
+static void lg__glfw_cursor(GLFWwindow *w, double x, double y) {
+    lg_context *ctx = lg__glfw_owner(w);
+    if (ctx) { ctx->state.mx = (float)x * ctx->glfw_mouse; ctx->state.my = (float)y * ctx->glfw_mouse; }
+}
+static void lg__glfw_scroll(GLFWwindow *w, double dx, double dy) {
+    lg_context *ctx = lg__glfw_owner(w);
+    (void)dx;
+    if (ctx) ctx->state.wheel += (float)dy;
+}
+static void lg__glfw_char(GLFWwindow *w, unsigned int cp) {
+    lg_context *ctx = lg__glfw_owner(w), *previous;
+    if (!ctx) return;
+    previous = lg_context_set(ctx);
+    lg_input_char(cp);
+    lg_context_set(previous);
+}
 static void lg__glfw_key(GLFWwindow *w, int key, int scancode, int action, int mods) {
+    lg_context *ctx = lg__glfw_owner(w), *previous;
     int k = LG_KEY_NONE;
-    (void)w; (void)scancode; (void)mods;
+    (void)scancode; (void)mods;
+    if (!ctx) return;
     switch (key) {
     case GLFW_KEY_LEFT: k = LG_KEY_LEFT; break;         case GLFW_KEY_RIGHT: k = LG_KEY_RIGHT; break;
     case GLFW_KEY_UP: k = LG_KEY_UP; break;             case GLFW_KEY_DOWN: k = LG_KEY_DOWN; break;
@@ -6483,14 +7275,32 @@ static void lg__glfw_key(GLFWwindow *w, int key, int scancode, int action, int m
     case GLFW_KEY_SPACE: k = LG_KEY_SPACE; break;
     case GLFW_KEY_PAGE_UP: k = LG_KEY_PAGE_UP; break;   case GLFW_KEY_PAGE_DOWN: k = LG_KEY_PAGE_DOWN; break;
     }
+    previous = lg_context_set(ctx);
     lg_input_key(k, action != GLFW_RELEASE);
+    lg_context_set(previous);
 }
 static const char *lg__glfw_get_clip(void *user) { return glfwGetClipboardString((GLFWwindow *)user); }
 static void lg__glfw_set_clip(void *user, const char *text) { glfwSetClipboardString((GLFWwindow *)user, text); }
 
 LGDEF void lg_glfw_init(struct GLFWwindow *window) {
-    lg__glfw_win = window;
-    lg__glfw_time = glfwGetTime();
+    lg_context *old;
+    if (!window) {
+        lg__current->glfw_window = NULL;
+        lg_set_clipboard(NULL, NULL, NULL);
+        return;
+    }
+    old = lg__glfw_owner(window);
+    if (old && old != lg__current) {
+        old->glfw_window = NULL;
+        if (old->state.clip_get == lg__glfw_get_clip && old->state.clip_user == window) {
+            old->state.clip_get = NULL;
+            old->state.clip_set = NULL;
+            old->state.clip_user = NULL;
+        }
+    }
+    lg__current->glfw_window = window;
+    lg__current->glfw_time = glfwGetTime();
+    lg__current->glfw_mouse = 1;
     glfwSetMouseButtonCallback(window, lg__glfw_button);
     glfwSetCursorPosCallback(window, lg__glfw_cursor);
     glfwSetScrollCallback(window, lg__glfw_scroll);
@@ -6499,25 +7309,27 @@ LGDEF void lg_glfw_init(struct GLFWwindow *window) {
     lg_set_clipboard(lg__glfw_get_clip, lg__glfw_set_clip, window);
 }
 LGDEF void lg_glfw_begin_frame(void) {
+    GLFWwindow *window = lg__current->glfw_window;
     int w, h, fw, fh;
     float scale = 1, scale_y = 1;
     double now = glfwGetTime();
-    glfwGetWindowSize(lg__glfw_win, &w, &h);
-    glfwGetFramebufferSize(lg__glfw_win, &fw, &fh);
+    if (!window) return;
+    glfwGetWindowSize(window, &w, &h);
+    glfwGetFramebufferSize(window, &fw, &fh);
     /* The interface is measured in units that the screen's scale turns into pixels. Some systems
        (Wayland, macOS) already count the window and the mouse in such units, others (X11, Windows)
        count in pixels: dividing the pixel size by the scale gives the same result on all of them. */
 #if GLFW_VERSION_MAJOR > 3 || (GLFW_VERSION_MAJOR == 3 && GLFW_VERSION_MINOR >= 3)
-    glfwGetWindowContentScale(lg__glfw_win, &scale, &scale_y);
+    glfwGetWindowContentScale(window, &scale, &scale_y);
 #else
     if (w > 0) scale = (float)fw / (float)w;
 #endif
     (void)scale_y;
     if (scale <= 0) scale = 1;
-    lg__glfw_mouse = w > 0 ? (float)fw / (float)w / scale : 1;
+    lg__current->glfw_mouse = w > 0 ? (float)fw / (float)w / scale : 1;
     lg_set_pixel_scale(scale);
-    lg_begin_frame((float)fw / scale, (float)fh / scale, (float)(now - lg__glfw_time));
-    lg__glfw_time = now;
+    lg_begin_frame((float)fw / scale, (float)fh / scale, (float)(now - lg__current->glfw_time));
+    lg__current->glfw_time = now;
 }
 #endif
 #ifdef LOGUIA_ATSPI
@@ -7066,7 +7878,7 @@ static unsigned int lg__at_role(int obj) {
     case LG_ROLE_TOOLTIP: return 64;         case LG_ROLE_TAB_LIST: return 38;    case LG_ROLE_TAB: return 37;
     case LG_ROLE_TABLE: return 55;           case LG_ROLE_CELL: return 56;        case LG_ROLE_COLUMN_HEADER: return 57;
     case LG_ROLE_TREE: return 65;            case LG_ROLE_TREE_ITEM: return 91;   case LG_ROLE_EXPANDER: return 62;
-    case LG_ROLE_DOCUMENT: return 82;
+    case LG_ROLE_DOCUMENT: return 82;        case LG_ROLE_SPIN_BUTTON: return 52; case LG_ROLE_SPLITTER: return 53;
     default: return 39;
     }
 }
@@ -7078,6 +7890,7 @@ static const char *lg__at_role_name(unsigned int role) {
     case 35: return "menu item";      case 37: return "page tab";         case 38: return "page tab list"; case 39: return "panel";
     case 40: return "password text";  case 41: return "popup menu";       case 42: return "progress bar";  case 43: return "push button";
     case 44: return "radio button";   case 49: return "scroll pane";      case 50: return "separator";     case 51: return "slider";
+    case 52: return "spin button";    case 53: return "split pane";
     case 54: return "status bar";     case 55: return "table";            case 56: return "table cell";    case 57: return "table column header";
     case 61: return "text";           case 62: return "toggle button";    case 63: return "tool bar";      case 64: return "tool tip";
     case 65: return "tree";           case 75: return "application";      case 79: return "entry";         case 82: return "document frame";
@@ -7088,6 +7901,10 @@ static const char *lg__at_role_name(unsigned int role) {
 static int lg__at_is_text(const lg_access_node *a) {
     return a && (a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD || a->role == LG_ROLE_TEXT_EDITOR ||
                  a->role == LG_ROLE_LABEL || a->role == LG_ROLE_HEADING || a->role == LG_ROLE_LINK || a->role == LG_ROLE_STATUS);
+}
+static int lg__at_has_value(const lg_access_node *a) {
+    return a && (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS ||
+                 a->role == LG_ROLE_SPIN_BUTTON || a->role == LG_ROLE_SPLITTER);
 }
 static const char *lg__at_text(const lg_access_node *a) {      /* what the Text interface reads */
     if (!a) return "";
@@ -7352,7 +8169,7 @@ static void lg__at_method(const lg__dmsg *m) {
             if (obj == LG__AT_APP) lg__dw_s(w, "org.a11y.atspi.Application");
             else lg__dw_s(w, "org.a11y.atspi.Component");
             if (lg__at_acts(a)) lg__dw_s(w, "org.a11y.atspi.Action");
-            if (a && (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS)) lg__dw_s(w, "org.a11y.atspi.Value");
+            if (lg__at_has_value(a)) lg__dw_s(w, "org.a11y.atspi.Value");
             if (lg__at_is_text(a)) lg__dw_s(w, "org.a11y.atspi.Text");
             if (a && (a->state & LG_ACCESS_EDITABLE)) lg__dw_s(w, "org.a11y.atspi.EditableText");
             lg__dw_array_end(w, at, start);
@@ -7720,7 +8537,7 @@ LGDEF void lg_atspi_frame(void) {
         if (!b) continue;
         if (ch & LG_ACCESS_NAME_CHANGED) lg__at_object(i, "PropertyChange", "accessible-name", 0, 0, LG__AT_V_STR, 0, lg__at_name(i), 0);
         if (ch & LG_ACCESS_DESCRIPTION_CHANGED) lg__at_object(i, "PropertyChange", "accessible-description", 0, 0, LG__AT_V_STR, 0, a[i].description, 0);
-        if ((ch & LG_ACCESS_VALUE_CHANGED) && (a[i].role == LG_ROLE_SLIDER || a[i].role == LG_ROLE_PROGRESS))
+        if ((ch & LG_ACCESS_VALUE_CHANGED) && lg__at_has_value(&a[i]))
             lg__at_object(i, "PropertyChange", "accessible-value", 0, 0, LG__AT_V_DOUBLE, 0, 0, a[i].value);
         if (lg__at_is_text(&a[i]) && ((ch & LG_ACCESS_TEXT_CHANGED) || ((ch & LG_ACCESS_NAME_CHANGED) && lg__at_text(&a[i]) == a[i].name)))
             lg__at_text_events(i, lg__at_text(b), lg__at_text(&a[i]));
@@ -8090,6 +8907,126 @@ LGDEF int lg_retained_draw(lg_retained *tree) {
     return ok;
 }
 #endif
+#ifdef LOGUIA_SHAPING
+/* -------- src/modules/shaping.c */
+/* FriBidi puts runs into visual order. HarfBuzz turns each run into positioned glyphs
+   from the font file, and Loguia draws those glyphs into its usual atlas. */
+#include <hb-ot.h>
+#include <fribidi.h>
+#include <limits.h>
+
+static hb_font_t *lg__shape_font(lg__tt *font) {
+    if (!font->shaper) {
+        hb_blob_t *blob = hb_blob_create((const char *)font->data, (unsigned int)font->size, HB_MEMORY_MODE_READONLY, NULL, NULL);
+        hb_face_t *face = hb_face_create(blob, 0);
+        font->shaper = hb_font_create(face);
+        hb_ot_font_set_funcs(font->shaper);
+        hb_font_set_scale(font->shaper, font->units, font->units);
+        hb_face_destroy(face);
+        hb_blob_destroy(blob);
+    }
+    return font->shaper;
+}
+
+static float lg__shape_line(const char *text, const char *end, int direction, float x, float y, unsigned int rgba, int draw) {
+    size_t bytes = (size_t)(end - text);
+    FriBidiChar *chars = NULL;
+    FriBidiCharType *types = NULL;
+    FriBidiBracketType *brackets = NULL;
+    FriBidiLevel *levels = NULL;
+    FriBidiStrIndex *map = NULL;
+    hb_script_t *scripts = NULL, script;
+    hb_buffer_t *buffer = NULL;
+    lg__tt *font = (lg__tt *)lg__c.font.source;
+    FriBidiParType base = direction == LG_TEXT_RTL ? FRIBIDI_PAR_RTL : direction == LG_TEXT_LTR ? FRIBIDI_PAR_LTR : FRIBIDI_PAR_ON;
+    const char *p;
+    int n = 0, i, shaped = 0;
+    float width = 0, k = font ? font->pixels * lg__c.style.font_scale / (float)font->units : 0;
+    if (!bytes) return 0;
+    if (!font || bytes > INT_MAX / 4) goto done;
+    chars = (FriBidiChar *)LOGUIA_MALLOC(bytes * sizeof *chars);
+    types = (FriBidiCharType *)LOGUIA_MALLOC(bytes * sizeof *types);
+    brackets = (FriBidiBracketType *)LOGUIA_MALLOC(bytes * sizeof *brackets);
+    levels = (FriBidiLevel *)LOGUIA_MALLOC(bytes * sizeof *levels);
+    map = (FriBidiStrIndex *)LOGUIA_MALLOC(bytes * sizeof *map);
+    scripts = (hb_script_t *)LOGUIA_MALLOC(bytes * sizeof *scripts);
+    if (!chars || !types || !brackets || !levels || !map || !scripts) goto done;
+    for (p = text; p < end; n++) {
+        unsigned int cp;
+        p = lg__utf8(p, end, &cp);
+        chars[n] = (FriBidiChar)(cp == '\t' ? ' ' : cp);
+        map[n] = n;
+    }
+    fribidi_get_bidi_types(chars, n, types);
+    fribidi_get_bracket_types(chars, n, types, brackets);
+    if (!fribidi_get_par_embedding_levels_ex(types, brackets, n, &base, levels) ||
+        !fribidi_reorder_line(0, types, n, 0, base, levels, NULL, map)) goto done;
+
+    script = HB_SCRIPT_UNKNOWN;
+    for (i = 0; i < n; i++) {
+        hb_script_t s = hb_unicode_script(hb_unicode_funcs_get_default(), chars[i]);
+        if (!i || levels[i] != levels[i - 1]) script = HB_SCRIPT_UNKNOWN;
+        if (s != HB_SCRIPT_COMMON && s != HB_SCRIPT_INHERITED && s != HB_SCRIPT_UNKNOWN) script = s;
+        scripts[i] = script;
+    }
+    script = HB_SCRIPT_UNKNOWN;
+    for (i = n - 1; i >= 0; i--) {
+        if (i == n - 1 || levels[i] != levels[i + 1]) script = HB_SCRIPT_UNKNOWN;
+        if (scripts[i] == HB_SCRIPT_UNKNOWN) scripts[i] = script;
+        else script = scripts[i];
+    }
+    buffer = hb_buffer_create();
+    if (!hb_buffer_allocation_successful(buffer)) goto done;
+    for (i = 0; i < n;) {
+        int j = i + 1, start = map[i], rtl = levels[start] & 1, delta = rtl ? -1 : 1;
+        unsigned int count, g;
+        hb_glyph_info_t *info;
+        hb_glyph_position_t *pos;
+        while (j < n && map[j] == map[j - 1] + delta && levels[map[j]] == levels[start] && scripts[map[j]] == scripts[start]) j++;
+        if (rtl) start = map[j - 1];
+        hb_buffer_clear_contents(buffer);
+        hb_buffer_add_codepoints(buffer, chars, n, (unsigned int)start, j - i);
+        hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+        hb_buffer_set_script(buffer, scripts[start]);
+        hb_buffer_set_language(buffer, hb_language_get_default());
+        hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
+        hb_shape(lg__shape_font(font), buffer, NULL, 0);
+        info = hb_buffer_get_glyph_infos(buffer, &count);
+        pos = hb_buffer_get_glyph_positions(buffer, NULL);
+        for (g = 0; g < count; g++) {
+            if (draw) {
+                const lg_glyph *glyph = lg__find_glyph(LG__GLYPH_ID | info[g].codepoint);
+                if (glyph) lg__glyph_quad(glyph, x + width + (float)pos[g].x_offset * k, y - (float)pos[g].y_offset * k, rgba);
+            }
+            width += (float)pos[g].x_advance * k;
+        }
+        i = j;
+    }
+    shaped = 1;
+done:
+    if (buffer) hb_buffer_destroy(buffer);
+    LOGUIA_FREE(chars); LOGUIA_FREE(types); LOGUIA_FREE(brackets);
+    LOGUIA_FREE(levels); LOGUIA_FREE(map); LOGUIA_FREE(scripts);
+    if (shaped) return width;
+    if (draw) lg__text(x, y, text, end, rgba);
+    return lg__text_w(text, end);
+}
+LGDEF float lg_shaped_text_width(const char *text, int direction) {
+    return text ? lg__shape_line(text, text + strcspn(text, "\n"), direction, 0, 0, 0, 0) : 0;
+}
+LGDEF void lg_draw_shaped_text(float x, float y, const char *text, int direction, unsigned int rgba) {
+    if (text) lg__shape_line(text, text + strcspn(text, "\n"), direction, x, y, rgba, 1);
+}
+LGDEF void lg_shaped_label(const char *text, int direction) {
+    const char *end;
+    lg__rect r;
+    if (!text) return;
+    end = text + strcspn(text, "\n");
+    r = lg__place(lg__shape_line(text, end, direction, 0, 0, 0, 0), lg__line_h());
+    lg__shape_line(text, end, direction, r.x, r.y, lg__col(LG_COL_TEXT), 1);
+    lg__ax_add(LG_ROLE_LABEL, 0, r, text, end, 0);
+}
+#endif
 
 #ifdef LOGUIA_WINDOW
 /* -------- src/window/common.c */
@@ -8128,6 +9065,39 @@ static void lg__w_begin(float dt) {
 }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
+
+static int lg__window_open(const char *title, int width, int height);
+static int lg__window_begin_frame(void);
+static void lg__window_end_frame(unsigned int background_rgba);
+static void lg__window_close(void);
+
+LGDEF int lg_window_open(const char *title, int width, int height) {
+    if (lg__native_context || lg__c.frame_open) return 0;
+    lg__native_context = lg__current;
+    if (lg__window_open(title, width, height)) return 1;
+    lg__native_context = NULL;
+    return 0;
+}
+LGDEF int lg_window_begin_frame(void) {
+    if (!lg__native_context || lg__native_context->state.frame_open) return 0;
+    lg_context_set(lg__native_context);
+    return lg__window_begin_frame();
+}
+LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+    lg_context *previous;
+    if (!lg__native_context || !lg__native_context->state.frame_open) return;
+    previous = lg_context_set(lg__native_context);
+    lg__window_end_frame(background_rgba);
+    lg_context_set(previous);
+}
+LGDEF void lg_window_close(void) {
+    lg_context *previous;
+    if (!lg__native_context) return;
+    previous = lg_context_set(lg__native_context);
+    lg__window_close();
+    lg__native_context = NULL;
+    lg_context_set(previous);
+}
 #if defined(_WIN32)
 /* -------- src/window/win32.c */
 /* ---------------------------------------------------------------- Win32 */
@@ -8632,7 +9602,7 @@ static void lg__w32_button(HWND hwnd, int button, int down) {
     if (down) SetCapture(hwnd); else ReleaseCapture();       /* a drag goes on outside the window */
     lg_input_mouse_button(button, down);
 }
-static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     lg__w.idle = 3;
     switch (msg) {
     case WM_CLOSE: lg__w.open = 0; return 0;
@@ -8664,6 +9634,14 @@ static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    lg_context *previous = lg_context_get();
+    LRESULT result;
+    if (lg__native_context) lg_context_set(lg__native_context);
+    result = lg__w32_message(hwnd, msg, wp, lp);
+    lg_context_set(previous);
+    return result;
 }
 static const char *lg__w32_get_clip(void *user) {
     HANDLE h;
@@ -8697,7 +9675,7 @@ static void lg__w32_set_clip(void *user, const char *text) {
         CloseClipboard();
     } else GlobalFree(h);
 }
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     WNDCLASSW wc;
     RECT r;
     DWORD style;
@@ -8738,7 +9716,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__w32.last = GetTickCount();
     return 1;
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
     MSG m;
     DWORD now;
     for (;;) {
@@ -8752,7 +9730,7 @@ LGDEF int lg_window_begin_frame(void) {
     lg__w32.last = now;
     return 1;
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
     BITMAPINFO bi;
     HDC dc = GetDC(lg__w32.hwnd);
     lg__w_draw(background_rgba, 1);
@@ -8764,7 +9742,7 @@ LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     ReleaseDC(lg__w32.hwnd, dc);
     lg__w32_ime();
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
     lg__w32_dnd_close();
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
     if (lg__w32.imm) FreeLibrary(lg__w32.imm);
@@ -9195,20 +10173,26 @@ static id lg__mac_ax_number(float value) {
 static void lg__mac_ax_put(id dict, id key, id value) {
     ((void (*)(id, SEL, id, id))objc_msgSend)(dict, sel_registerName("setObject:forKey:"), value, key);
 }
+static lg__ctx *lg__mac_ax_context(void) {
+    return lg__native_context ? &lg__native_context->state : &lg__c;
+}
 static const lg_access_node *lg__mac_ax_snapshot(int *count) {
-    if (lg__c.frame_open) { *count = lg__c.nax_old; return lg__c.ax_old; }
-    return lg_access_nodes(count);
+    lg__ctx *c = lg__mac_ax_context();
+    if (c->frame_open) { *count = c->nax_old; return c->ax_old; }
+    *count = c->nax;
+    return c->ax;
 }
 static int lg__mac_ax_index(id self) {
     id key = objc_getAssociatedObject(self, &lg__mac_ax_key);
     int count, i;
     unsigned int id_number;
     const lg_access_node *nodes;
-    if (!key || !lg__mac_ax.count || !lg_access_enabled()) return -1;
+    lg__ctx *c = lg__mac_ax_context();
+    if (!key || !lg__mac_ax.count || !c->ax_on) return -1;
     id_number = ((unsigned int (*)(id, SEL))objc_msgSend)(key, sel_registerName("unsignedIntValue"));
     nodes = lg__mac_ax_snapshot(&count);
     if (!count) return -1;
-    i = lg__ax_lookup(nodes, lg__c.ax_map, lg__c.capmap, id_number);
+    i = lg__ax_lookup(nodes, c->ax_map, c->capmap, id_number);
     return i >= 0 && i < count && i < lg__mac_ax.count && lg__mac_ax.rows[i].element == self ? i : -1;
 }
 static const lg_access_node *lg__mac_ax_node(id self) {
@@ -9230,7 +10214,7 @@ static id lg__mac_ax_role(id self, SEL cmd) {
         "AXTextField", "AXTextField", "AXTextArea", "AXComboBox",
         "AXList", "AXRow", "AXMenuBar", "AXMenu", "AXMenuItem", "AXMenuItem",
         "AXMenu", "AXHelpTag", "AXTabGroup", "AXRadioButton", "AXTable", "AXCell", "AXColumn",
-        "AXOutline", "AXRow", "AXDisclosureTriangle", "AXGroup"
+        "AXOutline", "AXRow", "AXDisclosureTriangle", "AXGroup", "AXIncrementor", "AXSplitter"
     };
     const lg_access_node *n = self == lg__mac.view ? NULL : lg__mac_ax_node(self);
     (void)cmd;
@@ -9257,8 +10241,11 @@ static id lg__mac_ax_help(id self, SEL cmd) {
 static int lg__mac_ax_text_node(const lg_access_node *n) {
     return n && (n->role == LG_ROLE_TEXT_FIELD || n->role == LG_ROLE_TEXT_EDITOR || n->role == LG_ROLE_PASSWORD_FIELD);
 }
+static int lg__mac_ax_adjustable(const lg_access_node *n) {
+    return n && (n->role == LG_ROLE_SLIDER || n->role == LG_ROLE_SPIN_BUTTON || n->role == LG_ROLE_SPLITTER);
+}
 static int lg__mac_ax_number_node(const lg_access_node *n) {
-    return n && (n->role == LG_ROLE_SLIDER || n->role == LG_ROLE_PROGRESS);
+    return lg__mac_ax_adjustable(n) || (n && n->role == LG_ROLE_PROGRESS);
 }
 static id lg__mac_ax_value(id self, SEL cmd) {
     const lg_access_node *n = lg__mac_ax_node(self);
@@ -9304,7 +10291,7 @@ static id lg__mac_ax_children(id self, SEL cmd) {
     id children = lg__m(lg__mac_class("NSMutableArray"), "array");
     (void)cmd;
     if (self == lg__mac.view) {
-        if (!lg_access_enabled()) { lg__mac_ax_wake(); return children; }
+        if (!lg__mac_ax_context()->ax_on) { lg__mac_ax_wake(); return children; }
         i = lg__mac_ax.count ? lg__mac_ax.first : -1;
     } else {
         i = lg__mac_ax_index(self);
@@ -9316,7 +10303,7 @@ static id lg__mac_ax_children(id self, SEL cmd) {
 static id lg__mac_ax_focused_element(id self, SEL cmd) {
     (void)cmd;
     if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
-    if (!lg_access_enabled()) { lg__mac_ax_wake(); return self; }
+    if (!lg__mac_ax_context()->ax_on) { lg__mac_ax_wake(); return self; }
     return lg__mac_ax.focus >= 0 ? lg__mac_ax.rows[lg__mac_ax.focus].element : self;
 }
 static id lg__mac_ax_hit(id self, SEL cmd, CGPoint screen) {
@@ -9325,7 +10312,7 @@ static id lg__mac_ax_hit(id self, SEL cmd, CGPoint screen) {
     const lg_access_node *nodes;
     (void)cmd;
     if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
-    if (!lg_access_enabled()) lg__mac_ax_wake();
+    if (!lg__mac_ax_context()->ax_on) lg__mac_ax_wake();
     nodes = lg__mac_ax_snapshot(&count);
     p = ((CGPoint (*)(id, SEL, CGPoint))objc_msgSend)(lg__mac.window, sel_registerName("convertPointFromScreen:"), screen);
     p = lg__mac_view_point(p);
@@ -9355,7 +10342,10 @@ static BOOL lg__mac_ax_expanded(id self, SEL cmd) {
     return n && (n->state & LG_ACCESS_EXPANDED) ? YES : NO;
 }
 static void lg__mac_ax_do(const lg_access_node *n, int action, float value, const char *text) {
+    lg_context *previous = lg_context_get();
+    if (lg__native_context) lg_context_set(lg__native_context);
     lg_access_do(n->id, action, value, text);
+    lg_context_set(previous);
     lg__mac_ax_wake();
 }
 static int lg__mac_ax_actionable(const lg_access_node *n) {
@@ -9366,13 +10356,13 @@ static int lg__mac_ax_can_press(const lg_access_node *n) {
     switch (n->role) {
     case LG_ROLE_BUTTON: case LG_ROLE_TOGGLE_BUTTON: case LG_ROLE_CHECKBOX: case LG_ROLE_RADIO: case LG_ROLE_LINK:
     case LG_ROLE_COMBO_BOX: case LG_ROLE_LIST_ITEM: case LG_ROLE_MENU: case LG_ROLE_MENU_ITEM: case LG_ROLE_CHECK_MENU_ITEM:
-    case LG_ROLE_TAB: case LG_ROLE_TREE_ITEM: case LG_ROLE_EXPANDER: case LG_ROLE_COLUMN_HEADER:
+    case LG_ROLE_TAB: case LG_ROLE_TREE_ITEM: case LG_ROLE_EXPANDER: case LG_ROLE_COLUMN_HEADER: case LG_ROLE_SPIN_BUTTON:
         return 1;
     }
     return 0;
 }
 static int lg__mac_ax_can_set_value(const lg_access_node *n) {
-    return lg__mac_ax_actionable(n) && (n->role == LG_ROLE_SLIDER ||
+    return lg__mac_ax_actionable(n) && (lg__mac_ax_adjustable(n) ||
         (lg__mac_ax_text_node(n) && (n->state & LG_ACCESS_EDITABLE) && !(n->state & LG_ACCESS_READ_ONLY)));
 }
 static void lg__mac_ax_set_focus(id self, SEL cmd, BOOL focus) {
@@ -9390,7 +10380,7 @@ static BOOL lg__mac_ax_press(id self, SEL cmd) {
 static BOOL lg__mac_ax_step(id self, SEL cmd) {
     const lg_access_node *n = lg__mac_ax_node(self);
     float step;
-    if (!lg__mac_ax_actionable(n) || n->role != LG_ROLE_SLIDER) return NO;
+    if (!lg__mac_ax_actionable(n) || !lg__mac_ax_adjustable(n)) return NO;
     step = n->step > 0 ? n->step : (n->max - n->min) / 100;
     if (cmd == sel_registerName("accessibilityPerformDecrement")) step = -step;
     lg__mac_ax_do(n, LG_ACCESS_SET_VALUE, lg__clamp(n->value + step, n->min, n->max), NULL);
@@ -9400,7 +10390,7 @@ static void lg__mac_ax_set_value(id self, SEL cmd, id value) {
     const lg_access_node *n = lg__mac_ax_node(self);
     (void)cmd;
     if (!lg__mac_ax_can_set_value(n)) return;
-    if (n->role == LG_ROLE_SLIDER) {
+    if (lg__mac_ax_adjustable(n)) {
         float v;
         if (!lg__mac_ax_is(value, "NSNumber")) return;
         v = ((float (*)(id, SEL))objc_msgSend)(value, sel_registerName("floatValue"));
@@ -9459,7 +10449,7 @@ static BOOL lg__mac_ax_allowed(id self, SEL cmd, SEL selector) {
     struct objc_super base;
     if (selector == sel_registerName("accessibilityPerformPress")) return lg__mac_ax_can_press(n) ? YES : NO;
     if (selector == sel_registerName("accessibilityPerformIncrement") || selector == sel_registerName("accessibilityPerformDecrement"))
-        return lg__mac_ax_actionable(n) && n->role == LG_ROLE_SLIDER ? YES : NO;
+        return lg__mac_ax_actionable(n) && lg__mac_ax_adjustable(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilityValue:")) return lg__mac_ax_can_set_value(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilityFocused:")) return lg__mac_ax_actionable(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilitySelectedTextRange:"))
@@ -9765,7 +10755,7 @@ static void lg__mac_event(id ev) {
     }
     lg__m1(lg__mac.app, "sendEvent:", ev);
 }
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     Class view_class, delegate_class;
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);
@@ -9773,7 +10763,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__mac_ax_open();
     lg__mac.pool = lg__m(lg__m(lg__mac_class("NSAutoreleasePool"), "alloc"), "init");
     lg__mac.app = lg__m(lg__mac_class("NSApplication"), "sharedApplication");
-    if (!lg__mac.app) { lg_window_close(); return 0; }
+    if (!lg__mac.app) { lg__window_close(); return 0; }
     lg__mi(lg__mac.app, "setActivationPolicy:", 0);         /* an ordinary program with a Dock icon */
     view_class = objc_getClass("LoguiaView");
     if (!view_class) {
@@ -9803,7 +10793,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__mac.window = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         lg__m(lg__mac_class("NSWindow"), "alloc"), sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         CGRectMake(0, 0, width, height), lg__fixed_size ? 7ul : 15ul /* title, close, minimise, resize */, 2ul, NO);
-    if (!lg__mac.window) { lg_window_close(); return 0; }
+    if (!lg__mac.window) { lg__window_close(); return 0; }
     lg__mac.view = lg__m(lg__m((id)view_class, "alloc"), "init");
     lg__mac.delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
     lg__m1(lg__mac.window, "setTitle:", lg__mac_string(title));
@@ -9824,7 +10814,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__w.open = 1;
     return 1;
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
     double now;
     if (!lg__w.open) return 0;
     for (;;) {
@@ -9853,13 +10843,13 @@ LGDEF int lg_window_begin_frame(void) {
     lg__mac.last = now;
     return 1;
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
     lg__w_draw(background_rgba, 0);
     lg__mac_ax_frame();
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
     lg__w.open = 0;
     lg__mac_drag.active = 0;
     lg__mac_drag_mouse_down(NULL);
@@ -11366,7 +12356,7 @@ static void lg__x_close(void) {
 #endif
 /* -------- src/window/unix_open.c */
 /* Wayland when it was asked for and is there, X11 otherwise */
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     memset(&lg__w, 0, sizeof lg__w);
 #ifdef LOGUIA_WAYLAND
     if (lg__wl_open(title, width, height)) return 1;
@@ -11378,7 +12368,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     return 0;
 #endif
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) return lg__wl_begin_frame();
 #endif
@@ -11388,7 +12378,7 @@ LGDEF int lg_window_begin_frame(void) {
     return 0;
 #endif
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) { lg__wl_end_frame(background_rgba); return; }
 #endif
@@ -11398,7 +12388,7 @@ LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     (void)background_rgba;
 #endif
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
 #ifdef LOGUIA_WAYLAND
     lg__wl_close();
 #endif
@@ -11415,10 +12405,7 @@ LGDEF void lg_window_close(void) {
 #endif
 #endif /* LOGUIA_WINDOW */
 
-#endif /* LOGUIA_IMPLEMENTATION */
-
-#if ((defined(LOGUIA_IMPLEMENTATION) && defined(LOGUIA_LUA)) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DONE)
-#define LOGUIA_LUA_DONE
+#ifdef LOGUIA_LUA
 /* -------- src/modules/lua.c */
 /* LOGUIA_LUA: sandboxed painters and immediate-mode Lua applications. */
 #ifdef __cplusplus
@@ -11879,8 +12866,14 @@ LGDEF lua_State *lg_lua_open_app(size_t memory_limit) { return lg__lua_open(memo
 
 LGDEF void lg_lua_close(lua_State *L) {
     lg__lua_extra *x;
+    lg_context *ctx;
     if (!L) return;
-    if (lg__c.painter == lg_lua_painter && lg__c.painter_user == L) lg_set_painter(NULL, NULL);
+    for (ctx = &lg__default_context; ctx; ctx = ctx->next) {
+        if (ctx->state.painter == lg_lua_painter && ctx->state.painter_user == L) {
+            ctx->state.painter = NULL;
+            ctx->state.painter_user = NULL;
+        }
+    }
     x = lg__lua_x(L);
     lua_close(L);
     free(x);
@@ -12016,3 +13009,5 @@ LGDEF int lg_lua_painter(void *user, const lg_part_state *p) {
     return drawn;
 }
 #endif
+
+#endif /* LOGUIA_IMPLEMENTATION */

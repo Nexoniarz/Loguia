@@ -542,7 +542,7 @@ static unsigned int lg__at_role(int obj) {
     case LG_ROLE_TOOLTIP: return 64;         case LG_ROLE_TAB_LIST: return 38;    case LG_ROLE_TAB: return 37;
     case LG_ROLE_TABLE: return 55;           case LG_ROLE_CELL: return 56;        case LG_ROLE_COLUMN_HEADER: return 57;
     case LG_ROLE_TREE: return 65;            case LG_ROLE_TREE_ITEM: return 91;   case LG_ROLE_EXPANDER: return 62;
-    case LG_ROLE_DOCUMENT: return 82;
+    case LG_ROLE_DOCUMENT: return 82;        case LG_ROLE_SPIN_BUTTON: return 52; case LG_ROLE_SPLITTER: return 53;
     default: return 39;
     }
 }
@@ -554,6 +554,7 @@ static const char *lg__at_role_name(unsigned int role) {
     case 35: return "menu item";      case 37: return "page tab";         case 38: return "page tab list"; case 39: return "panel";
     case 40: return "password text";  case 41: return "popup menu";       case 42: return "progress bar";  case 43: return "push button";
     case 44: return "radio button";   case 49: return "scroll pane";      case 50: return "separator";     case 51: return "slider";
+    case 52: return "spin button";    case 53: return "split pane";
     case 54: return "status bar";     case 55: return "table";            case 56: return "table cell";    case 57: return "table column header";
     case 61: return "text";           case 62: return "toggle button";    case 63: return "tool bar";      case 64: return "tool tip";
     case 65: return "tree";           case 75: return "application";      case 79: return "entry";         case 82: return "document frame";
@@ -564,6 +565,10 @@ static const char *lg__at_role_name(unsigned int role) {
 static int lg__at_is_text(const lg_access_node *a) {
     return a && (a->role == LG_ROLE_TEXT_FIELD || a->role == LG_ROLE_PASSWORD_FIELD || a->role == LG_ROLE_TEXT_EDITOR ||
                  a->role == LG_ROLE_LABEL || a->role == LG_ROLE_HEADING || a->role == LG_ROLE_LINK || a->role == LG_ROLE_STATUS);
+}
+static int lg__at_has_value(const lg_access_node *a) {
+    return a && (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS ||
+                 a->role == LG_ROLE_SPIN_BUTTON || a->role == LG_ROLE_SPLITTER);
 }
 static const char *lg__at_text(const lg_access_node *a) {      /* what the Text interface reads */
     if (!a) return "";
@@ -828,7 +833,7 @@ static void lg__at_method(const lg__dmsg *m) {
             if (obj == LG__AT_APP) lg__dw_s(w, "org.a11y.atspi.Application");
             else lg__dw_s(w, "org.a11y.atspi.Component");
             if (lg__at_acts(a)) lg__dw_s(w, "org.a11y.atspi.Action");
-            if (a && (a->role == LG_ROLE_SLIDER || a->role == LG_ROLE_PROGRESS)) lg__dw_s(w, "org.a11y.atspi.Value");
+            if (lg__at_has_value(a)) lg__dw_s(w, "org.a11y.atspi.Value");
             if (lg__at_is_text(a)) lg__dw_s(w, "org.a11y.atspi.Text");
             if (a && (a->state & LG_ACCESS_EDITABLE)) lg__dw_s(w, "org.a11y.atspi.EditableText");
             lg__dw_array_end(w, at, start);
@@ -1196,7 +1201,7 @@ LGDEF void lg_atspi_frame(void) {
         if (!b) continue;
         if (ch & LG_ACCESS_NAME_CHANGED) lg__at_object(i, "PropertyChange", "accessible-name", 0, 0, LG__AT_V_STR, 0, lg__at_name(i), 0);
         if (ch & LG_ACCESS_DESCRIPTION_CHANGED) lg__at_object(i, "PropertyChange", "accessible-description", 0, 0, LG__AT_V_STR, 0, a[i].description, 0);
-        if ((ch & LG_ACCESS_VALUE_CHANGED) && (a[i].role == LG_ROLE_SLIDER || a[i].role == LG_ROLE_PROGRESS))
+        if ((ch & LG_ACCESS_VALUE_CHANGED) && lg__at_has_value(&a[i]))
             lg__at_object(i, "PropertyChange", "accessible-value", 0, 0, LG__AT_V_DOUBLE, 0, 0, a[i].value);
         if (lg__at_is_text(&a[i]) && ((ch & LG_ACCESS_TEXT_CHANGED) || ((ch & LG_ACCESS_NAME_CHANGED) && lg__at_text(&a[i]) == a[i].name)))
             lg__at_text_events(i, lg__at_text(b), lg__at_text(&a[i]));

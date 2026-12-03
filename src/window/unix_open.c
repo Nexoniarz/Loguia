@@ -1,5 +1,5 @@
 /* Wayland when it was asked for and is there, X11 otherwise */
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     memset(&lg__w, 0, sizeof lg__w);
 #ifdef LOGUIA_WAYLAND
     if (lg__wl_open(title, width, height)) return 1;
@@ -11,7 +11,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     return 0;
 #endif
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) return lg__wl_begin_frame();
 #endif
@@ -21,7 +21,7 @@ LGDEF int lg_window_begin_frame(void) {
     return 0;
 #endif
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) { lg__wl_end_frame(background_rgba); return; }
 #endif
@@ -31,7 +31,7 @@ LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     (void)background_rgba;
 #endif
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
 #ifdef LOGUIA_WAYLAND
     lg__wl_close();
 #endif

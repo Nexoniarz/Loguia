@@ -31,6 +31,9 @@
 #ifndef LOGUIA_MAX_COLUMNS
 #define LOGUIA_MAX_COLUMNS 16
 #endif
+#ifndef LOGUIA_MAX_LAYOUTS
+#define LOGUIA_MAX_LAYOUTS 8
+#endif
 #ifndef LOGUIA_MAX_DOCKS
 #define LOGUIA_MAX_DOCKS 32
 #endif

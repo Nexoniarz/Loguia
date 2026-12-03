@@ -457,8 +457,14 @@ LGDEF lua_State *lg_lua_open_app(size_t memory_limit) { return lg__lua_open(memo
 
 LGDEF void lg_lua_close(lua_State *L) {
     lg__lua_extra *x;
+    lg_context *ctx;
     if (!L) return;
-    if (lg__c.painter == lg_lua_painter && lg__c.painter_user == L) lg_set_painter(NULL, NULL);
+    for (ctx = &lg__default_context; ctx; ctx = ctx->next) {
+        if (ctx->state.painter == lg_lua_painter && ctx->state.painter_user == L) {
+            ctx->state.painter = NULL;
+            ctx->state.painter_user = NULL;
+        }
+    }
     x = lg__lua_x(L);
     lua_close(L);
     free(x);

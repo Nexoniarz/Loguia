@@ -6,7 +6,7 @@ static uint64_t lg__frame_serial;       /* keeps counting if lg_init starts over
 #endif
 
 LGDEF void lg_init(void) {
-    memset(&lg__c, 0, sizeof lg__c);
+    lg_shutdown();
     lg__c.pixel_scale = 1;
     lg__c.docks[0].kind = LG__D_HOLE;
     lg__c.docks[0].parent = -1;
@@ -23,6 +23,48 @@ LGDEF void lg_shutdown(void) {
     lg__ax_free();
     lg__drag_clear();
     memset(&lg__c, 0, sizeof lg__c);
+#ifdef LOGUIA_GLFW
+    lg__current->glfw_window = NULL;
+#endif
+}
+
+LGDEF lg_context *lg_context_get(void) { return lg__current; }
+LGDEF lg_context *lg_context_set(lg_context *ctx) {
+    lg_context *previous = lg__current;
+    lg__current = ctx ? ctx : &lg__default_context;
+    return previous;
+}
+LGDEF lg_context *lg_context_create(void) {
+    lg_context *ctx = (lg_context *)LOGUIA_MALLOC(sizeof *ctx), *previous;
+    if (!ctx) return NULL;
+    memset(ctx, 0, sizeof *ctx);
+    previous = lg_context_set(ctx);
+    lg_init();
+    lg_context_set(previous);
+#ifndef LOGUIA_NO_DEFAULT_FONT
+    if (!ctx->state.font.pixels) { LOGUIA_FREE(ctx); return NULL; }
+#endif
+    ctx->next = lg__default_context.next;
+    lg__default_context.next = ctx;
+    return ctx;
+}
+LGDEF int lg_context_destroy(lg_context *ctx) {
+    lg_context **link, *previous;
+    if (!ctx || ctx == &lg__default_context || ctx->state.frame_open) return 0;
+#ifdef LOGUIA_WINDOW
+    if (ctx == lg__native_context) return 0;
+#endif
+#ifdef LOGUIA_GL
+    if (ctx->gl_font) return 0;
+#endif
+    for (link = &lg__default_context.next; *link && *link != ctx; link = &(*link)->next) ;
+    if (!*link) return 0;
+    *link = ctx->next;
+    previous = lg_context_set(ctx);
+    lg_shutdown();
+    lg_context_set(previous == ctx ? NULL : previous);
+    LOGUIA_FREE(ctx);
+    return 1;
 }
 
 LGDEF void lg_input_mouse_pos(float x, float y) { lg__c.mx = x; lg__c.my = y; }
@@ -124,6 +166,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     }
     c->pdepth = 0;
     c->table.on = 0;
+    c->nlayouts = 0;
     lg__dock_splits();
     /* keyboard navigation: which way to go this frame */
     c->nav_first = c->nav_last = 0;
@@ -143,6 +186,7 @@ LGDEF void lg_end_frame(void) {
     lg__ctx *c = &lg__c;
     int i, j;
     LOGUIA_ASSERT(!c->box && "lg_begin without lg_end");
+    LOGUIA_ASSERT(!c->nlayouts && "lg_layout_begin without lg_layout_end");
     c->frame_open = 0;
     /* windows draw in their stacking order; inside one window the order stays as it was made */
     for (i = 1; i < c->ncmd; i++) {

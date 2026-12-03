@@ -500,7 +500,7 @@ static void lg__w32_button(HWND hwnd, int button, int down) {
     if (down) SetCapture(hwnd); else ReleaseCapture();       /* a drag goes on outside the window */
     lg_input_mouse_button(button, down);
 }
-static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     lg__w.idle = 3;
     switch (msg) {
     case WM_CLOSE: lg__w.open = 0; return 0;
@@ -532,6 +532,14 @@ static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+static LRESULT CALLBACK lg__w32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    lg_context *previous = lg_context_get();
+    LRESULT result;
+    if (lg__native_context) lg_context_set(lg__native_context);
+    result = lg__w32_message(hwnd, msg, wp, lp);
+    lg_context_set(previous);
+    return result;
 }
 static const char *lg__w32_get_clip(void *user) {
     HANDLE h;
@@ -565,7 +573,7 @@ static void lg__w32_set_clip(void *user, const char *text) {
         CloseClipboard();
     } else GlobalFree(h);
 }
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     WNDCLASSW wc;
     RECT r;
     DWORD style;
@@ -606,7 +614,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__w32.last = GetTickCount();
     return 1;
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
     MSG m;
     DWORD now;
     for (;;) {
@@ -620,7 +628,7 @@ LGDEF int lg_window_begin_frame(void) {
     lg__w32.last = now;
     return 1;
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
     BITMAPINFO bi;
     HDC dc = GetDC(lg__w32.hwnd);
     lg__w_draw(background_rgba, 1);
@@ -632,7 +640,7 @@ LGDEF void lg_window_end_frame(unsigned int background_rgba) {
     ReleaseDC(lg__w32.hwnd, dc);
     lg__w32_ime();
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
     lg__w32_dnd_close();
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
     if (lg__w32.imm) FreeLibrary(lg__w32.imm);

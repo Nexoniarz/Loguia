@@ -171,10 +171,24 @@ static void dragging(void) {
 }
 
 int main(void) {
+    lg_context *other;
     if (!lg_window_open("Loguia Cocoa checks", 420, 300)) return 1;
     lg__mac_ax.force = 1;
     lg__mac_ax_prepare();
     frame();
+    other = lg_context_create();
+    CHECK(other);
+    if (other) {
+        lg_context *previous = lg_context_set(other);
+        id button = child(child(lg__mac.view, "Cocoa checks"), "Action");
+        CHECK(button && lg__mb(button, "accessibilityPerformPress"));
+        CHECK(!lg_access_waiting());
+        lg_context_set(previous);
+        frame();
+        CHECK(clicks == 1);
+        clicks = 0;
+        CHECK(lg_context_destroy(other));
+    }
     accessibility();
     dragging();
     lg_window_close();

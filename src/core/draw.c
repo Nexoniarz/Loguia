@@ -485,6 +485,38 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
     }
     return value;
 }
+LGDEF float lg_ease(float progress, int curve) {
+    float t = lg__clamp(progress, 0, 1), a = 1 - t;
+    switch (curve) {
+    case LG_EASE_IN: return t * t * t;
+    case LG_EASE_OUT: return 1 - a * a * a;
+    case LG_EASE_IN_OUT: return t * t * (3 - 2 * t);
+    default: return t;
+    }
+}
+LGDEF float lg_animate(lg_animation *a, float target, float seconds, int curve) {
+    double now = lg_time();
+    float progress, value;
+    if (!a) return target;
+    if (!a->initialized || !(seconds > 0) || lg_reduced_motion() || now < a->when) {
+        a->initialized = 1;
+        a->when = now;
+        a->start = a->target = target;
+        a->duration = 0;
+        return target;
+    }
+    progress = a->duration > 0 ? (float)((now - a->when) / a->duration) : 1;
+    value = progress >= 1 ? a->target : a->start + (a->target - a->start) * lg_ease(progress, a->curve);
+    if (target != a->target) {
+        a->when = now;
+        a->start = value;
+        a->target = target;
+        a->duration = seconds;
+        a->curve = curve;
+    }
+    if (value != a->target) lg_request_frame();
+    return value;
+}
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }
 LGDEF int lg_mouse_released(int button) { return button >= 0 && button < 3 && lg__c.mreleased[button]; }
 LGDEF int lg_mouse_down(int button) { return button >= 0 && button < 3 && lg__c.mdown[button]; }

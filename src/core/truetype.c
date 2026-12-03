@@ -1,5 +1,9 @@
 /* ---------------------------------------------------------------- fonts from TrueType and OpenType files */
 
+#ifdef LOGUIA_SHAPING
+#include <hb.h>
+#endif
+
 /* a piece of the file, and a place in it; reading past its end gives zeros */
 typedef struct { const unsigned char *p; int n, at; } lg__rd;
 
@@ -27,6 +31,9 @@ typedef struct lg__tt {
     unsigned char *pixels_own;
     float *acc;                     /* the rasteriser's work area */
     int acc_cap;
+#ifdef LOGUIA_SHAPING
+    hb_font_t *shaper;
+#endif
 } lg__tt;
 
 static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return at + 2 <= (unsigned int)f->size ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
@@ -518,16 +525,23 @@ static int lg__tt_grow(lg__tt *f) {
 /* A character drawn at another size than the font's (style.font_scale) is kept as its own glyph:
    its key is the character with the size above it, in eighths (LG__ZOOM_SHIFT). */
 #define LG__ZOOM_SHIFT 21
+#define LG__GLYPH_ID (1u << 30)
 static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     lg__path p;
     lg_glyph g;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
-    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = key >> LG__ZOOM_SHIFT;
+    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 255u;
     float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
-    for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;      /* this font, or the ones behind it */
-    if (!gid || !src || f->full) return 0;
+    if (key & LG__GLYPH_ID) {
+        if (cp >= (unsigned int)f->glyphs_total) return 0;
+        gid = (int)cp;
+    } else {
+        for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;
+        if (!gid || !src) return 0;
+    }
+    if (f->full) return 0;
     memset(&p, 0, sizeof p);
     memset(&g, 0, sizeof g);
     p.k = f->pixels * f->scale * zoom / (float)src->units;
@@ -542,7 +556,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     if (p.n) {
         x0 = lg__floor(x0); y0 = lg__floor(y0);
         w = (int)-lg__floor(-x1) - (int)x0; h = (int)-lg__floor(-y1) - (int)y0;
-        if (w > 1000 || h > 1000) w = h = 0;
+        if (w + 2 > f->font.width || h > 1000) w = h = 0;
     }
     if (w > 0 && h > 0) {
         int stride = w + 2, y, x;
@@ -572,7 +586,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
         if (h + 2 > f->row_h) f->row_h = h + 2;
     }
     LOGUIA_FREE(p.seg);
-    while (lo < hi) { int mid = (lo + hi) / 2; if (f->glyphs[mid].cp < cp) lo = mid + 1; else hi = mid; }     /* the list stays sorted */
+    while (lo < hi) { int mid = (lo + hi) / 2; if (f->glyphs[mid].cp < key) lo = mid + 1; else hi = mid; }
     if (f->count == f->cap) { f->cap = f->cap * 2 + 128; f->glyphs = (lg_glyph *)LOGUIA_REALLOC(f->glyphs, (size_t)f->cap * sizeof *f->glyphs); }
     memmove(f->glyphs + lo + 1, f->glyphs + lo, (size_t)(f->count - lo) * sizeof *f->glyphs);
     f->glyphs[lo] = g;
@@ -669,14 +683,21 @@ LGDEF void lg_font_fallback(lg_font *font, lg_font *other) {
 }
 LGDEF void lg_font_free(lg_font *font) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
+    lg_context *ctx, *previous = lg__current;
     if (!f) return;
-    if (lg__c.font.source == f) {       /* it was in use: back to the built-in one */
+    for (ctx = &lg__default_context; ctx; ctx = ctx->next) {
+        if (ctx->state.font.source != f) continue;
+        lg__current = ctx;
 #ifndef LOGUIA_NO_DEFAULT_FONT
         lg__default_font(lg__c.pixel_scale >= 1.25f);
 #else
         memset(&lg__c.font, 0, sizeof lg__c.font);
 #endif
     }
+    lg__current = previous;
+#ifdef LOGUIA_SHAPING
+    if (f->shaper) hb_font_destroy(f->shaper);
+#endif
     LOGUIA_FREE(f->pixels_own); LOGUIA_FREE(f->glyphs); LOGUIA_FREE(f->acc); LOGUIA_FREE(f->own_data);
     LOGUIA_FREE(f);
 }

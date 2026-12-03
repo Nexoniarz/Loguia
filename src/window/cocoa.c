@@ -144,7 +144,7 @@ static void lg__mac_event(id ev) {
     }
     lg__m1(lg__mac.app, "sendEvent:", ev);
 }
-LGDEF int lg_window_open(const char *title, int width, int height) {
+static int lg__window_open(const char *title, int width, int height) {
     Class view_class, delegate_class;
     memset(&lg__w, 0, sizeof lg__w);
     memset(&lg__mac, 0, sizeof lg__mac);
@@ -152,7 +152,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__mac_ax_open();
     lg__mac.pool = lg__m(lg__m(lg__mac_class("NSAutoreleasePool"), "alloc"), "init");
     lg__mac.app = lg__m(lg__mac_class("NSApplication"), "sharedApplication");
-    if (!lg__mac.app) { lg_window_close(); return 0; }
+    if (!lg__mac.app) { lg__window_close(); return 0; }
     lg__mi(lg__mac.app, "setActivationPolicy:", 0);         /* an ordinary program with a Dock icon */
     view_class = objc_getClass("LoguiaView");
     if (!view_class) {
@@ -182,7 +182,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__mac.window = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         lg__m(lg__mac_class("NSWindow"), "alloc"), sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         CGRectMake(0, 0, width, height), lg__fixed_size ? 7ul : 15ul /* title, close, minimise, resize */, 2ul, NO);
-    if (!lg__mac.window) { lg_window_close(); return 0; }
+    if (!lg__mac.window) { lg__window_close(); return 0; }
     lg__mac.view = lg__m(lg__m((id)view_class, "alloc"), "init");
     lg__mac.delegate = lg__m(lg__m(lg__mac_class("LoguiaDelegate"), "alloc"), "init");
     lg__m1(lg__mac.window, "setTitle:", lg__mac_string(title));
@@ -203,7 +203,7 @@ LGDEF int lg_window_open(const char *title, int width, int height) {
     lg__w.open = 1;
     return 1;
 }
-LGDEF int lg_window_begin_frame(void) {
+static int lg__window_begin_frame(void) {
     double now;
     if (!lg__w.open) return 0;
     for (;;) {
@@ -232,13 +232,13 @@ LGDEF int lg_window_begin_frame(void) {
     lg__mac.last = now;
     return 1;
 }
-LGDEF void lg_window_end_frame(unsigned int background_rgba) {
+static void lg__window_end_frame(unsigned int background_rgba) {
     lg__w_draw(background_rgba, 0);
     lg__mac_ax_frame();
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
-LGDEF void lg_window_close(void) {
+static void lg__window_close(void) {
     lg__w.open = 0;
     lg__mac_drag.active = 0;
     lg__mac_drag_mouse_down(NULL);

@@ -28,6 +28,7 @@
 
    OPTIONAL MODULES (define next to LOGUIA_IMPLEMENTATION)
        LOGUIA_GL        lg_gl_*     draws with OpenGL 1.1 (any compatibility / legacy context)
+       LOGUIA_GL3       lg_gl3_*    draws with OpenGL 3.3 core or OpenGL ES 3.0
        LOGUIA_GLFW      lg_glfw_*   input and timing from a GLFW window
                                     (Linux and BSD on X11 or Wayland, macOS, Windows)
        LOGUIA_SOFTWARE  lg_soft_*   draws into a plain RGBA pixel buffer, no GPU needed
@@ -39,6 +40,7 @@
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
        LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
        LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
+       LOGUIA_SHAPING   HarfBuzz and FriBidi for shaped labels and drawing
 
    ACCESSIBILITY
        Every frame Loguia also builds a description of the interface: what each widget is (a
@@ -66,7 +68,8 @@
        LOGUIA_STATE_SLOTS            remembered open/closed tree nodes (default 1024, power of two)
        LOGUIA_ID_STACK, LOGUIA_CLIP_STACK                nesting depth (default 32)
        LOGUIA_MAX_POPUPS             popups open inside each other (default 4)
-       LOGUIA_MAX_COLUMNS            columns in a table (default 16)
+       LOGUIA_MAX_COLUMNS            columns in a table or tracks in a layout (default 16)
+       LOGUIA_MAX_LAYOUTS            nested layouts (default 8)
        LOGUIA_MAX_DOCKS              pieces the screen can be split into by docked windows (default 32)
        LOGUIA_UNDO_LEVELS            steps Ctrl+Z can take back in a text field (default 64)
        LOGUIA_GL_HEADER              the OpenGL header to include, e.g. <glad/gl.h>
@@ -122,7 +125,7 @@ extern "C" {
 #endif
 #endif /* LOGUIA_H */
 
-#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DECLARED)
+#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA)) && !defined(LOGUIA_LUA_DECLARED)
 #define LOGUIA_LUA_DECLARED
 #include "header/lua.h"
 #endif
@@ -153,6 +156,7 @@ extern "C" {
 #include "core/widgets.c"
 #include "core/drag.c"
 #include "core/edit.c"
+#include "core/controls.c"
 #include "core/dock_text.c"
 
 #ifdef LOGUIA_SOFTWARE
@@ -160,6 +164,9 @@ extern "C" {
 #endif
 #ifdef LOGUIA_GL
 #include "modules/gl.c"
+#endif
+#ifdef LOGUIA_GL3
+#include "modules/gl3.c"
 #endif
 #ifdef LOGUIA_GLFW
 #include "modules/glfw.c"
@@ -169,6 +176,9 @@ extern "C" {
 #endif
 #ifdef LOGUIA_RETAINED
 #include "modules/retained.c"
+#endif
+#ifdef LOGUIA_SHAPING
+#include "modules/shaping.c"
 #endif
 
 #ifdef LOGUIA_WINDOW
@@ -192,9 +202,8 @@ extern "C" {
 #endif
 #endif /* LOGUIA_WINDOW */
 
-#endif /* LOGUIA_IMPLEMENTATION */
-
-#if ((defined(LOGUIA_IMPLEMENTATION) && defined(LOGUIA_LUA)) || defined(LOGUIA_LUA_IMPLEMENTATION)) && !defined(LOGUIA_LUA_DONE)
-#define LOGUIA_LUA_DONE
+#ifdef LOGUIA_LUA
 #include "modules/lua.c"
 #endif
+
+#endif /* LOGUIA_IMPLEMENTATION */

@@ -11,6 +11,9 @@
 #ifdef LOGUIA_TEST_LUA
 #define LOGUIA_LUA
 #endif
+#ifdef LOGUIA_TEST_SHAPING
+#define LOGUIA_SHAPING
+#endif
 #include "../loguia.h"
 #include "../styles/soft.h"
 #include "../styles/classic.h"
@@ -972,6 +975,153 @@ static int inside(int i, const char *name, int role) {    /* node i is somewhere
     return 0;
 }
 
+static void contexts(void) {
+    lg_context *original = lg_context_get(), *a = lg_context_create(), *b = lg_context_create();
+    const lg_draw_list *draw;
+    CHECK(a && b && lg_context_get() == original);
+    if (!a || !b) { lg_context_destroy(a); lg_context_destroy(b); return; }
+    lg_context_set(a);
+    lg_access_enable(1);
+    lg_set_reduced_motion(1);
+    lg_input_key(LG_KEY_A, 1);
+    lg_begin_frame(320, 240, 0.125f);
+    lg_begin("Same name", 0, 0, 320, 240, LG_WINDOW_FILL);
+    lg_text("Context A");
+    lg_end();
+    CHECK(!lg_context_destroy(a));
+    lg_context_set(b);
+    CHECK(!lg_key_down(LG_KEY_A) && !lg_access_enabled() && !lg_reduced_motion());
+    lg_begin_frame(640, 480, 0.25f);
+    lg_begin("Same name", 0, 0, 640, 480, LG_WINDOW_FILL);
+    lg_text("Context B");
+    lg_end();
+    lg_end_frame();
+    draw = lg_get_draw_list();
+    CHECK(lg_time() == 0.25 && draw->vertex_count > 0);
+    lg_context_set(a);
+    lg_end_frame();
+    CHECK(lg_time() == 0.125 && lg_key_down(LG_KEY_A) && lg_reduced_motion());
+    CHECK(node("Context A", LG_ROLE_LABEL) >= 0);
+    CHECK(lg_get_draw_list() != draw && lg_get_draw_list()->vertices != draw->vertices);
+    CHECK(lg_context_destroy(a) && lg_context_get() == original);
+    CHECK(lg_context_destroy(b));
+}
+
+static int new_radio, new_toggle, new_spin, new_selected = -1, new_rows, new_first;
+static float new_split = 60;
+static const char *new_row(int row, void *user) {
+    static char name[32];
+    (void)user;
+    if (!new_rows++) new_first = row;
+    snprintf(name, sizeof name, "Row %d", row);
+    return name;
+}
+static void controls_frame(void) {
+    static const float tracks[] = {75, 0, -2};
+    lg_begin_frame(W, H, 1.0f / 60);
+    lg_begin("More controls", 30, 20, 550, 630, LG_WINDOW_NO_SCROLL);
+    lg_begin_toolbar("Tools");
+    lg_toolbar_button("Add");
+    lg_toolbar_separator();
+    lg_toolbar_button("Remove");
+    lg_end_toolbar();
+    if (lg_layout_begin("columns", LG_HORIZONTAL, 0, 80, 3, tracks, 8)) {
+        if (lg_layout_next()) lg_radio("First", &new_radio, 0);
+        if (lg_layout_next()) lg_radio("Second", &new_radio, 1);
+        if (lg_layout_next()) lg_toggle("Switch", &new_toggle);
+        CHECK(!lg_layout_next());
+        lg_layout_end();
+    }
+    lg_spin_int("Integer", &new_spin, -20, 20, 2);
+    {
+        lg_rect area = {0, 0, 350, 24}, a, b;
+        lg_reserve(area.w, area.h, &area.x, &area.y);
+        lg_splitter("Divider", area, LG_HORIZONTAL, &new_split, 30, 40, &a, &b);
+        CHECK(a.w == new_split && b.w >= 40 && a.w + b.w + 6 == area.w);
+    }
+    new_rows = 0;
+    lg_list_view("Rows", 100000, &new_selected, new_row, NULL, 400, 180);
+    lg_end();
+    lg_end_frame();
+    CHECK(new_rows > 0 && new_rows < 20);
+}
+static void new_controls(void) {
+    lg_rect area = {10, 20, 290, 40}, cells[3];
+    float tracks[3] = {60, 0, -2};
+    const lg_access_node *a;
+    lg_animation animation;
+    memset(&animation, 0, sizeof animation);
+    CHECK(lg_layout_split(area, LG_HORIZONTAL, 3, tracks, 10, cells));
+    CHECK(cells[0].w == 60 && cells[1].w == 70 && cells[2].w == 140 && cells[2].x == 160);
+    CHECK(!lg_layout_split(area, -1, 3, tracks, 0, cells));
+    lg_shutdown();
+    lg_init();
+    lg_access_enable(1);
+    controls_frame();
+    CHECK(inside(node("Remove", LG_ROLE_BUTTON), "Tools", LG_ROLE_TOOLBAR));
+    a = at(node("Second", LG_ROLE_RADIO));
+    if (a) lg_access_do(a->id, LG_ACCESS_PRESS, 0, 0);
+    a = at(node("Switch", LG_ROLE_TOGGLE_BUTTON));
+    if (a) lg_access_do(a->id, LG_ACCESS_PRESS, 0, 0);
+    a = at(node("Integer", LG_ROLE_SPIN_BUTTON));
+    if (a) lg_access_do(a->id, LG_ACCESS_SET_VALUE, 15, 0);
+    a = at(node("Divider", LG_ROLE_SPLITTER));
+    if (a) lg_access_do(a->id, LG_ACCESS_SET_VALUE, 112, 0);
+    a = at(node("Row 2", LG_ROLE_LIST_ITEM));
+    if (a) lg_access_do(a->id, LG_ACCESS_PRESS, 0, 0);
+    controls_frame();
+    CHECK(new_radio == 1 && new_toggle == 1 && new_spin == 15 && new_split == 112 && new_selected == 2);
+    a = at(node("Integer", LG_ROLE_SPIN_BUTTON));
+    if (a) lg_access_do(a->id, LG_ACCESS_PRESS, 0, 0);
+    controls_frame();
+    lg_input_char('7');
+    controls_frame();
+    lg_input_key(LG_KEY_ENTER, 1);
+    controls_frame();
+    lg_input_key(LG_KEY_ENTER, 0);
+    CHECK(new_spin == 7);
+    a = at(node("Rows", LG_ROLE_LIST));
+    if (a) lg_input_mouse_pos(a->x + 20, a->y + 20);
+    lg_input_scroll(0, -30);
+    controls_frame(); controls_frame();
+    CHECK(new_first > 5);
+    lg_begin_frame(100, 100, 0.25f);
+    CHECK(lg_animate(&animation, 0, 1, LG_EASE_LINEAR) == 0);
+    CHECK(lg_animate(&animation, 1, 1, LG_EASE_LINEAR) == 0);
+    lg_end_frame();
+    lg_begin_frame(100, 100, 0.25f);
+    CHECK(lg_animate(&animation, 1, 1, LG_EASE_LINEAR) == 0.25f && lg_wants_frame());
+    lg_set_reduced_motion(1);
+    CHECK(lg_animate(&animation, 1, 1, LG_EASE_LINEAR) == 1);
+    lg_set_reduced_motion(0);
+    lg_end_frame();
+    lg_access_enable(0);
+}
+
+#ifdef LOGUIA_TEST_SHAPING
+static void shaping(const char *path) {
+    static const char arabic[] = "\xD9\x84\xD8\xA7";    /* lam and alef form one glyph in DejaVu Sans */
+    lg_font *font = path ? lg_font_load_file(path, 24) : NULL;
+    CHECK(font);
+    if (!font) return;
+    lg_set_font(font);
+    lg_begin_frame(300, 100, 1.0f / 60);
+    CHECK(lg_shaped_text_width(arabic, LG_TEXT_AUTO) > 0);
+    lg_draw_shaped_text(10, 10, arabic, LG_TEXT_RTL, 0xFFFFFFFF);
+    lg_end_frame();
+    CHECK(lg_get_draw_list()->vertex_count == 4);
+    lg_get_style()->font_scale = 1.5f;
+    lg_begin_frame(300, 100, 1.0f / 60);
+    lg_draw_shaped_text(10, 10, "abc (\xD7\x90\xD7\x91) 123", LG_TEXT_AUTO, 0xFFFFFFFF);
+    lg_draw_shaped_text(10, 50, arabic, LG_TEXT_RTL, 0xFFFFFFFF);
+    lg_end_frame();
+    CHECK(lg_get_draw_list()->vertex_count > 20);
+    lg_shutdown();
+    lg_font_free(font);
+    lg_init();
+}
+#endif
+
 static lg_node_desc retained_desc(lg_node_kind kind, const char *label) {
     lg_node_desc desc;
     memset(&desc, 0, sizeof desc);
@@ -1660,6 +1810,11 @@ int main(int argc, char **argv) {
     lua_app();
 #endif
     retained();
+    contexts();
+    new_controls();
+#ifdef LOGUIA_TEST_SHAPING
+    shaping(argc > 2 ? argv[2] : NULL);
+#endif
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }

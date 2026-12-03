@@ -1,4 +1,4 @@
-typedef struct { float x, y, w, h; } lg__rect;
+typedef lg_rect lg__rect;
 
 typedef struct {
     float x0, x1;                   /* left and right edge of the contents */
@@ -12,6 +12,8 @@ typedef struct lg__box {            /* a window or a panel */
     unsigned int id;
     lg__rect rect, inner;
     float scroll, content_w, content_h, pad;
+    float row_height;
+    int row_count;
     int z, flags, last_frame, is_window, is_popup, has_bar;
     int placed;                     /* it has been given its first position */
     int back;                       /* stays behind floating windows: 1 fills the screen, 2 docked or the main menu bar */
@@ -50,6 +52,13 @@ typedef struct {
     float colx[LOGUIA_MAX_COLUMNS + 1];
     unsigned int id;
 } lg__table;
+
+typedef struct {
+    lg__box *box;
+    lg__layout parent;
+    lg_rect cells[LOGUIA_MAX_COLUMNS];
+    int count, index, active;
+} lg__layout_frame;
 
 typedef struct {
     lg_style style;
@@ -93,6 +102,8 @@ typedef struct {
     void *painter_user;
     lg__saved saved[LOGUIA_MAX_POPUPS];
     lg__table table;
+    lg__layout_frame layouts[LOGUIA_MAX_LAYOUTS];
+    int nlayouts;
     struct {                        /* drag and drop */
         int on;                     /* 1: a drag from here, 2: one from another program over us */
         int out;                    /* the drag from here went to other programs: their window code carries it */
@@ -191,7 +202,25 @@ typedef struct {
     int ax_said, ax_urgent;
 } lg__ctx;
 
-static lg__ctx lg__c;
+struct lg_context {
+    lg__ctx state;
+    struct lg_context *next;
+#ifdef LOGUIA_GL
+    unsigned int gl_font, gl_version;
+    const unsigned char *gl_pixels;
+#endif
+#ifdef LOGUIA_GLFW
+    struct GLFWwindow *glfw_window;
+    double glfw_time;
+    float glfw_mouse;
+#endif
+};
+static lg_context lg__default_context;
+static lg_context *lg__current = &lg__default_context;
+#ifdef LOGUIA_WINDOW
+static lg_context *lg__native_context;
+#endif
+#define lg__c (lg__current->state)
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);

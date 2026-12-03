@@ -83,3 +83,98 @@ LGDEF int lg_interact(const char *name, float x, float y, float w, float h) {
 LGDEF void lg_push_id(int n) { lg__push(lg__hash(&n, (int)sizeof n, lg__seed())); }
 LGDEF void lg_push_id_str(const char *s) { lg__push(lg__id(s)); }
 LGDEF void lg_pop_id(void) { if (lg__c.nids) lg__c.nids--; }
+
+LGDEF int lg_layout_split(lg_rect area, int axis, int count, const float *tracks, float gap, lg_rect *cells) {
+    float length = axis == LG_VERTICAL ? area.h : area.w, edge = 0;
+    double fixed = 0, weight = 0, free_space;
+    int i;
+    if (!cells || count < 1 || (axis != LG_HORIZONTAL && axis != LG_VERTICAL) ||
+        !(area.w >= 0 && area.h >= 0 && area.w <= 1e9f && area.h <= 1e9f && gap >= 0)) return 0;
+    for (i = 0; i < count; i++) {
+        float track = tracks ? tracks[i] : 0;
+        if (!(track >= -1e9f && track <= 1e9f)) return 0;
+        if (track > 0) fixed += track;
+        else weight += track < 0 ? -track : 1;
+    }
+    gap = count > 1 ? lg__min(gap, length / (float)(count - 1)) : 0;
+    free_space = lg__max(0, length - gap * (float)(count - 1));
+    for (i = 0; i < count; i++) {
+        float track = tracks ? tracks[i] : 0;
+        float size = track > 0 ? (float)(track * (fixed > free_space ? free_space / fixed : 1)) :
+            (float)((track < 0 ? -track : 1) * (free_space > fixed ? (free_space - fixed) / weight : 0));
+        lg_rect cell = area;
+        size = lg__clamp(size, 0, lg__max(0, length - edge));
+        if (axis == LG_VERTICAL) { cell.y += edge; cell.h = size; }
+        else { cell.x += edge; cell.w = size; }
+        cells[i] = cell;
+        edge += size + gap;
+    }
+    return 1;
+}
+
+LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count, const float *tracks, float gap) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    lg__rect clip, area;
+    lg__layout *lay;
+    float y;
+    if (!c->box || !id || count < 1 || count > LOGUIA_MAX_COLUMNS || c->nlayouts >= LOGUIA_MAX_LAYOUTS ||
+        c->nids > LOGUIA_ID_STACK - 2 || c->nclips > LOGUIA_CLIP_STACK - 2 ||
+        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
+    f = &c->layouts[c->nlayouts];
+    lay = &c->box->lay;
+    clip = lg__clip();
+    y = c->has_next_pos ? c->next_y : lay->same_line ? lay->line_y : lay->cy;
+    w = lg__size(w, lg_available_width());
+    h = lg__size(h, lg__max(0, clip.y + clip.h - y));
+    if (!lg_layout_split(lg__r(0, 0, w, h), axis, count, tracks, gap, f->cells)) return 0;
+    area = lg__place(w, h);
+    if (area.h != h) lg_layout_split(lg__r(0, 0, area.w, area.h), axis, count, tracks, gap, f->cells);
+    f->box = c->box;
+    f->parent = *lay;
+    f->count = count;
+    f->index = f->active = 0;
+    for (count = 0; count < f->count; count++) { f->cells[count].x += area.x; f->cells[count].y += area.y; }
+    c->nlayouts++;
+    lg_push_id_str(id);
+    return 1;
+}
+
+static void lg__layout_leave_cell(lg__layout_frame *f) {
+    if (!f->active) return;
+    lg__pop_clip();
+    lg_pop_id();
+    f->box->lay = f->parent;
+    lg__c.next_w = lg__c.next_h = 0;
+    lg__c.has_next_pos = 0;
+    f->active = 0;
+}
+LGDEF int lg_layout_next(void) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    lg__rect r;
+    lg__layout *lay;
+    if (!c->nlayouts) return 0;
+    f = &c->layouts[c->nlayouts - 1];
+    LOGUIA_ASSERT(c->box == f->box);
+    lg__layout_leave_cell(f);
+    if (f->index >= f->count) return 0;
+    r = f->cells[f->index];
+    lg_push_id(f->index++);
+    lg__push_clip(r);
+    lay = &f->box->lay;
+    memset(lay, 0, sizeof *lay);
+    lay->x0 = lay->max_x = r.x; lay->x1 = r.x + r.w;
+    lay->cy = lay->max_y = r.y;
+    f->active = 1;
+    return 1;
+}
+LGDEF void lg_layout_end(void) {
+    lg__ctx *c = &lg__c;
+    lg__layout_frame *f;
+    LOGUIA_ASSERT(c->nlayouts);
+    f = &c->layouts[--c->nlayouts];
+    LOGUIA_ASSERT(c->box == f->box);
+    lg__layout_leave_cell(f);
+    lg_pop_id();
+}

@@ -153,6 +153,16 @@ LGDEF void lg_set_pixel_scale(float scale);
 
 /* ---------------------------------------------------------------- setup and frames */
 
+/* Each context has its own style, input, widgets and draw list. Create initializes a new
+   context. Set selects it for subsequent calls and returns the previous one; NULL selects
+   the original context. Switch on the UI thread. A frame belongs to the context it began in. */
+typedef struct lg_context lg_context;
+LGDEF lg_context *lg_context_create(void);
+LGDEF lg_context *lg_context_get(void);
+LGDEF lg_context *lg_context_set(lg_context *ctx);
+/* Returns 0 for the original context, an open frame, or a context still owning a native
+   window or an OpenGL font texture. Destroying the current context selects the original. */
+LGDEF int lg_context_destroy(lg_context *ctx);
 LGDEF void lg_init(void);
 LGDEF void lg_shutdown(void);
 LGDEF void lg_begin_frame(float width, float height, float dt);
@@ -161,6 +171,16 @@ LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at
                                      first, settling softly). It starts at target the first time the id is
                                      seen; while it moves, lg_wants_frame() is 1 so the host keeps drawing. */
+enum { LG_EASE_LINEAR, LG_EASE_IN, LG_EASE_OUT, LG_EASE_IN_OUT };
+typedef struct lg_animation {
+    double when;
+    float start, target, duration;
+    int curve, initialized;
+} lg_animation;
+LGDEF float lg_ease(float progress, int curve);
+/* Start with a zeroed animation. A new target starts from the value on screen.
+   Keep one animation per property, and call once per frame to get the current value. */
+LGDEF float lg_animate(lg_animation *animation, float target, float seconds, int curve);
 LGDEF double lg_time(void);       /* seconds since lg_init, as frames have counted them */
 LGDEF void lg_request_frame(void);  /* something drawn this frame moves: draw another one soon */
 LGDEF int lg_wants_frame(void);   /* after lg_end_frame: 1 when the next frame would look different without
@@ -306,6 +326,18 @@ LGDEF void lg_unindent(float w);
 LGDEF void lg_separator(void);
 LGDEF float lg_available_width(void);
 
+typedef struct lg_rect { float x, y, w, h; } lg_rect;
+enum { LG_HORIZONTAL, LG_VERTICAL };
+/* Positive tracks are pixels, zero shares the leftover space, and negative tracks are
+   proportional shares (-2 gets twice what 0 or -1 gets). NULL means equal tracks. */
+LGDEF int lg_layout_split(lg_rect area, int axis, int count, const float *tracks, float gap, lg_rect *cells);
+/* Reserve space in the current window or panel. Step into each cell with lg_layout_next.
+   The cells clip their contents and can contain other layouts. Zero dimensions fill the
+   space left, as for panels. Finish a successful begin with lg_layout_end. */
+LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count, const float *tracks, float gap);
+LGDEF int lg_layout_next(void);
+LGDEF void lg_layout_end(void);
+
 LGDEF void lg_push_id(int n);                  /* use in loops, so repeated labels stay distinct */
 LGDEF void lg_push_id_str(const char *s);
 LGDEF void lg_pop_id(void);
@@ -330,6 +362,25 @@ LGDEF void lg_textf(const char *fmt, ...);
 #endif
 LGDEF int lg_button(const char *label);                              /* 1 when clicked */
 LGDEF int lg_checkbox(const char *label, int *value);                /* 1 when changed */
+LGDEF int lg_radio(const char *label, int *selection, int choice);    /* radio buttons share the same selection */
+LGDEF int lg_toggle(const char *label, int *value);                   /* an on/off switch */
+LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step);
+/* Drag the divider or use the arrow keys. first_size is the width or height of the first
+   pane, in pixels. Both output rectangles are optional. */
+LGDEF int lg_splitter(const char *id, lg_rect area, int axis, float *first_size, float first_min, float second_min,
+                      lg_rect *first, lg_rect *second);
+LGDEF void lg_begin_toolbar(const char *name);
+LGDEF int lg_toolbar_button(const char *label);
+LGDEF void lg_toolbar_separator(void);
+LGDEF void lg_end_toolbar(void);
+/* Only lay out the rows between first and end (end is exclusive). row_height includes any
+   gap between rows. Call lg_virtual_list_row before drawing each row, and end after begin. */
+LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, float w, float h, int *first, int *end);
+LGDEF void lg_virtual_list_row(int row);
+LGDEF void lg_virtual_list_end(void);
+typedef const char *(*lg_list_text)(int row, void *user);
+/* A scrolling list with a single selected row. text is called only for visible rows. */
+LGDEF int lg_list_view(const char *name, int count, int *selected, lg_list_text text, void *user, float w, float h);
 /* Sliders: 1 when the value changed. A click on the number (or Enter) lets the user type
    one instead; what was typed is kept between lo and hi. */
 LGDEF int lg_slider(const char *label, float *value, float lo, float hi);

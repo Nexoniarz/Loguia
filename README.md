@@ -5,45 +5,27 @@
   </picture>
 </p>
 
-<p align="center"><b>A complete immediate-mode GUI in one C file.</b><br>
-Docking, menus, tables, a code editor, any font, every input method, screen readers, native windows on Windows, macOS, X11 and Wayland. No dependencies.</p>
+<p align="center"><b>A GUI library for C and C++ in one header.</b><br>
+Make a native window, add a few controls, or draw an interface inside an app you already have.</p>
 
 ---
 
-Copy `loguia.h` into your project. That is the whole installation: no build system, no libraries, the font is inside the file.
+Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before including it in exactly one C or C++ file. Include `loguia.h` normally everywhere else. The core comes with a font and needs no extra libraries.
 
-```c
-#define LOGUIA_IMPLEMENTATION      /* in exactly one .c file */
-#include "loguia.h"
+With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
 
-if (lg_begin("Hello", 20, 20, 300, 200, 0)) {
-    lg_text("Some text");
-    if (lg_button("Press me")) puts("pressed");
-    lg_checkbox("Enabled", &enabled);
-    lg_slider("Volume", &volume, 0, 1);
-    lg_input_text("Name", name, sizeof name);
-}
-lg_end();
-```
-
-There are no widget objects to create and keep in sync. Every frame you describe the interface with plain function calls, and a call like `lg_button` answers straight away whether it was clicked.
+[First window](#a-whole-program) · [Modules](#modules) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
 
 ## Where it fits
 
-Loguia aims to be enough for three kinds of program:
+Use Loguia for a tool inside a game, a small desktop app, or a program with its own window and renderer. The same widgets work in all three. Menus, docking, tables, text editing, input methods and screen readers are already built in.
 
-- **Tools inside games and engines**, where Dear ImGui is usual: the same way of writing an interface, plus a native window, input methods, any font and themes, with no backends to pick and glue.
-- **Desktop programs**, where Qt or GTK is usual: menus, docking, tables, a text editor, the clipboard, input methods for every language, HiDPI, sharp fractional scaling on Wayland, and screen readers, in one C file that builds with any compiler in a second, with no framework to install, no code generator and no licence to buy.
-- **Small programs** that just need a window: `lg_window_open` and a loop, and that is the whole program.
-
-What is not there yet, so you can decide honestly:
-
-| | Loguia now | Coming |
+| Feature | Available today | Still planned |
 |---|---|---|
 | Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility) | Windows (UI Automation) |
 | Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) | |
-| Text | left to right, any script a font has, every input method | right-to-left (Arabic, Hebrew) and shaping of joined scripts |
-| Drawing | software, OpenGL 1.1 | Vulkan, Metal, Direct3D through painters of your own today |
+| Text | UTF-8, font fallbacks, input methods, optional shaping and mixed-direction drawing | bidirectional caret movement and selection in editors |
+| Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0 | Vulkan, Metal, Direct3D |
 | Native look | its own looks and style packs | |
 
 ## A whole program
@@ -54,9 +36,13 @@ What is not there yet, so you can decide honestly:
 #include "loguia.h"
 
 int main(void) {
+    int clicks = 0;
     if (!lg_window_open("Hello", 400, 300)) return 1;
-    while (lg_window_begin_frame()) {          /* sleeps while nothing happens */
-        if (lg_begin("Hello", 20, 20, 300, 200, 0)) lg_text("Hello, world");
+    while (lg_window_begin_frame()) {
+        if (lg_begin("Hello", 20, 20, 300, 200, 0)) {
+            if (lg_button("Press me")) clicks++;
+            lg_textf("Clicks: %d", clicks);
+        }
         lg_end();
         lg_window_end_frame(0x0E1116FF);
     }
@@ -64,6 +50,8 @@ int main(void) {
     return 0;
 }
 ```
+
+Save this as `hello.c` next to `loguia.h` and use the command for your platform.
 
 ```sh
 cc hello.c -lX11                                              # Linux, BSD
@@ -74,20 +62,45 @@ cc hello.c -framework Cocoa                                   # macOS
 
 ## Modules
 
-The core is plain C99 and never talks to the system: mouse and keyboard go in, a list of coloured triangles comes out. Everything around it is optional and switched on with one `#define`:
+The C99 core turns mouse and keyboard input into a list of coloured triangles. Define a module's switch alongside `LOGUIA_IMPLEMENTATION` to use it.
 
 | Define | What it gives |
 |---|---|
 | `LOGUIA_WINDOW` | `lg_window_*`: a native window with its input, clipboard, input methods and drawing; `lg_window_fixed_size(1)` before opening makes a window the user cannot resize (dialogs). Win32 on Windows, Cocoa on macOS, X11 on Linux and BSD |
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
+| `LOGUIA_GL3` | [OpenGL 3.3 core and OpenGL ES 3.0](#drawing-with-opengl) |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
 | `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
 | `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
+| `LOGUIA_SHAPING` | [Shaped and right-to-left text](#shaped-text) with HarfBuzz and FriBidi |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
 | `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
 
-Already have a window and a renderer (SDL, raylib, Vulkan, a game engine)? Use none of them: feed the `lg_input_*` functions and draw the triangle list yourself. `lg_gl_render` is a 30-line example of a renderer.
+If you already have a window and a renderer, send input with the `lg_input_*` functions. Draw the triangles from `lg_get_draw_list()` after `lg_end_frame()`. The OpenGL module shows how to walk that list and use each command's texture and clip rectangle.
+
+### Several interfaces in one app
+
+Use a context for each interface that needs to keep its own input, theme and draw list. For example, a game can have one interface for its editor and another one for its in-game tools. Existing single-interface programs can keep using `lg_init()`.
+
+```c
+lg_context *tools = lg_context_create();
+if (tools) {
+    lg_context *previous = lg_context_set(tools);
+    lg_begin_frame(width, height, dt);
+    draw_tools();
+    lg_end_frame();
+    render(lg_get_draw_list());
+    lg_context_set(previous);
+    lg_context_destroy(tools); /* after the last frame */
+}
+```
+
+Create each context once and reuse it across frames. Select the context before feeding it input, drawing or reading its output. Switch contexts on the UI thread. When two contexts use the same TrueType file, load a font object for each one so they can build their own font atlases. The built-in window API manages one native window. With GLFW, attach each window by selecting its context and calling `lg_glfw_init(window)`. Input callbacks then go to the right interface, even when another context is selected.
+
+### Drawing with OpenGL
+
+Use `LOGUIA_GL3` if your app already has an OpenGL 3.3 core or OpenGL ES 3.0 context. Give `lg_gl3_create` your window library's function loader, such as `glfwGetProcAddress`. Pass 0 for desktop OpenGL or 1 for OpenGL ES. After `lg_end_frame`, call `lg_gl3_render(renderer, framebuffer_width, framebuffer_height)` to draw into your current framebuffer. Finish with `lg_gl3_destroy(renderer)` while that same GL context is current. The older `LOGUIA_GL` module is available for OpenGL 1.1 compatibility contexts.
 
 ## Widgets
 
@@ -117,6 +130,25 @@ lg_table_next(); lg_text("Name");   lg_table_next(); lg_text("Size");
 lg_table_next(); lg_text("a.fch");  lg_table_next(); lg_text("12 kB");
 lg_end_table();
 ```
+
+Use `lg_radio` when the user can choose one option from a group, and `lg_toggle` for an on/off switch. `lg_spin_int` lets the user type a whole number or nudge it with the buttons or arrow keys. Use `lg_splitter` when the user should be able to resize two panes by dragging the divider. Put frequent actions together with `lg_begin_toolbar`, `lg_toolbar_button` and `lg_end_toolbar`.
+
+### Rows, columns and long lists
+
+Give each cell a fixed size in pixels or a share of the space left over. In this example the first column is 160 pixels wide and the other column fills the rest.
+
+```c
+const float columns[] = {160, 0};
+if (lg_layout_begin("details", LG_HORIZONTAL, 0, 170, 2, columns, 8)) {
+    if (lg_layout_next()) lg_text("Name");
+    if (lg_layout_next()) lg_input_text("##name", name, sizeof name);
+    lg_layout_end();
+}
+```
+
+Use negative track sizes for different shares. A track of `-2` gets twice as much leftover space as `-1`. You can put another layout inside a cell.
+
+For a long list, call `lg_list_view` with the row count, a selected index and a function that returns a row's label. The function only runs for rows that are on screen. If you need to draw each row yourself, `lg_virtual_list_begin` gives you the first visible index and the index just after the last visible one. Call `lg_virtual_list_row(index)` before drawing that row and finish with `lg_virtual_list_end`.
 
 ### Menus
 
@@ -164,6 +196,12 @@ lg_font *latin = lg_font_load_file("Inter.ttf", 16);
 lg_font_fallback(cjk, latin);                  /* what the first font lacks comes from the second */
 lg_set_font(cjk);
 ```
+
+### Shaped text
+
+For Arabic, Hebrew, ligatures and lines that mix writing directions, enable `LOGUIA_SHAPING` and link HarfBuzz and FriBidi. Load a TrueType or OpenType font that covers the characters you need, then call `lg_shaped_label(text, LG_TEXT_AUTO)`. For custom drawing, measure and paint the line with `lg_shaped_text_width` and `lg_draw_shaped_text`. Use `LG_TEXT_LTR` or `LG_TEXT_RTL` if you want to set the base direction yourself.
+
+The shaping calls work on one display line at a time. Bidirectional caret movement and selection in text fields are still on the roadmap.
 
 ### Input methods
 
@@ -224,6 +262,17 @@ Loguia builds a description of each widget's role, name, value, state and locati
 
 Every function has a one-line description next to it in `loguia.h`.
 
+### Animation
+
+Use `lg_anim` when you want a value to ease toward a target, such as a highlight fading in. Use `lg_animate` when you want to choose the easing curve and how long it takes.
+
+```c
+static lg_animation panel = {0};
+float height = lg_animate(&panel, expanded ? 200 : 32, 0.18f, LG_EASE_IN_OUT);
+```
+
+Changing the target mid-animation starts from the value on screen. Both functions ask for another frame while the value is moving and follow Loguia's reduced-motion setting.
+
 ## Examples
 
 ```sh
@@ -272,7 +321,15 @@ The tree uses the same layout, theme, input and accessibility code as immediate 
 
 ## Lua
 
-Define `LOGUIA_LUA` alongside `LOGUIA_IMPLEMENTATION` before including `loguia.h`, and compile with Lua 5.4's headers and library. A state opened with `lg_lua_open(bytes)` has the drawing API. A state opened with `lg_lua_open_app(bytes)` also has windows, widgets, layout and input. Both accept source text through `lg_lua_run` and have a Lua heap limit and an instruction budget. They expose no filesystem, process, network or module loading API.
+Use `loguia.h` for Lua too. Define `LOGUIA_LUA` next to `LOGUIA_IMPLEMENTATION`, and build with Lua 5.4's headers and library. If you're updating a project that used `loguia_lua.h`, replace that include and `LOGUIA_LUA_IMPLEMENTATION` with this setup.
+
+```c
+#define LOGUIA_IMPLEMENTATION
+#define LOGUIA_LUA
+#include "loguia.h"
+```
+
+Use `lg_lua_open(bytes)` for a script that paints a theme, or `lg_lua_open_app(bytes)` for a script that builds and runs an interface. `lg_lua_run` loads the source. Both kinds of script have a memory limit and an instruction budget, and run in a sandbox.
 
 An application defines a global `frame(width, height, dt)`. Lua locals and tables live across frames, so use them to hold application state.
 
@@ -320,14 +377,32 @@ The drawing API includes `rect`, `rounded`, `outline`, `rounded_outline`, `gradi
 
 ## Working on Loguia
 
-`loguia.h` is made from the files in `src/`, one per subject: `src/core/` is the heart (drawing, layout, widgets, text fields, docking, accessibility), `src/modules/` the optional modules, `src/window/` the native window on each system, and `src/header/` what programs see. `src/loguia.h` lists them in order. Change those files, never `loguia.h` itself, then join them:
+Edit files in `src/` and let the join tool rebuild `loguia.h`.
+
+| Path | What you'll find there |
+|---|---|
+| `src/header/` | The public C API |
+| `src/core/` | Drawing, layout, widgets, input and accessibility data |
+| `src/modules/` | Optional features such as Lua, shaped text and renderers |
+| `src/window/` | Native window code for each platform |
+| `src/loguia.h` | The order in which the source files are joined |
+
+Run these commands from the Loguia directory.
 
 ```sh
-cc tools/join.c -o join && ./join     # writes loguia.h
-./join --check                        # is loguia.h up to date? (CI runs this)
+cc tools/join.c -o join
+./join
+./join --check
+
+cd examples
+mkdir -p out
+cc -std=c99 -Wall -Wextra -pedantic -Werror -fsanitize=address,undefined headless.c -o headless
+./headless out
 ```
 
-While working, include `src/loguia.h` instead of `loguia.h`: it finds the parts by itself, so there is nothing to join until you commit. In `loguia.h`, a line like `/* -------- src/core/widgets.c */` says where each part came from.
+The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI also runs shaping tests with DejaVu Sans, draws with both OpenGL versions on an EGL surface, and checks drag and drop and accessibility in Cocoa.
+
+While editing, you can include `src/loguia.h` to compile the source files directly. The generated header labels each section with its source path.
 
 ## Licence
 

@@ -1,11 +1,30 @@
 /* ---------------------------------------------------------------- optional modules */
 
 /* With LOGUIA_STATIC only the modules that are switched on are declared. */
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_SHAPING)
+enum { LG_TEXT_AUTO, LG_TEXT_LTR, LG_TEXT_RTL };
+/* LOGUIA_SHAPING shapes a single UTF-8 line using the current loaded font.
+   The same direction must be used for measuring and drawing. */
+LGDEF float lg_shaped_text_width(const char *text, int direction);
+LGDEF void lg_draw_shaped_text(float x, float y, const char *text, int direction, unsigned int rgba);
+LGDEF void lg_shaped_label(const char *text, int direction);
+#endif
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GL)
 /* LOGUIA_GL */
 LGDEF void lg_gl_init(void);                                    /* needs a current GL context */
 LGDEF void lg_gl_render(int framebuffer_w, int framebuffer_h);
 LGDEF void lg_gl_shutdown(void);
+#endif
+
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_GL3)
+/* LOGUIA_GL3: OpenGL 3.3 core or OpenGL ES 3.0. Supply your window system's
+   function loader. Call create, render and destroy while its GL context is current. */
+typedef struct lg_gl3 lg_gl3;
+typedef void (*lg_gl3_proc)(void);
+typedef lg_gl3_proc (*lg_gl3_load)(const char *name);
+LGDEF lg_gl3 *lg_gl3_create(lg_gl3_load load, int embedded_gl);
+LGDEF void lg_gl3_render(lg_gl3 *renderer, int framebuffer_w, int framebuffer_h);
+LGDEF void lg_gl3_destroy(lg_gl3 *renderer);
 #endif
 
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GLFW)

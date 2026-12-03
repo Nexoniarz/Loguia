@@ -10,7 +10,7 @@ jobs:
       - name: loguia.h is joined from src/
         run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
       - name: libraries
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev liblua5.4-dev
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev liblua5.4-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0
       - name: tests (with address and undefined-behaviour checks)
         run: |
           cd examples
@@ -18,6 +18,13 @@ jobs:
           mkdir -p out && ./headless out
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined -DLOGUIA_TEST_LUA $(pkg-config --cflags lua5.4) headless.c -o headless_lua $(pkg-config --libs lua5.4)
           ./headless_lua out
+      - name: shaped text and GPU rendering
+        run: |
+          cd examples
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $(pkg-config --libs harfbuzz fribidi)
+          ./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 gl3_test.c -o gl3_test -lEGL
+          EGL_PLATFORM=surfaceless ./gl3_test
       - name: windows build (X11, Wayland, C++, GLFW)
         run: |
           cd examples

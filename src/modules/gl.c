@@ -12,31 +12,27 @@
 #include <GL/gl.h>
 #endif
 
-static GLuint lg__gl_font;
-static const unsigned char *lg__gl_pixels;      /* the font picture that is in the texture */
-static unsigned int lg__gl_version;
-
 LGDEF void lg_gl_init(void) {
     const lg_font *f = lg_get_font();
-    if (!lg__gl_font) glGenTextures(1, &lg__gl_font);
-    glBindTexture(GL_TEXTURE_2D, lg__gl_font);
+    if (!lg__current->gl_font) glGenTextures(1, &lg__current->gl_font);
+    glBindTexture(GL_TEXTURE_2D, lg__current->gl_font);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, f->width, f->height, 0, GL_ALPHA, GL_UNSIGNED_BYTE, f->pixels);
-    lg__gl_pixels = f->pixels;
-    lg__gl_version = f->version;
+    lg__current->gl_pixels = f->pixels;
+    lg__current->gl_version = f->version;
 }
 LGDEF void lg_gl_shutdown(void) {
-    if (lg__gl_font) glDeleteTextures(1, &lg__gl_font);
-    lg__gl_font = 0;
+    if (lg__current->gl_font) glDeleteTextures(1, &lg__current->gl_font);
+    lg__current->gl_font = 0;
 }
 LGDEF void lg_gl_render(int fb_w, int fb_h) {
     const lg_draw_list *d = lg_get_draw_list();
     float sx, sy;
     int i;
     if (lg__c.w <= 0 || lg__c.h <= 0 || fb_w <= 0 || fb_h <= 0 || !d->cmd_count) return;
-    if (lg__gl_pixels != lg__c.font.pixels || lg__gl_version != lg__c.font.version) lg_gl_init();     /* another font, or new characters in it */
+    if (!lg__current->gl_font || lg__current->gl_pixels != lg__c.font.pixels || lg__current->gl_version != lg__c.font.version) lg_gl_init();     /* another font, or new characters in it */
     sx = (float)fb_w / lg__c.w; sy = (float)fb_h / lg__c.h;      /* screens where a point is several pixels */
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT | GL_SCISSOR_BIT | GL_VIEWPORT_BIT | GL_TEXTURE_BIT);
     glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
@@ -55,7 +51,7 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
     for (i = 0; i < d->cmd_count; i++) {
         const lg_cmd *c = &d->cmds[i];
         glScissor((GLint)(c->clip_x * sx), (GLint)((float)fb_h - (c->clip_y + c->clip_h) * sy), (GLsizei)(c->clip_w * sx + 0.5f), (GLsizei)(c->clip_h * sy + 0.5f));
-        glBindTexture(GL_TEXTURE_2D, c->texture ? (GLuint)(size_t)c->texture : lg__gl_font);
+        glBindTexture(GL_TEXTURE_2D, c->texture ? (GLuint)(size_t)c->texture : lg__current->gl_font);
         glDrawElements(GL_TRIANGLES, (GLsizei)c->index_count, GL_UNSIGNED_INT, d->indices + c->first_index);
     }
     glMatrixMode(GL_MODELVIEW); glPopMatrix();

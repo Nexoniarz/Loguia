@@ -36,20 +36,26 @@ static id lg__mac_ax_number(float value) {
 static void lg__mac_ax_put(id dict, id key, id value) {
     ((void (*)(id, SEL, id, id))objc_msgSend)(dict, sel_registerName("setObject:forKey:"), value, key);
 }
+static lg__ctx *lg__mac_ax_context(void) {
+    return lg__native_context ? &lg__native_context->state : &lg__c;
+}
 static const lg_access_node *lg__mac_ax_snapshot(int *count) {
-    if (lg__c.frame_open) { *count = lg__c.nax_old; return lg__c.ax_old; }
-    return lg_access_nodes(count);
+    lg__ctx *c = lg__mac_ax_context();
+    if (c->frame_open) { *count = c->nax_old; return c->ax_old; }
+    *count = c->nax;
+    return c->ax;
 }
 static int lg__mac_ax_index(id self) {
     id key = objc_getAssociatedObject(self, &lg__mac_ax_key);
     int count, i;
     unsigned int id_number;
     const lg_access_node *nodes;
-    if (!key || !lg__mac_ax.count || !lg_access_enabled()) return -1;
+    lg__ctx *c = lg__mac_ax_context();
+    if (!key || !lg__mac_ax.count || !c->ax_on) return -1;
     id_number = ((unsigned int (*)(id, SEL))objc_msgSend)(key, sel_registerName("unsignedIntValue"));
     nodes = lg__mac_ax_snapshot(&count);
     if (!count) return -1;
-    i = lg__ax_lookup(nodes, lg__c.ax_map, lg__c.capmap, id_number);
+    i = lg__ax_lookup(nodes, c->ax_map, c->capmap, id_number);
     return i >= 0 && i < count && i < lg__mac_ax.count && lg__mac_ax.rows[i].element == self ? i : -1;
 }
 static const lg_access_node *lg__mac_ax_node(id self) {
@@ -71,7 +77,7 @@ static id lg__mac_ax_role(id self, SEL cmd) {
         "AXTextField", "AXTextField", "AXTextArea", "AXComboBox",
         "AXList", "AXRow", "AXMenuBar", "AXMenu", "AXMenuItem", "AXMenuItem",
         "AXMenu", "AXHelpTag", "AXTabGroup", "AXRadioButton", "AXTable", "AXCell", "AXColumn",
-        "AXOutline", "AXRow", "AXDisclosureTriangle", "AXGroup"
+        "AXOutline", "AXRow", "AXDisclosureTriangle", "AXGroup", "AXIncrementor", "AXSplitter"
     };
     const lg_access_node *n = self == lg__mac.view ? NULL : lg__mac_ax_node(self);
     (void)cmd;
@@ -98,8 +104,11 @@ static id lg__mac_ax_help(id self, SEL cmd) {
 static int lg__mac_ax_text_node(const lg_access_node *n) {
     return n && (n->role == LG_ROLE_TEXT_FIELD || n->role == LG_ROLE_TEXT_EDITOR || n->role == LG_ROLE_PASSWORD_FIELD);
 }
+static int lg__mac_ax_adjustable(const lg_access_node *n) {
+    return n && (n->role == LG_ROLE_SLIDER || n->role == LG_ROLE_SPIN_BUTTON || n->role == LG_ROLE_SPLITTER);
+}
 static int lg__mac_ax_number_node(const lg_access_node *n) {
-    return n && (n->role == LG_ROLE_SLIDER || n->role == LG_ROLE_PROGRESS);
+    return lg__mac_ax_adjustable(n) || (n && n->role == LG_ROLE_PROGRESS);
 }
 static id lg__mac_ax_value(id self, SEL cmd) {
     const lg_access_node *n = lg__mac_ax_node(self);
@@ -145,7 +154,7 @@ static id lg__mac_ax_children(id self, SEL cmd) {
     id children = lg__m(lg__mac_class("NSMutableArray"), "array");
     (void)cmd;
     if (self == lg__mac.view) {
-        if (!lg_access_enabled()) { lg__mac_ax_wake(); return children; }
+        if (!lg__mac_ax_context()->ax_on) { lg__mac_ax_wake(); return children; }
         i = lg__mac_ax.count ? lg__mac_ax.first : -1;
     } else {
         i = lg__mac_ax_index(self);
@@ -157,7 +166,7 @@ static id lg__mac_ax_children(id self, SEL cmd) {
 static id lg__mac_ax_focused_element(id self, SEL cmd) {
     (void)cmd;
     if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
-    if (!lg_access_enabled()) { lg__mac_ax_wake(); return self; }
+    if (!lg__mac_ax_context()->ax_on) { lg__mac_ax_wake(); return self; }
     return lg__mac_ax.focus >= 0 ? lg__mac_ax.rows[lg__mac_ax.focus].element : self;
 }
 static id lg__mac_ax_hit(id self, SEL cmd, CGPoint screen) {
@@ -166,7 +175,7 @@ static id lg__mac_ax_hit(id self, SEL cmd, CGPoint screen) {
     const lg_access_node *nodes;
     (void)cmd;
     if (self != lg__mac.view || lg__mac_ax.force == 0) return NULL;
-    if (!lg_access_enabled()) lg__mac_ax_wake();
+    if (!lg__mac_ax_context()->ax_on) lg__mac_ax_wake();
     nodes = lg__mac_ax_snapshot(&count);
     p = ((CGPoint (*)(id, SEL, CGPoint))objc_msgSend)(lg__mac.window, sel_registerName("convertPointFromScreen:"), screen);
     p = lg__mac_view_point(p);
@@ -196,7 +205,10 @@ static BOOL lg__mac_ax_expanded(id self, SEL cmd) {
     return n && (n->state & LG_ACCESS_EXPANDED) ? YES : NO;
 }
 static void lg__mac_ax_do(const lg_access_node *n, int action, float value, const char *text) {
+    lg_context *previous = lg_context_get();
+    if (lg__native_context) lg_context_set(lg__native_context);
     lg_access_do(n->id, action, value, text);
+    lg_context_set(previous);
     lg__mac_ax_wake();
 }
 static int lg__mac_ax_actionable(const lg_access_node *n) {
@@ -207,13 +219,13 @@ static int lg__mac_ax_can_press(const lg_access_node *n) {
     switch (n->role) {
     case LG_ROLE_BUTTON: case LG_ROLE_TOGGLE_BUTTON: case LG_ROLE_CHECKBOX: case LG_ROLE_RADIO: case LG_ROLE_LINK:
     case LG_ROLE_COMBO_BOX: case LG_ROLE_LIST_ITEM: case LG_ROLE_MENU: case LG_ROLE_MENU_ITEM: case LG_ROLE_CHECK_MENU_ITEM:
-    case LG_ROLE_TAB: case LG_ROLE_TREE_ITEM: case LG_ROLE_EXPANDER: case LG_ROLE_COLUMN_HEADER:
+    case LG_ROLE_TAB: case LG_ROLE_TREE_ITEM: case LG_ROLE_EXPANDER: case LG_ROLE_COLUMN_HEADER: case LG_ROLE_SPIN_BUTTON:
         return 1;
     }
     return 0;
 }
 static int lg__mac_ax_can_set_value(const lg_access_node *n) {
-    return lg__mac_ax_actionable(n) && (n->role == LG_ROLE_SLIDER ||
+    return lg__mac_ax_actionable(n) && (lg__mac_ax_adjustable(n) ||
         (lg__mac_ax_text_node(n) && (n->state & LG_ACCESS_EDITABLE) && !(n->state & LG_ACCESS_READ_ONLY)));
 }
 static void lg__mac_ax_set_focus(id self, SEL cmd, BOOL focus) {
@@ -231,7 +243,7 @@ static BOOL lg__mac_ax_press(id self, SEL cmd) {
 static BOOL lg__mac_ax_step(id self, SEL cmd) {
     const lg_access_node *n = lg__mac_ax_node(self);
     float step;
-    if (!lg__mac_ax_actionable(n) || n->role != LG_ROLE_SLIDER) return NO;
+    if (!lg__mac_ax_actionable(n) || !lg__mac_ax_adjustable(n)) return NO;
     step = n->step > 0 ? n->step : (n->max - n->min) / 100;
     if (cmd == sel_registerName("accessibilityPerformDecrement")) step = -step;
     lg__mac_ax_do(n, LG_ACCESS_SET_VALUE, lg__clamp(n->value + step, n->min, n->max), NULL);
@@ -241,7 +253,7 @@ static void lg__mac_ax_set_value(id self, SEL cmd, id value) {
     const lg_access_node *n = lg__mac_ax_node(self);
     (void)cmd;
     if (!lg__mac_ax_can_set_value(n)) return;
-    if (n->role == LG_ROLE_SLIDER) {
+    if (lg__mac_ax_adjustable(n)) {
         float v;
         if (!lg__mac_ax_is(value, "NSNumber")) return;
         v = ((float (*)(id, SEL))objc_msgSend)(value, sel_registerName("floatValue"));
@@ -300,7 +312,7 @@ static BOOL lg__mac_ax_allowed(id self, SEL cmd, SEL selector) {
     struct objc_super base;
     if (selector == sel_registerName("accessibilityPerformPress")) return lg__mac_ax_can_press(n) ? YES : NO;
     if (selector == sel_registerName("accessibilityPerformIncrement") || selector == sel_registerName("accessibilityPerformDecrement"))
-        return lg__mac_ax_actionable(n) && n->role == LG_ROLE_SLIDER ? YES : NO;
+        return lg__mac_ax_actionable(n) && lg__mac_ax_adjustable(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilityValue:")) return lg__mac_ax_can_set_value(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilityFocused:")) return lg__mac_ax_actionable(n) ? YES : NO;
     if (selector == sel_registerName("setAccessibilitySelectedTextRange:"))

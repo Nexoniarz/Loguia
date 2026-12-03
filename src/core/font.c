@@ -10,6 +10,7 @@ static unsigned char *lg__unpack_font(const char *const *rle, int total) {
     int p = 0, i;
     const char *s;
     unsigned char *px = (unsigned char *)LOGUIA_MALLOC((size_t)total);
+    if (!px) return NULL;
     memset(px, 0, (size_t)total);
     memset(code, 0, sizeof code);
     for (i = 0; alphabet[i]; i++) code[(int)alphabet[i]] = (unsigned char)i;
