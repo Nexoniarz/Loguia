@@ -54,3 +54,39 @@ LGDEF void lg_d3d11_destroy(lg_d3d11 *renderer);
 }
 #endif
 #endif
+
+#if defined(LOGUIA_D3D12) && !defined(LOGUIA_D3D12_DECLARED)
+#define LOGUIA_D3D12_DECLARED
+#include <d3d12.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct lg_d3d12 lg_d3d12;
+typedef struct lg_d3d12_texture lg_d3d12_texture;
+typedef struct lg_d3d12_info {
+    ID3D12Device *device;
+    DXGI_FORMAT color_format, depth_format;    /* DXGI_FORMAT_UNKNOWN for an absent depth attachment */
+    DXGI_SAMPLE_DESC samples;                 /* a zero count means one sample */
+    unsigned int frames_in_flight;            /* reuse a slot after its fence signals */
+    unsigned int max_textures;                /* zero reserves room for 64 user images */
+} lg_d3d12_info;
+LGDEF lg_d3d12 *lg_d3d12_create(const lg_d3d12_info *info);
+/* After lg_end_frame, upload on a direct command list before beginning any render pass.
+   Bind the render target and call render with the same list, slot and draw list.
+   Rebind your descriptor heaps and pipeline state before drawing more with that list. */
+LGDEF int lg_d3d12_prepare(lg_d3d12 *renderer, unsigned int slot, ID3D12GraphicsCommandList *commands);
+LGDEF void lg_d3d12_render(lg_d3d12 *renderer, unsigned int slot, ID3D12GraphicsCommandList *commands,
+                           int framebuffer_w, int framebuffer_h);
+LGDEF void lg_d3d12_discard(lg_d3d12 *renderer, unsigned int slot);   /* after dropping the recording without submitting */
+/* Pass the returned handle to lg_image. Keep the 2D texture in PIXEL_SHADER_RESOURCE or GENERIC_READ
+   when drawing. NULL selects the default view. The handle keeps a reference to the resource. */
+LGDEF lg_d3d12_texture *lg_d3d12_texture_create(lg_d3d12 *renderer, ID3D12Resource *image,
+                                               const D3D12_SHADER_RESOURCE_VIEW_DESC *view);
+LGDEF void lg_d3d12_texture_destroy(lg_d3d12 *renderer, lg_d3d12_texture *texture);
+LGDEF void lg_d3d12_destroy(lg_d3d12 *renderer);   /* destroy the textures and renderer after the GPU finishes with them */
+
+#ifdef __cplusplus
+}
+#endif
+#endif

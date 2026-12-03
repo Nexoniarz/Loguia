@@ -32,6 +32,7 @@
        LOGUIA_VULKAN    lg_vk_*     draws into an application-owned Vulkan pass
        LOGUIA_METAL     lg_metal_*  draws into an application-owned Metal encoder
        LOGUIA_D3D11     lg_d3d11_*  draws into an application-owned Direct3D 11 target
+       LOGUIA_D3D12     lg_d3d12_*  records drawing into an application-owned Direct3D 12 command list
        LOGUIA_GLFW      lg_glfw_*   input and timing from a GLFW window
                                     (Linux and BSD on X11 or Wayland, macOS, Windows)
        LOGUIA_SOFTWARE  lg_soft_*   draws into a plain RGBA pixel buffer, no GPU needed
@@ -182,7 +183,7 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_GL3
 #include "drawing/gl3.c"
 #endif
-#if defined(LOGUIA_VULKAN) || defined(LOGUIA_METAL) || defined(LOGUIA_D3D11)
+#if defined(LOGUIA_VULKAN) || defined(LOGUIA_METAL) || defined(LOGUIA_D3D11) || defined(LOGUIA_D3D12)
 #include "drawing/gpu.c"
 #endif
 #ifdef LOGUIA_VULKAN
@@ -191,8 +192,18 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_METAL
 #include "drawing/metal.c"
 #endif
+#if defined(LOGUIA_D3D11) || defined(LOGUIA_D3D12)
+#include "drawing/d3d.c"
 #ifdef LOGUIA_D3D11
 #include "drawing/d3d11.c"
+#endif
+#ifdef LOGUIA_D3D12
+#include "drawing/d3d12.c"
+#endif
+#undef LG__D3D_IID
+#undef LG__D3D_RELEASE
+#undef LG__D3D_CALL0
+#undef LG__D3D_CALL
 #endif
 #ifdef LOGUIA_GLFW
 #include "modules/glfw.c"

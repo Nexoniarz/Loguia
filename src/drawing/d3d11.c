@@ -1,18 +1,4 @@
 /* The host supplies the device, context and render target. */
-#include <d3dcompiler.h>
-#include <float.h>
-#include <limits.h>
-#include <stddef.h>
-
-#if defined(__cplusplus) && !defined(CINTERFACE)
-#define LG__D3D_CALL(o, method, ...) (o)->method(__VA_ARGS__)
-#define LG__D3D_CALL0(o, method) (o)->method()
-#else
-#define LG__D3D_CALL(o, method, ...) (o)->lpVtbl->method(o, __VA_ARGS__)
-#define LG__D3D_CALL0(o, method) (o)->lpVtbl->method(o)
-#endif
-#define LG__D3D_RELEASE(o) do { if (o) LG__D3D_CALL0(o, Release); } while (0)
-
 struct lg_d3d11 {
     ID3D11Device *device;
     ID3D11VertexShader *vertex;
@@ -51,35 +37,15 @@ LGDEF void lg_d3d11_destroy(lg_d3d11 *g) {
 }
 
 static int lg__d3d_shaders(lg_d3d11 *g) {
-    static const char source[] =
-        "cbuffer Draw : register(b0) { float2 scale; uint atlas; uint padding; };\n"
-        "struct Vertex { float2 xy : POSITION; float2 uv : TEXCOORD; float4 tint : COLOR; };\n"
-        "struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD; float4 tint : COLOR; };\n"
-        "Varying lgVertex(Vertex v) {\n"
-        "    Varying o; o.position = float4(v.xy * scale * float2(1,-1) + float2(-1,1),0,1);\n"
-        "    o.uv = v.uv; o.tint = v.tint; return o;\n"
-        "}\n"
-        "Texture2D image : register(t0); SamplerState imageSampler : register(s0);\n"
-        "float4 lgPixel(Varying i) : SV_Target {\n"
-        "    float4 pixel = image.Sample(imageSampler, i.uv);\n"
-        "    return i.tint * (atlas ? float4(1,1,1,pixel.r) : pixel);\n"
-        "}\n";
     const D3D11_INPUT_ELEMENT_DESC attributes[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(lg_vertex, x), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(lg_vertex, u), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(lg_vertex, r), D3D11_INPUT_PER_VERTEX_DATA, 0}
     };
-    typedef HRESULT (WINAPI *lg__compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
-                                           LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
-    HMODULE library = LoadLibraryW(L"d3dcompiler_47.dll");
-    lg__compile compile;
-    ID3DBlob *vertex = NULL, *pixel = NULL;
+    lg__d3d_code shader;
     int ok = 0;
-    if (!library) return 0;
-    compile = (lg__compile)(void (*)(void))GetProcAddress(library, "D3DCompile");
-    if (compile &&
-        SUCCEEDED(compile(source, sizeof source - 1, NULL, NULL, NULL, "lgVertex", "vs_4_0", 0, 0, &vertex, NULL)) &&
-        SUCCEEDED(compile(source, sizeof source - 1, NULL, NULL, NULL, "lgPixel", "ps_4_0", 0, 0, &pixel, NULL))) {
+    if (lg__d3d_compile("vs_4_0", "ps_4_0", &shader)) {
+        ID3DBlob *vertex = shader.vertex, *pixel = shader.pixel;
         const void *code = LG__D3D_CALL0(vertex, GetBufferPointer);
         SIZE_T size = LG__D3D_CALL0(vertex, GetBufferSize);
         ok = SUCCEEDED(LG__D3D_CALL(g->device, CreateVertexShader, code, size, NULL, &g->vertex)) &&
@@ -87,9 +53,7 @@ static int lg__d3d_shaders(lg_d3d11 *g) {
                                      LG__D3D_CALL0(pixel, GetBufferSize), NULL, &g->pixel)) &&
              SUCCEEDED(LG__D3D_CALL(g->device, CreateInputLayout, attributes, 3, code, size, &g->layout));
     }
-    LG__D3D_RELEASE(vertex);
-    LG__D3D_RELEASE(pixel);
-    FreeLibrary(library);
+    lg__d3d_free_code(&shader);
     return ok;
 }
 
@@ -264,6 +228,3 @@ LGDEF int lg_d3d11_render(lg_d3d11 *g, ID3D11DeviceContext *context, int width, 
     LG__D3D_CALL(context, PSSetShaderResources, 0, 1, &unbound);
     return i == draw->cmd_count;
 }
-#undef LG__D3D_RELEASE
-#undef LG__D3D_CALL0
-#undef LG__D3D_CALL

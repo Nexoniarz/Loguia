@@ -20,13 +20,13 @@ With the immediate-mode API, you describe the interface each frame. `lg_button` 
 
 Use Loguia for a tool inside a game, a small desktop app, or a program with its own window and renderer. The same widgets work in all three. Menus, docking, tables, text editing, input methods and screen readers are already built in.
 
-| Feature | Available today | Still planned |
-|---|---|---|
-| Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility), Windows (UI Automation) | |
-| Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) | |
-| Text | UTF-8, font fallbacks, input methods, optional shaping and bidirectional editing | |
-| Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0, Vulkan, Metal, Direct3D 11 | |
-| Native look | its own looks and style packs | |
+| Feature | Available today |
+|---|---|
+| Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility), Windows (UI Automation) |
+| Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) |
+| Text | UTF-8, font fallbacks, input methods, optional shaping and bidirectional editing |
+| Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0, Vulkan, Metal, Direct3D 11 and 12 |
+| Native look | its own looks and style packs |
 
 ## A whole program
 
@@ -73,6 +73,7 @@ The C99 core turns mouse and keyboard input into a list of coloured triangles. D
 | `LOGUIA_VULKAN` | [Drawing into a Vulkan render pass](#drawing-with-vulkan) |
 | `LOGUIA_METAL` | [Drawing into a Metal command encoder](#drawing-with-metal) |
 | `LOGUIA_D3D11` | [Drawing into a Direct3D 11 render target](#drawing-with-direct3d-11) |
+| `LOGUIA_D3D12` | [Drawing with a Direct3D 12 command list](#drawing-with-direct3d-12) |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
 | `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
 | `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
@@ -126,6 +127,16 @@ For images, pass an `MTLTexture` to `lg_image` or `lg_draw_image`. Objective-C a
 Define `LOGUIA_D3D11` and pass your `ID3D11Device` to `lg_d3d11_create`. The backend needs feature level 10.0 or above and uses the system's `d3dcompiler_47.dll` to compile its shaders. After `lg_end_frame()`, bind your render target and call `lg_d3d11_render(ui, context, width, height)` with your device context and framebuffer size. Rebind your pipeline state before drawing more with that context.
 
 Pass an `ID3D11ShaderResourceView *` to `lg_image` or `lg_draw_image` for images, and call `lg_d3d11_destroy` when you finish with the renderer. The [Direct3D 11 example](examples/d3d11_test.c) uses WARP to check the output without a physical GPU.
+
+### Drawing with Direct3D 12
+
+Define `LOGUIA_D3D12`. Fill in `lg_d3d12_info` with your device, target format and number of frames in flight. Set the sample count, sample quality and depth format to match the targets you bind. Call `lg_d3d12_create` once for that target configuration. The backend compiles its shaders with the system's `d3dcompiler_47.dll`.
+
+1. After `lg_end_frame()`, wait for the fence for your frame slot. Call `lg_d3d12_prepare(ui, slot, commands)` on a direct command list before beginning any render pass.
+2. Bind your render target and call `lg_d3d12_render(ui, slot, commands, width, height)` with the same list and slot. The size is in framebuffer pixels. Rebind your descriptor heaps and pipeline state before drawing more with that list. Call `lg_d3d12_discard(ui, slot)` if you drop the recording.
+3. Use `lg_d3d12_texture_create` to wrap a sampled 2D resource from the same device, then pass the handle to `lg_image` or `lg_draw_image`. Transition the resource to a shader-readable state before drawing. Wait for the GPU work that uses a texture or renderer to finish before destroying it.
+
+The [Direct3D 12 example](examples/d3d12_test.c) uses WARP to draw offscreen and checks readback while rotating through two frame slots.
 
 ## Widgets
 
@@ -412,7 +423,7 @@ Edit files in `src/` and let the join tool rebuild `loguia.h`.
 |---|---|
 | `src/header/` | The public C API |
 | `src/core/` | Draw lists, layout, widgets, input and accessibility data |
-| `src/drawing/` | Drawing backends for software, OpenGL, Vulkan, Metal and Direct3D 11 |
+| `src/drawing/` | Drawing backends for software, OpenGL, Vulkan, Metal and Direct3D |
 | `src/modules/` | Optional features such as Lua and shaped text |
 | `src/window/` | Native window code for each platform |
 | `src/loguia.h` | The order in which the source files are joined |
