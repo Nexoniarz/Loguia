@@ -9436,7 +9436,7 @@ static HRESULT STDMETHODCALLTYPE lg__uia_options(lg__uia_interface *self, enum P
 }
 
 static HRESULT STDMETHODCALLTYPE lg__uia_pattern(lg__uia_interface *self, PATTERNID id, IUnknown **out) {
-    static const PATTERNID patterns[] = {
+    const PATTERNID patterns[] = {
         UIA_InvokePatternId, UIA_TogglePatternId, UIA_RangeValuePatternId, UIA_ValuePatternId,
         UIA_ExpandCollapsePatternId, UIA_SelectionPatternId, UIA_SelectionItemPatternId, UIA_ScrollItemPatternId,
         UIA_TextPatternId
@@ -9518,55 +9518,35 @@ static HRESULT lg__uia_get_property(const lg__uia_tree *tree, int row, PROPERTYI
     const lg_access_node *node = lg__uia_node(tree, row);
     int flags = node ? node->state : LG_ACCESS_FOCUSABLE;
     memset(out, 0, sizeof *out);
-    switch (id) {
-    case UIA_ControlTypePropertyId:
+    /* Microsoft's C headers declare the IDs as const long. */
+    if (id == UIA_ControlTypePropertyId)
         lg__uia_int(out, node ? lg__uia_control_type(node->role) : UIA_WindowControlTypeId);
-        break;
-    case UIA_FrameworkIdPropertyId: return lg__uia_string(out, "Loguia");
-    case UIA_NamePropertyId:
-        if (node) return lg__uia_string(out, node->name);
-        break;                             /* the HWND's host provides its title */
-    case UIA_HelpTextPropertyId:
-        if (node) return lg__uia_string(out, node->description);
-        break;
-    case UIA_AcceleratorKeyPropertyId:
-        if (node) return lg__uia_string(out, node->shortcut);
-        break;
-    case UIA_HasKeyboardFocusPropertyId: lg__uia_bool(out, tree->active && tree->focus == row); break;
-    case UIA_IsKeyboardFocusablePropertyId: lg__uia_bool(out, flags & LG_ACCESS_FOCUSABLE); break;
-    case UIA_IsEnabledPropertyId: lg__uia_bool(out, !(flags & LG_ACCESS_DISABLED)); break;
-    case UIA_IsOffscreenPropertyId:
+    else if (id == UIA_FrameworkIdPropertyId) return lg__uia_string(out, "Loguia");
+    else if (id == UIA_NamePropertyId && node) return lg__uia_string(out, node->name); /* the HWND supplies its own title */
+    else if (id == UIA_HelpTextPropertyId && node) return lg__uia_string(out, node->description);
+    else if (id == UIA_AcceleratorKeyPropertyId && node) return lg__uia_string(out, node->shortcut);
+    else if (id == UIA_HasKeyboardFocusPropertyId) lg__uia_bool(out, tree->active && tree->focus == row);
+    else if (id == UIA_IsKeyboardFocusablePropertyId) lg__uia_bool(out, flags & LG_ACCESS_FOCUSABLE);
+    else if (id == UIA_IsEnabledPropertyId) lg__uia_bool(out, !(flags & LG_ACCESS_DISABLED));
+    else if (id == UIA_IsOffscreenPropertyId)
         lg__uia_bool(out, (flags & LG_ACCESS_OFFSCREEN) || tree->offscreen);
-        break;
-    case UIA_IsPasswordPropertyId: lg__uia_bool(out, node && node->role == LG_ROLE_PASSWORD_FIELD); break;
-    case UIA_IsControlElementPropertyId: lg__uia_bool(out, 1); break;
-    case UIA_IsContentElementPropertyId: lg__uia_bool(out, !node || node->role != LG_ROLE_SEPARATOR); break;
-    case UIA_IsRequiredForFormPropertyId: lg__uia_bool(out, flags & LG_ACCESS_REQUIRED); break;
-    case UIA_IsDataValidForFormPropertyId: lg__uia_bool(out, !(flags & LG_ACCESS_INVALID)); break;
-    case UIA_ValueValuePropertyId:
-        if (node && (lg__uia_patterns(node) & (1U << LG__UIA_VALUE))) return lg__uia_string(out, node->text);
-        break;
-    case UIA_ValueIsReadOnlyPropertyId:
-        if (node) lg__uia_bool(out, lg__uia_read_only(node));
-        break;
-    case UIA_RangeValueValuePropertyId:
-        if (node) lg__uia_number(out, node->value);
-        break;
-    case UIA_RangeValueMinimumPropertyId:
-        if (node) lg__uia_number(out, node->min);
-        break;
-    case UIA_RangeValueMaximumPropertyId:
-        if (node) lg__uia_number(out, node->max);
-        break;
-    case UIA_ToggleToggleStatePropertyId:
-        if (node) lg__uia_int(out, (flags & LG_ACCESS_CHECKED) ? ToggleState_On : ToggleState_Off);
-        break;
-    case UIA_ExpandCollapseExpandCollapseStatePropertyId:
-        if (node) lg__uia_int(out, (flags & LG_ACCESS_EXPANDED) ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed);
-        break;
-    case UIA_SelectionItemIsSelectedPropertyId:
-        if (node) lg__uia_bool(out, lg__uia_selected(node));
-        break;
+    else if (id == UIA_IsPasswordPropertyId) lg__uia_bool(out, node && node->role == LG_ROLE_PASSWORD_FIELD);
+    else if (id == UIA_IsControlElementPropertyId) lg__uia_bool(out, 1);
+    else if (id == UIA_IsContentElementPropertyId) lg__uia_bool(out, !node || node->role != LG_ROLE_SEPARATOR);
+    else if (id == UIA_IsRequiredForFormPropertyId) lg__uia_bool(out, flags & LG_ACCESS_REQUIRED);
+    else if (id == UIA_IsDataValidForFormPropertyId) lg__uia_bool(out, !(flags & LG_ACCESS_INVALID));
+    else if (node) {
+        if (id == UIA_ValueValuePropertyId && (lg__uia_patterns(node) & (1U << LG__UIA_VALUE)))
+            return lg__uia_string(out, node->text);
+        else if (id == UIA_ValueIsReadOnlyPropertyId) lg__uia_bool(out, lg__uia_read_only(node));
+        else if (id == UIA_RangeValueValuePropertyId) lg__uia_number(out, node->value);
+        else if (id == UIA_RangeValueMinimumPropertyId) lg__uia_number(out, node->min);
+        else if (id == UIA_RangeValueMaximumPropertyId) lg__uia_number(out, node->max);
+        else if (id == UIA_ToggleToggleStatePropertyId)
+            lg__uia_int(out, (flags & LG_ACCESS_CHECKED) ? ToggleState_On : ToggleState_Off);
+        else if (id == UIA_ExpandCollapseExpandCollapseStatePropertyId)
+            lg__uia_int(out, (flags & LG_ACCESS_EXPANDED) ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed);
+        else if (id == UIA_SelectionItemIsSelectedPropertyId) lg__uia_bool(out, lg__uia_selected(node));
     }
     return S_OK;
 }
@@ -10900,7 +10880,7 @@ static void lg__uia_emit_property(const lg__uia_tree *tree, int row, const lg__u
 }
 
 static void lg__uia_events(const lg__uia_tree *tree, const lg__uia_tree *old) {
-    static const struct { int changes; PROPERTYID id; } properties[] = {
+    const struct { int changes; PROPERTYID id; } properties[] = {
         {LG_ACCESS_NAME_CHANGED, UIA_NamePropertyId},
         {LG_ACCESS_DESCRIPTION_CHANGED, UIA_HelpTextPropertyId},
         {LG_ACCESS_TEXT_CHANGED, UIA_ValueValuePropertyId},
