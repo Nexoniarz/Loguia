@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>A GUI library for C and C++ in one header.</b><br>
+<p align="center"><b>A GUI library in one header.</b><br>
 Make a native window, add a few controls, or draw an interface inside an app you already have.</p>
 
 ---
