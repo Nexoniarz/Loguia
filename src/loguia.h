@@ -29,6 +29,9 @@
    OPTIONAL MODULES (define next to LOGUIA_IMPLEMENTATION)
        LOGUIA_GL        lg_gl_*     draws with OpenGL 1.1 (any compatibility / legacy context)
        LOGUIA_GL3       lg_gl3_*    draws with OpenGL 3.3 core or OpenGL ES 3.0
+       LOGUIA_VULKAN    lg_vk_*     draws into an application-owned Vulkan pass
+       LOGUIA_METAL     lg_metal_*  draws into an application-owned Metal encoder
+       LOGUIA_D3D11     lg_d3d11_*  draws into an application-owned Direct3D 11 target
        LOGUIA_GLFW      lg_glfw_*   input and timing from a GLFW window
                                     (Linux and BSD on X11 or Wayland, macOS, Windows)
        LOGUIA_SOFTWARE  lg_soft_*   draws into a plain RGBA pixel buffer, no GPU needed
@@ -126,6 +129,8 @@ extern "C" {
 #endif
 #endif /* LOGUIA_H */
 
+#include "header/gpu.h"
+
 #if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA)) && !defined(LOGUIA_LUA_DECLARED)
 #define LOGUIA_LUA_DECLARED
 #include "header/lua.h"
@@ -150,7 +155,7 @@ extern "C" {
 #if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
 static void lg__uia_record_node(int index, int layer, lg__rect clip);
 static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
-                               float x, float y, float height, lg__rect clip);
+                               float x, float y, float height, lg__rect clip, const lg__text_span *spans, int count);
 #endif
 #include "core/access.c"
 #include "core/interact.c"
@@ -161,6 +166,9 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #include "core/text.c"
 #include "core/widgets.c"
 #include "core/drag.c"
+#ifdef LOGUIA_SHAPING
+#include "modules/shaping.c"
+#endif
 #include "core/edit.c"
 #include "core/controls.c"
 #include "core/dock_text.c"
@@ -174,6 +182,18 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_GL3
 #include "drawing/gl3.c"
 #endif
+#if defined(LOGUIA_VULKAN) || defined(LOGUIA_METAL) || defined(LOGUIA_D3D11)
+#include "drawing/gpu.c"
+#endif
+#ifdef LOGUIA_VULKAN
+#include "drawing/vulkan.c"
+#endif
+#ifdef LOGUIA_METAL
+#include "drawing/metal.c"
+#endif
+#ifdef LOGUIA_D3D11
+#include "drawing/d3d11.c"
+#endif
 #ifdef LOGUIA_GLFW
 #include "modules/glfw.c"
 #endif
@@ -183,10 +203,6 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_RETAINED
 #include "modules/retained.c"
 #endif
-#ifdef LOGUIA_SHAPING
-#include "modules/shaping.c"
-#endif
-
 #ifdef LOGUIA_WINDOW
 #include "window/common.c"
 #if defined(_WIN32)

@@ -38,6 +38,7 @@ typedef struct {
 typedef struct {
     unsigned int id;
     int start, end, next, positions;   /* UTF-8 byte offsets, and where this line's x coordinates start */
+    int span_first, span_count;
     float trailing;
     lg__rect clip;
 } lg__uia_line;
@@ -45,7 +46,9 @@ typedef struct {
 typedef struct {
     lg__uia_line *lines;
     float *positions;
+    lg__text_span *spans;
     int count, line_capacity, used, position_capacity;
+    int span_used, span_capacity;
 } lg__uia_layout;
 
 typedef struct {
@@ -893,6 +896,7 @@ static void lg__uia_free_tree(lg__uia_tree *tree) {
     LOGUIA_FREE(tree->map);
     LOGUIA_FREE(tree->layout.lines);
     LOGUIA_FREE(tree->layout.positions);
+    LOGUIA_FREE(tree->layout.spans);
     LOGUIA_FREE(tree);
 }
 
@@ -1128,7 +1132,7 @@ static void lg__uia_prepare(void) {
     HWND hwnd;
     if (!lg__uia_started) return;
     if (!lg_access_enabled()) lg_access_enable(1);
-    lg__uia_edit_layout.count = lg__uia_edit_layout.used = 0;
+    lg__uia_edit_layout.count = lg__uia_edit_layout.used = lg__uia_edit_layout.span_used = 0;
     lg__uia_position_count = 0;
     AcquireSRWLockExclusive(&lg__uia_lock);
     count = lg__uia_pending;
@@ -1187,6 +1191,7 @@ static void lg__uia_close(void) {
     lg__uia_free_tree(old);
     LOGUIA_FREE(lg__uia_edit_layout.lines);
     LOGUIA_FREE(lg__uia_edit_layout.positions);
+    LOGUIA_FREE(lg__uia_edit_layout.spans);
     memset(&lg__uia_edit_layout, 0, sizeof lg__uia_edit_layout);
     LOGUIA_FREE(lg__uia_node_positions);
     lg__uia_node_positions = NULL;

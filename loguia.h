@@ -29,6 +29,9 @@
    OPTIONAL MODULES (define next to LOGUIA_IMPLEMENTATION)
        LOGUIA_GL        lg_gl_*     draws with OpenGL 1.1 (any compatibility / legacy context)
        LOGUIA_GL3       lg_gl3_*    draws with OpenGL 3.3 core or OpenGL ES 3.0
+       LOGUIA_VULKAN    lg_vk_*     draws into an application-owned Vulkan pass
+       LOGUIA_METAL     lg_metal_*  draws into an application-owned Metal encoder
+       LOGUIA_D3D11     lg_d3d11_*  draws into an application-owned Direct3D 11 target
        LOGUIA_GLFW      lg_glfw_*   input and timing from a GLFW window
                                     (Linux and BSD on X11 or Wayland, macOS, Windows)
        LOGUIA_SOFTWARE  lg_soft_*   draws into a plain RGBA pixel buffer, no GPU needed
@@ -786,6 +789,19 @@ LGDEF void lg_gl3_render(lg_gl3 *renderer, int framebuffer_w, int framebuffer_h)
 LGDEF void lg_gl3_destroy(lg_gl3 *renderer);
 #endif
 
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_METAL)
+typedef struct lg_metal lg_metal;
+typedef struct lg_metal_target {
+    unsigned long color_format, depth_format, stencil_format;  /* MTLPixelFormat values, zero for absent attachments */
+    unsigned long samples;                                     /* zero means one sample */
+} lg_metal_target;
+/* device, encoder and lg_image textures are Metal objects passed as opaque pointers.
+   The command buffer must retain the resources it uses. */
+LGDEF lg_metal *lg_metal_create(void *device, lg_metal_target target);
+LGDEF int lg_metal_render(lg_metal *renderer, void *encoder, int framebuffer_w, int framebuffer_h);
+LGDEF void lg_metal_destroy(lg_metal *renderer);
+#endif
+
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GLFW)
 /* LOGUIA_GLFW */
 struct GLFWwindow;
@@ -904,6 +920,64 @@ LGDEF int lg_retained_draw(lg_retained *tree);
 }
 #endif
 #endif /* LOGUIA_H */
+
+/* -------- src/header/gpu.h */
+/* Native drawing API types are only needed when the corresponding module is enabled. */
+#if defined(LOGUIA_VULKAN) && !defined(LOGUIA_VULKAN_DECLARED)
+#define LOGUIA_VULKAN_DECLARED
+#include <vulkan/vulkan.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct lg_vk lg_vk;
+typedef struct lg_vk_texture lg_vk_texture;
+typedef struct lg_vk_info {
+    VkPhysicalDevice physical_device;
+    VkDevice device;
+    VkRenderPass render_pass;          /* compatible render pass, or VK_NULL_HANDLE for Vulkan 1.3 dynamic rendering */
+    uint32_t subpass;
+    VkFormat color_format, depth_format, stencil_format;  /* dynamic rendering only */
+    VkSampleCountFlagBits samples;     /* zero means VK_SAMPLE_COUNT_1_BIT */
+    unsigned int frames_in_flight;    /* at least one, each slot stays in use until its fence signals */
+    unsigned int max_textures;        /* zero reserves room for 64 user images */
+} lg_vk_info;
+LGDEF lg_vk *lg_vk_create(const lg_vk_info *info);
+/* After lg_end_frame, upload outside the pass. Draw inside that pass using the same frame slot
+   and draw list. Reuse a slot only after its GPU work completes. */
+LGDEF VkResult lg_vk_prepare(lg_vk *renderer, unsigned int slot, VkCommandBuffer command_buffer);
+LGDEF void lg_vk_render(lg_vk *renderer, unsigned int slot, VkCommandBuffer command_buffer, int framebuffer_w, int framebuffer_h);
+/* Call after dropping a prepared command buffer without submitting it. */
+LGDEF void lg_vk_discard(lg_vk *renderer, unsigned int slot);
+/* Use the returned handle as lg_image's texture. Keep the view and sampler alive and in
+   the supplied layout while commands use them. A null sampler uses Loguia's linear sampler. */
+LGDEF lg_vk_texture *lg_vk_texture_create(lg_vk *renderer, VkImageView view, VkSampler sampler, VkImageLayout layout);
+LGDEF void lg_vk_texture_destroy(lg_vk *renderer, lg_vk_texture *texture);
+LGDEF void lg_vk_destroy(lg_vk *renderer);    /* after all its GPU work completes */
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+
+#if defined(LOGUIA_D3D11) && !defined(LOGUIA_D3D11_DECLARED)
+#define LOGUIA_D3D11_DECLARED
+#include <d3d11.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct lg_d3d11 lg_d3d11;
+/* Bind the render target on context before drawing. lg_image takes an ID3D11ShaderResourceView*.
+   Rebind your pipeline state before drawing more with the same context. */
+LGDEF lg_d3d11 *lg_d3d11_create(ID3D11Device *device);
+LGDEF int lg_d3d11_render(lg_d3d11 *renderer, ID3D11DeviceContext *context, int framebuffer_w, int framebuffer_h);
+LGDEF void lg_d3d11_destroy(lg_d3d11 *renderer);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
 
 #if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA)) && !defined(LOGUIA_LUA_DECLARED)
 #define LOGUIA_LUA_DECLARED
@@ -1766,6 +1840,7 @@ static const char *const lg__font2_rle[] = {
 #endif
 /* -------- src/core/context.h */
 typedef lg_rect lg__rect;
+typedef struct { int start, end, rtl; float left, right; } lg__text_span;
 
 typedef struct {
     float x0, x1;                   /* left and right edge of the contents */
@@ -1804,7 +1879,7 @@ typedef struct {
     int z;                          /* ...and how far up, counted like the windows' z */
 } lg__dock;
 
-typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it was, for undo */
+typedef struct { char *text; int caret, sel, trailing, sel_trailing; } lg__snap;   /* a text as it was, for undo */
 typedef struct { unsigned int id; int action, frame, start, end; float value; char *text; } lg__ax_request;
 
 typedef struct {                    /* what a popup interrupts */
@@ -1925,6 +2000,7 @@ typedef struct {
 
     int caret, sel, edit_multi;     /* the text field being edited */
     float edit_scroll;
+    int edit_trailing, edit_sel_trailing;  /* which side of a bidirectional boundary the caret uses */
     lg__snap undo[LOGUIA_UNDO_LEVELS], redo[LOGUIA_UNDO_LEVELS];
     int nundo, nredo, undo_kind;
     unsigned int undo_id;
@@ -4029,7 +4105,7 @@ LGDEF const lg_draw_list *lg_get_draw_list(void) { return &lg__c.list; }
 #if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
 static void lg__uia_record_node(int index, int layer, lg__rect clip);
 static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
-                               float x, float y, float height, lg__rect clip);
+                               float x, float y, float height, lg__rect clip, const lg__text_span *spans, int count);
 #endif
 /* -------- src/core/access.c */
 /* ---------------------------------------------------------------- accessibility */
@@ -6030,6 +6106,216 @@ LGDEF void lg_drag_outside_done(int action) {
     lg__drag_clear();
     c->again = 1;
 }
+#ifdef LOGUIA_SHAPING
+/* -------- src/modules/shaping.c */
+/* FriBidi puts runs into visual order. HarfBuzz turns each run into positioned glyphs
+   from the font file, and Loguia draws those glyphs into its usual atlas. */
+#include <hb-ot.h>
+#include <fribidi.h>
+#include <limits.h>
+
+static hb_font_t *lg__shape_font(lg__tt *font) {
+    if (!font->shaper) {
+        hb_blob_t *blob = hb_blob_create((const char *)font->data, (unsigned int)font->size, HB_MEMORY_MODE_READONLY, NULL, NULL);
+        hb_face_t *face = hb_face_create(blob, 0);
+        font->shaper = hb_font_create(face);
+        hb_ot_font_set_funcs(font->shaper);
+        hb_font_set_scale(font->shaper, font->units, font->units);
+        hb_face_destroy(face);
+        hb_blob_destroy(blob);
+    }
+    return font->shaper;
+}
+
+typedef struct {
+    lg__text_span *clusters;
+    int count, capacity;
+    float width;
+} lg__shape_row;
+
+static int lg__shape_mark(FriBidiChar cp) {
+    hb_unicode_general_category_t c = hb_unicode_general_category(hb_unicode_funcs_get_default(), cp);
+    return c == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK || c == HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK ||
+           c == HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK || cp == 0x200D;
+}
+
+static void lg__shape_span(lg__shape_row *row, const FriBidiChar *chars, const int *offsets,
+                           int a, int b, int rtl, float x, float right) {
+    int i, pieces = 1, start = a, k;
+    float width = right - x;
+    if (!row) return;
+    for (i = a + 1; i < b; i++) pieces += !lg__shape_mark(chars[i]) && chars[i - 1] != 0x200D;
+    if (!lg__ax_grow((void **)&row->clusters, &row->capacity, row->count + pieces, (int)sizeof *row->clusters)) return;
+    k = 0;
+    for (i = a + 1; i <= b; i++) {
+        lg__text_span *part;
+        int visual;
+        if (i < b && (lg__shape_mark(chars[i]) || chars[i - 1] == 0x200D)) continue;
+        visual = rtl ? pieces - 1 - k : k;
+        part = &row->clusters[row->count + visual];
+        part->start = offsets[start]; part->end = offsets[i]; part->rtl = rtl;
+        part->left = x + width * (float)visual / (float)pieces;
+        part->right = x + width * (float)(visual + 1) / (float)pieces;
+        start = i;
+        k++;
+    }
+    row->count += pieces;
+}
+
+/* Reorder a display row using the embedding levels of its whole paragraph. */
+static float lg__shape_part(const char *text, const char *end, const char *paragraph, const char *paragraph_end,
+                            int direction, float x, float y, unsigned int rgba, int draw, lg__shape_row *row) {
+    size_t bytes = (size_t)(paragraph_end - paragraph);
+    FriBidiChar *chars = NULL;
+    FriBidiCharType *types = NULL;
+    FriBidiBracketType *brackets = NULL;
+    FriBidiLevel *levels = NULL;
+    FriBidiStrIndex *map = NULL;
+    int *offsets = NULL;
+    hb_script_t *scripts = NULL, script;
+    hb_buffer_t *buffer = NULL;
+    lg__tt *font = (lg__tt *)lg__c.font.source;
+    FriBidiParType base = direction == LG_TEXT_RTL ? FRIBIDI_PAR_RTL : direction == LG_TEXT_LTR ? FRIBIDI_PAR_LTR : FRIBIDI_PAR_ON;
+    const char *p;
+    int n = 0, first = 0, last = 0, i, shaped = 0;
+    float width = 0, k = font ? font->pixels * lg__c.style.font_scale / (float)font->units : 0;
+    if (row) row->count = 0;
+    if (text == end) return 0;
+    if (bytes > INT_MAX / 4) goto done;
+    chars = (FriBidiChar *)LOGUIA_MALLOC(bytes * sizeof *chars);
+    types = (FriBidiCharType *)LOGUIA_MALLOC(bytes * sizeof *types);
+    brackets = (FriBidiBracketType *)LOGUIA_MALLOC(bytes * sizeof *brackets);
+    levels = (FriBidiLevel *)LOGUIA_MALLOC(bytes * sizeof *levels);
+    map = (FriBidiStrIndex *)LOGUIA_MALLOC(bytes * sizeof *map);
+    offsets = (int *)LOGUIA_MALLOC((bytes + 1) * sizeof *offsets);
+    scripts = (hb_script_t *)LOGUIA_MALLOC(bytes * sizeof *scripts);
+    if (!chars || !types || !brackets || !levels || !map || !offsets || !scripts) goto done;
+    for (p = paragraph; p < paragraph_end; n++) {
+        unsigned int cp;
+        if (p < text) first++;
+        if (p < end) last++;
+        offsets[n] = (int)(p - text);
+        p = lg__utf8(p, paragraph_end, &cp);
+        chars[n] = (FriBidiChar)cp;
+        map[n] = n;
+    }
+    offsets[n] = (int)(paragraph_end - text);
+    fribidi_get_bidi_types(chars, n, types);
+    fribidi_get_bracket_types(chars, n, types, brackets);
+    if (!fribidi_get_par_embedding_levels_ex(types, brackets, n, &base, levels) ||
+        !fribidi_reorder_line(0, types, last - first, first, base, levels, NULL, map)) goto done;
+
+    script = HB_SCRIPT_UNKNOWN;
+    for (i = first; i < last; i++) {
+        hb_script_t s = hb_unicode_script(hb_unicode_funcs_get_default(), chars[i]);
+        if (i == first || levels[i] != levels[i - 1]) script = HB_SCRIPT_UNKNOWN;
+        if (s != HB_SCRIPT_COMMON && s != HB_SCRIPT_INHERITED && s != HB_SCRIPT_UNKNOWN) script = s;
+        scripts[i] = script;
+    }
+    script = HB_SCRIPT_UNKNOWN;
+    for (i = last - 1; i >= first; i--) {
+        if (i == last - 1 || levels[i] != levels[i + 1]) script = HB_SCRIPT_UNKNOWN;
+        if (scripts[i] == HB_SCRIPT_UNKNOWN) scripts[i] = script;
+        else script = scripts[i];
+    }
+    if (font) buffer = hb_buffer_create();
+    if (buffer && !hb_buffer_allocation_successful(buffer)) goto done;
+    for (i = first; i < last;) {
+        int j = i + 1, start = map[i], rtl = levels[start] & 1, delta = rtl ? -1 : 1;
+        unsigned int count, g;
+        hb_glyph_info_t *info;
+        hb_glyph_position_t *pos;
+        if (!buffer || chars[start] == '\t') {
+            FriBidiChar cp = chars[start];
+            const lg_glyph *glyph;
+            float left = width;
+            if (rtl) fribidi_get_mirror_char(cp, &cp);
+            glyph = lg__glyph(cp);
+            if (draw && glyph && cp != '\t') lg__glyph_quad(glyph, x + width, y, rgba);
+            width += lg__adv(glyph, cp) * lg__fs();
+            lg__shape_span(row, chars, offsets, start, start + 1, rtl, left, width);
+            i++;
+            continue;
+        }
+        while (j < last && map[j] == map[j - 1] + delta && levels[map[j]] == levels[start] &&
+               scripts[map[j]] == scripts[start] && chars[map[j]] != '\t') j++;
+        if (rtl) start = map[j - 1];
+        hb_buffer_clear_contents(buffer);
+        hb_buffer_add_codepoints(buffer, chars + first, last - first, (unsigned int)(start - first), j - i);
+        hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+        hb_buffer_set_script(buffer, scripts[start]);
+        hb_buffer_set_language(buffer, hb_language_get_default());
+        hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
+        hb_shape(lg__shape_font(font), buffer, NULL, 0);
+        info = hb_buffer_get_glyph_infos(buffer, &count);
+        pos = hb_buffer_get_glyph_positions(buffer, NULL);
+        {
+            int logical_end = start + j - i;
+            for (g = 0; g < count;) {
+                unsigned int q = g + 1;
+                int a = (int)info[g].cluster + first;
+                float left = width;
+                while (q < count && info[q].cluster == info[g].cluster) q++;
+                for (; g < q; g++) {
+                    if (info[g].codepoint) {
+                        if (draw) {
+                            const lg_glyph *glyph = lg__find_glyph(LG__GLYPH_ID | info[g].codepoint);
+                            if (glyph) lg__glyph_quad(glyph, x + width + (float)pos[g].x_offset * k,
+                                                     y - (float)pos[g].y_offset * k, rgba);
+                        }
+                        width += (float)pos[g].x_advance * k;
+                    } else {
+                        FriBidiChar cp = chars[a];
+                        const lg_glyph *glyph;
+                        if (rtl) fribidi_get_mirror_char(cp, &cp);
+                        glyph = lg__glyph(cp);
+                        if (draw && glyph) lg__glyph_quad(glyph, x + width, y, rgba);
+                        width += lg__adv(glyph, cp) * lg__fs();
+                    }
+                }
+                if (rtl) {
+                    lg__shape_span(row, chars, offsets, a, logical_end, 1, left, width);
+                    logical_end = a;
+                } else {
+                    int b = q < count ? (int)info[q].cluster + first : logical_end;
+                    lg__shape_span(row, chars, offsets, a, b, 0, left, width);
+                }
+            }
+        }
+        i = j;
+    }
+    shaped = 1;
+done:
+    if (buffer) hb_buffer_destroy(buffer);
+    LOGUIA_FREE(chars); LOGUIA_FREE(types); LOGUIA_FREE(brackets);
+    LOGUIA_FREE(levels); LOGUIA_FREE(map); LOGUIA_FREE(offsets); LOGUIA_FREE(scripts);
+    if (shaped) {
+        if (row) row->width = width;
+        return width;
+    }
+    if (row) row->count = 0;
+    if (draw) lg__text(x, y, text, end, rgba);
+    return lg__text_w(text, end);
+}
+static float lg__shape_line(const char *text, const char *end, int direction, float x, float y, unsigned int rgba, int draw) {
+    return lg__shape_part(text, end, text, end, direction, x, y, rgba, draw, NULL);
+}
+LGDEF float lg_shaped_text_width(const char *text, int direction) {
+    return text ? lg__shape_line(text, text + strcspn(text, "\n"), direction, 0, 0, 0, 0) : 0;
+}
+LGDEF void lg_draw_shaped_text(float x, float y, const char *text, int direction, unsigned int rgba) {
+    if (text) lg__shape_line(text, text + strcspn(text, "\n"), direction, x, y, rgba, 1);
+}
+LGDEF void lg_shaped_label(const char *text, int direction) {
+    const char *end;
+    lg__rect r;
+    if (!text) return;
+    end = text + strcspn(text, "\n");
+    r = lg__place(lg__shape_line(text, end, direction, 0, 0, 0, 0), lg__line_h());
+    lg__shape_line(text, end, direction, r.x, r.y, lg__col(LG_COL_TEXT), 1);
+    lg__ax_add(LG_ROLE_LABEL, 0, r, text, end, 0);
+}
+#endif
 /* -------- src/core/edit.c */
 /* ---------------------------------------------------------------- text fields */
 
@@ -6084,18 +6370,208 @@ static int lg__row_of(const char *s, int len, float wrap, int caret, int *a, int
         if (caret < next || *e >= len) return row;
     }
 }
-/* the caret position nearest to the point (x, y), measured from the top-left corner of the text */
-static int lg__caret_xy(const char *s, int len, float wrap, float x, float y) {
+#ifdef LOGUIA_SHAPING
+/* -------- src/core/edit_bidi.c */
+/* A caret is still a byte offset in the original UTF-8. At a direction change the
+   preceding and following characters can put that offset at two different x positions. */
+static int lg__edit_shape(const char *text, int len, float wrap, int start, int end, lg__shape_row *row,
+                          float x, float y, int draw) {
+    int a, b, i;
+    if (lg__c.mask_cp || start == end) return 0;
+    a = wrap < 0 ? 0 : lg__line_start(text, start);
+    b = wrap < 0 ? len : lg__line_end(text, end, len);
+    for (i = a; i < b && (unsigned char)text[i] < 128; i++) {}
+    if (i == b) return 0;                       /* the usual plain ASCII editor */
+    lg__shape_part(text + start, text + end, text + a, text + b, LG_TEXT_AUTO, x, y,
+                   draw ? lg__col(LG_COL_TEXT) : 0, draw, row);
+    return row->count > 0;
+}
+
+static float lg__edit_visual_x(const lg__shape_row *row, int at, int trailing) {
+    float alternate = 0;
+    int i;
+    for (i = 0; i < row->count; i++) {
+        const lg__text_span *part = &row->clusters[i];
+        if (at == part->start) {
+            alternate = part->rtl ? part->right : part->left;
+            if (!trailing) return alternate;
+        } else if (at == part->end) {
+            alternate = part->rtl ? part->left : part->right;
+            if (trailing) return alternate;
+        } else if (at > part->start && at < part->end) {
+            return part->rtl == trailing ? part->left : part->right;
+        }
+    }
+    return alternate;
+}
+
+static int lg__edit_visual_edge(const lg__text_span *part, int right, int *trailing) {
+    *trailing = right != part->rtl;
+    return *trailing ? part->end : part->start;
+}
+
+static int lg__edit_visual_hit(const lg__shape_row *row, float x, int *trailing) {
+    int i;
+    for (i = 0; i < row->count; i++) {
+        const lg__text_span *part = &row->clusters[i];
+        if (part->right <= part->left) continue;
+        if (x < (part->left + part->right) / 2) return lg__edit_visual_edge(part, 0, trailing);
+        if (x <= part->right) return lg__edit_visual_edge(part, 1, trailing);
+    }
+    return lg__edit_visual_edge(&row->clusters[row->count - 1], 1, trailing);
+}
+
+static const lg__text_span *lg__edit_visual_step(const lg__shape_row *row, float x, int direction) {
+    int i = direction > 0 ? 0 : row->count - 1;
+    for (; i >= 0 && i < row->count; i += direction) {
+        const lg__text_span *part = &row->clusters[i];
+        if (direction > 0 ? part->right > x + 0.0001f : part->left < x - 0.0001f)
+            return part;
+    }
+    return NULL;
+}
+
+static void lg__edit_visual_selection(const lg__shape_row *row, int start, int end, int length, int next,
+                                      float x, float y, float height, float end_width) {
+    int i;
+    for (i = 0; i < row->count; i++) {
+        const lg__text_span *part = &row->clusters[i];
+        if (part->start < end && part->end > start && part->right > part->left)
+            lg__fill(lg__r(x + part->left, y, part->right - part->left, height), lg__col(LG_COL_TEXT_SELECT));
+    }
+    if (end > length && start <= length && next > length) {
+        float edge = lg__edit_visual_x(row, length, 1);
+        for (i = 0; i < row->count; i++) if (row->clusters[i].end == length) {
+            if (row->clusters[i].rtl) edge -= end_width;
+            break;
+        }
+        lg__fill(lg__r(x + edge, y, end_width, height), lg__col(LG_COL_TEXT_SELECT));
+    }
+}
+#endif
+
+static int lg__cursor_row(const char *s, int len, float wrap, int caret, int trailing, int *a, int *e) {
+    int row = lg__row_of(s, len, wrap, caret, a, e);
+#ifdef LOGUIA_SHAPING
+    if (row && trailing && caret == *a) {
+        int start, end;
+        lg__row_at(s, len, wrap, row - 1, &start, &end);
+        if (end == caret) { *a = start; *e = end; return row - 1; }
+    }
+#else
+    (void)trailing;
+#endif
+    return row;
+}
+
+static float lg__edit_x(const char *s, int len, float wrap, int a, int e, int at, int trailing) {
+#ifdef LOGUIA_SHAPING
+    lg__shape_row row = {0, 0, 0, 0};
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        float x = lg__edit_visual_x(&row, at - a, trailing);
+        LOGUIA_FREE(row.clusters);
+        return x;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)len; (void)wrap; (void)trailing;
+#endif
+    return lg__text_w(s + a, s + (at < e ? at : e));
+}
+
+static int lg__edit_hit(const char *s, int len, float wrap, int a, int e, float x, int *trailing) {
+    int at;
+#ifdef LOGUIA_SHAPING
+    lg__shape_row row = {0, 0, 0, 0};
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        at = lg__edit_visual_hit(&row, x, trailing);
+        LOGUIA_FREE(row.clusters);
+        return a + at;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)len; (void)wrap;
+#endif
+    at = lg__caret_at(s + a, e - a, x);
+    *trailing = at > 0;
+    return a + at;
+}
+
+static int lg__caret_xy(const char *s, int len, float wrap, float x, float y, int *trailing) {
     int a, e;
     lg__row_at(s, len, wrap, wrap < 0 ? 0 : (int)lg__floor(y / lg__line_h()), &a, &e);
-    return a + lg__caret_at(s + a, e - a, x);
+    return lg__edit_hit(s, len, wrap, a, e, x, trailing);
 }
+
+static void lg__edit_anchor(void) {
+    lg__c.sel = lg__c.caret;
+    lg__c.edit_sel_trailing = lg__c.edit_trailing;
+}
+
+static void lg__edit_horizontal(const char *s, int len, float wrap, int direction, int select) {
+    lg__ctx *c = &lg__c;
+#ifdef LOGUIA_SHAPING
+    int a, e, row_index;
+    lg__shape_row row = {0, 0, 0, 0};
+    row_index = lg__cursor_row(s, len, wrap, c->caret, c->edit_trailing, &a, &e);
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        float x = lg__edit_visual_x(&row, c->caret - a, c->edit_trailing);
+        if (!select && c->sel != c->caret) {
+            int sa, se;
+            int sel_row = lg__cursor_row(s, len, wrap, c->sel, c->edit_sel_trailing, &sa, &se);
+            float sx = sel_row == row_index ? lg__edit_visual_x(&row, c->sel - a, c->edit_sel_trailing) : 0;
+            if (direction > 0 ? sel_row > row_index || (sel_row == row_index && sx > x) :
+                                sel_row < row_index || (sel_row == row_index && sx < x)) {
+                c->caret = c->sel;
+                c->edit_trailing = c->edit_sel_trailing;
+            }
+        } else {
+            const lg__text_span *part = lg__edit_visual_step(&row, x, direction);
+            if (part) {
+                if (select && c->sel == c->caret)
+                    c->sel = a + lg__edit_visual_edge(part, direction < 0, &c->edit_sel_trailing);
+                c->caret = a + lg__edit_visual_edge(part, direction > 0, &c->edit_trailing);
+            } else if (wrap >= 0 && (direction < 0 ? row_index > 0 : e < len)) {
+                lg__row_at(s, len, wrap, row_index + direction, &a, &e);
+                c->caret = lg__edit_hit(s, len, wrap, a, e, direction < 0 ? 1e30f : -1e30f, &c->edit_trailing);
+            }
+        }
+        LOGUIA_FREE(row.clusters);
+        if (!select) lg__edit_anchor();
+        return;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)wrap;
+#endif
+    if (!select && c->sel != c->caret) {
+        if (direction < 0 ? c->sel < c->caret : c->sel > c->caret) c->caret = c->sel;
+    } else c->caret = direction < 0 ? lg__prev_char(s, c->caret) : lg__next_char(s, c->caret, len);
+    c->edit_trailing = direction >= 0;
+    if (!select) lg__edit_anchor();
+}
+
+static float lg__edit_row_width(const char *s, int len, float wrap, int a, int e) {
+#ifdef LOGUIA_SHAPING
+    int start = wrap < 0 ? 0 : lg__line_start(s, a), end = wrap < 0 ? len : lg__line_end(s, e, len), i;
+    if (!lg__c.mask_cp) {
+        for (i = start; i < end; i++)
+            if ((unsigned char)s[i] >= 128)
+                return lg__shape_part(s + a, s + e, s + start, s + end, LG_TEXT_AUTO, 0, 0, 0, 0, NULL);
+    }
+#else
+    (void)len; (void)wrap;
+#endif
+    return lg__text_w(s + a, s + e);
+}
+
 static int lg__delete_selection(char *buf, int len) {
     lg__ctx *c = &lg__c;
     int a = c->caret < c->sel ? c->caret : c->sel, b = c->caret < c->sel ? c->sel : c->caret;
     if (a == b) return 0;
     memmove(buf + a, buf + b, (size_t)(len - b + 1));
     c->caret = c->sel = a;
+    c->edit_trailing = c->edit_sel_trailing = 0;
     return 1;
 }
 static int lg__insert(char *buf, int cap, const char *text, int n) {
@@ -6106,6 +6582,7 @@ static int lg__insert(char *buf, int cap, const char *text, int n) {
     memmove(buf + c->caret + n, buf + c->caret, (size_t)(len - c->caret + 1));
     memcpy(buf + c->caret, text, (size_t)n);
     c->caret = c->sel = c->caret + n;
+    c->edit_trailing = c->edit_sel_trailing = 1;
     return 1;
 }
 /* replaces the selection */
@@ -6126,6 +6603,7 @@ static void lg__snap_push(lg__snap *s, int *n, const char *buf) {
     s[*n].text = (char *)LOGUIA_MALLOC(len + 1);
     memcpy(s[*n].text, buf, len + 1);
     s[*n].caret = lg__c.caret; s[*n].sel = lg__c.sel;
+    s[*n].trailing = lg__c.edit_trailing; s[*n].sel_trailing = lg__c.edit_sel_trailing;
     ++*n;
 }
 static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
@@ -6136,6 +6614,7 @@ static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
     buf[len] = 0;
     lg__c.caret = t->caret < len ? t->caret : len;
     lg__c.sel = t->sel < len ? t->sel : len;
+    lg__c.edit_trailing = t->trailing; lg__c.edit_sel_trailing = t->sel_trailing;
     LOGUIA_FREE(t->text);
 }
 
@@ -6194,7 +6673,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             }
             LOGUIA_FREE(t);
         }
-        if (lg__ax_take(id, LG_ACCESS_SET_CARET, &at, 0) && c->focus == id) c->caret = c->sel = lg__ax_bytes(buf, (int)at);
+        if (lg__ax_take(id, LG_ACCESS_SET_CARET, &at, 0) && c->focus == id) {
+            c->caret = c->sel = lg__ax_bytes(buf, (int)at);
+            c->edit_trailing = c->edit_sel_trailing = 0;
+        }
     }
     if (hov && c->mpressed[1] && !c->active) {     /* a right click: the field's menu, at the mouse */
         if (c->focus != id) { c->focus = id; c->edit_multi = multi; c->edit_scroll = 0; c->sel = c->caret = len; }
@@ -6206,19 +6688,20 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->nav_arrived = 0;
         c->focus = id; c->edit_multi = multi; c->edit_scroll = 0;
         c->sel = 0; c->caret = multi ? 0 : len;
+        c->edit_sel_trailing = 0; c->edit_trailing = !multi;
     }
     if (c->item_pressed) {
         int twice = c->click_id == id && c->time - c->click_time < 0.35;
         if (c->focus != id) { c->focus = id; c->edit_scroll = 0; }
         c->edit_multi = multi;
-        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);
-        if (!shift) c->sel = c->caret;
-        if (twice) { c->sel = lg__line_start(buf, c->caret); c->caret = lg__line_end(buf, c->caret, len); }   /* a double click takes the line */
+        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y, &c->edit_trailing);
+        if (!shift) lg__edit_anchor();
+        if (twice) { c->sel = lg__line_start(buf, c->caret); c->caret = lg__line_end(buf, c->caret, len); c->edit_sel_trailing = 0; c->edit_trailing = 1; }   /* a double click takes the line */
         c->click_id = twice ? 0 : id;
         c->click_time = c->time;
         c->focus_keep = 1;
     } else if (held && c->focus == id && (c->mx != c->pmx || c->my != c->pmy)) {
-        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);     /* dragging selects */
+        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y, &c->edit_trailing);     /* dragging selects */
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
     if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
@@ -6227,6 +6710,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->edit_multi = multi;
         c->sel = lg__ax_bytes(buf, request.start);
         c->caret = lg__ax_bytes(buf, request.end);
+        c->edit_sel_trailing = 0; c->edit_trailing = request.end > request.start;
         selection_requested = 1;
         LOGUIA_FREE(request.text);
     }
@@ -6258,34 +6742,36 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
         }
         len = (int)strlen(buf);
-        for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--) {
-            if (!sh[LG_KEY_LEFT] && c->sel != c->caret) c->caret = c->caret < c->sel ? c->caret : c->sel;
-            else c->caret = lg__prev_char(buf, c->caret);
-            if (!sh[LG_KEY_LEFT]) c->sel = c->caret;
-        }
-        for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--) {
-            if (!sh[LG_KEY_RIGHT] && c->sel != c->caret) c->caret = c->caret > c->sel ? c->caret : c->sel;
-            else c->caret = lg__next_char(buf, c->caret, len);
-            if (!sh[LG_KEY_RIGHT]) c->sel = c->caret;
-        }
+        for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--)
+            lg__edit_horizontal(buf, len, wrap, -1, sh[LG_KEY_LEFT]);
+        for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--)
+            lg__edit_horizontal(buf, len, wrap, 1, sh[LG_KEY_RIGHT]);
         if (multi) {        /* up and down keep the caret at the same distance from the left */
-            for (i = c->key_pressed[LG_KEY_UP] + page * c->key_pressed[LG_KEY_PAGE_UP]; i > 0; i--) {
-                int row = lg__row_of(buf, len, wrap, c->caret, &a, &e);
-                float x = lg__text_w(buf + a, buf + c->caret);
-                if (row == 0) c->caret = 0;
-                else { lg__row_at(buf, len, wrap, row - 1, &a, &e); c->caret = a + lg__caret_at(buf + a, e - a, x); }
-                if (!sh[LG_KEY_UP] && !sh[LG_KEY_PAGE_UP]) c->sel = c->caret;
-            }
-            for (i = c->key_pressed[LG_KEY_DOWN] + page * c->key_pressed[LG_KEY_PAGE_DOWN]; i > 0; i--) {
-                int row = lg__row_of(buf, len, wrap, c->caret, &a, &e);
-                float x = lg__text_w(buf + a, buf + c->caret);
-                if (e >= len) c->caret = len;
-                else { lg__row_at(buf, len, wrap, row + 1, &a, &e); c->caret = a + lg__caret_at(buf + a, e - a, x); }
-                if (!sh[LG_KEY_DOWN] && !sh[LG_KEY_PAGE_DOWN]) c->sel = c->caret;
+            int direction;
+            for (direction = -1; direction <= 1; direction += 2) {
+                int arrow = direction < 0 ? LG_KEY_UP : LG_KEY_DOWN;
+                int page_key = direction < 0 ? LG_KEY_PAGE_UP : LG_KEY_PAGE_DOWN;
+                for (i = c->key_pressed[arrow] + page * c->key_pressed[page_key]; i > 0; i--) {
+                    int row = lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+                    float x = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
+                    if (direction < 0 ? row == 0 : e >= len) {
+                        c->caret = direction < 0 ? 0 : len;
+                        c->edit_trailing = direction > 0;
+                    } else {
+                        lg__row_at(buf, len, wrap, row + direction, &a, &e);
+                        c->caret = lg__edit_hit(buf, len, wrap, a, e, x, &c->edit_trailing);
+                    }
+                    if (!sh[arrow] && !sh[page_key]) lg__edit_anchor();
+                }
             }
         }
-        if (c->key_pressed[LG_KEY_HOME]) { lg__row_of(buf, len, wrap, c->caret, &a, &e); c->caret = ctrl[LG_KEY_HOME] ? 0 : a; if (!sh[LG_KEY_HOME]) c->sel = c->caret; }
-        if (c->key_pressed[LG_KEY_END]) { lg__row_of(buf, len, wrap, c->caret, &a, &e); c->caret = ctrl[LG_KEY_END] ? len : e; if (!sh[LG_KEY_END]) c->sel = c->caret; }
+        if (c->key_pressed[LG_KEY_HOME] || c->key_pressed[LG_KEY_END]) {
+            int end = c->key_pressed[LG_KEY_END] != 0, key = end ? LG_KEY_END : LG_KEY_HOME;
+            lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+            if (ctrl[key]) { c->caret = end ? len : 0; c->edit_trailing = end; }
+            else c->caret = lg__edit_hit(buf, len, wrap, a, e, end ? 1e30f : -1e30f, &c->edit_trailing);
+            if (!sh[key]) lg__edit_anchor();
+        }
         for (i = c->key_pressed[LG_KEY_BACKSPACE]; i > 0 && !fixed; i--) {
             if (c->sel == c->caret) c->sel = lg__prev_char(buf, c->caret);
             result |= lg__delete_selection(buf, (int)strlen(buf));
@@ -6295,7 +6781,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             result |= lg__delete_selection(buf, (int)strlen(buf));
         }
         len = (int)strlen(buf);
-        if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; }
+        if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; c->edit_sel_trailing = 0; c->edit_trailing = 1; }
         if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret && !secret) {
             char keep;
             a = c->caret < c->sel ? c->caret : c->sel; e = c->caret < c->sel ? c->sel : c->caret;
@@ -6338,14 +6824,14 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     /* how big the text is */
     for (a = 0;; a = next) {
         e = lg__trow(buf, a, len, wrap, &next);
-        max_w = lg__max(max_w, lg__text_w(buf + a, buf + e));
+        if (wrap <= 0) max_w = lg__max(max_w, lg__edit_row_width(buf, len, wrap, a, e));
         if (e >= len) break;
         rows++;
     }
     if (multi) lg__place(in.w + gutter, lh * (float)rows);
-    caret_row = lg__row_of(buf, len, wrap, c->caret < len ? c->caret : len, &a, &e);
+    caret_row = lg__cursor_row(buf, len, wrap, c->caret < len ? c->caret : len, c->edit_trailing, &a, &e);
     if (focused) {      /* keep the caret in view */
-        float cx = lg__text_w(buf + a, buf + c->caret);
+        float cx = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
         if (cx - c->edit_scroll > in.w - 2) c->edit_scroll = cx - in.w + 2;
         if (cx - c->edit_scroll < 0) c->edit_scroll = cx;
         c->edit_scroll = wrap > 0 ? 0 : lg__max(0, lg__min(c->edit_scroll, lg__max(0, max_w - in.w + 2)));
@@ -6404,24 +6890,50 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
-        e = lg__trow(buf, a, len, wrap, &next);
-#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
-        if (!secret) lg__uia_record_text(id, buf, a, e, next, in.x - scroll, y, lh, cl);
+        float x = in.x - scroll;
+        int visible = y + lh > cl.y && y < cl.y + cl.h, shaped = 0;
+#ifdef LOGUIA_SHAPING
+        lg__shape_row row = {0, 0, 0, 0};
 #endif
-        if (y + lh > cl.y && y < cl.y + cl.h) {         /* only the rows that can be seen */
-            if (focused && sa != sb && sa <= e && sb >= a) {
-                float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));
-                if (sb > e) x1 += lg__text_w(" ", &" "[1]) / 2;     /* the line end is selected too */
-                lg__fill(lg__r(in.x - scroll + x0, y, x1 - x0, lh), lg__col(LG_COL_TEXT_SELECT));
+        e = lg__trow(buf, a, len, wrap, &next);
+#ifdef LOGUIA_SHAPING
+        shaped = visible && lg__edit_shape(buf, len, wrap, a, e, &row, 0, 0, 0);
+#endif
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+        if (!secret) lg__uia_record_text(id, buf, a, e, next, x, y, lh, cl,
+#ifdef LOGUIA_SHAPING
+                                         shaped ? row.clusters : NULL, shaped ? row.count : 0);
+#else
+                                         NULL, 0);
+#endif
+#endif
+        if (visible) {
+#ifdef LOGUIA_SHAPING
+            if (shaped) {
+                if (focused && sa != sb)
+                    lg__edit_visual_selection(&row, sa - a, sb - a, e - a, next - a, x, y, lh, lg__text_w(" ", &" "[1]) / 2);
+                x = lg__floor(x * c->pixel_scale) / c->pixel_scale;
+                lg__edit_shape(buf, len, wrap, a, e, &row, x, y, 1);
             }
-            lg__text(in.x - scroll, y, buf + a, buf + e, lg__col(LG_COL_TEXT));
+#endif
+            if (!shaped) {
+                if (focused && sa != sb && sa <= e && sb >= a) {
+                    float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));
+                    if (sb > e) x1 += lg__text_w(" ", &" "[1]) / 2;
+                    lg__fill(lg__r(x + x0, y, x1 - x0, lh), lg__col(LG_COL_TEXT_SELECT));
+                }
+                lg__text(x, y, buf + a, buf + e, lg__col(LG_COL_TEXT));
+            }
             if (focused && i == caret_row) {
-                float cx = in.x - scroll + lg__text_w(buf + a, buf + c->caret);
+                float cx = x + lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
                 c->ime = lg__r(cx, y, 1, lh);           /* where the system puts its list of candidates */
                 c->ime_frame = c->frame;
                 if (((int)(c->time * 2) & 1) == 0 && !c->compose[0]) lg__fill(lg__r(cx, y, 1, lh), lg__col(LG_COL_TEXT));
             }
         }
+#ifdef LOGUIA_SHAPING
+        LOGUIA_FREE(row.clusters);
+#endif
         if (e >= len) break;
     }
     lg__pop_clip();
@@ -7294,6 +7806,1019 @@ LGDEF void lg_gl3_render(lg_gl3 *g, int fw, int fh) {
 }
 #undef LG__GL3_FUNCTIONS
 #undef LG__GL3_CALL
+#endif
+#if defined(LOGUIA_VULKAN) || defined(LOGUIA_METAL) || defined(LOGUIA_D3D11)
+/* -------- src/drawing/gpu.c */
+/* Clip rectangles are in UI units. All three native GPU APIs use a top-left scissor. */
+static int lg__gpu_clip(const lg_cmd *cmd, int width, int height, int rect[4]) {
+    float sx = (float)width / lg__c.w, sy = (float)height / lg__c.h;
+    if (!(cmd->clip_w > 0) || !(cmd->clip_h > 0) || cmd->clip_x != cmd->clip_x || cmd->clip_y != cmd->clip_y) return 0;
+    rect[0] = (int)lg__clamp(cmd->clip_x * sx, 0, (float)width);
+    rect[1] = (int)lg__clamp(cmd->clip_y * sy, 0, (float)height);
+    rect[2] = (int)lg__clamp((cmd->clip_x + cmd->clip_w) * sx + 0.999f, (float)rect[0], (float)width);
+    rect[3] = (int)lg__clamp((cmd->clip_y + cmd->clip_h) * sy + 0.999f, (float)rect[1], (float)height);
+    return rect[0] < rect[2] && rect[1] < rect[3];
+}
+#endif
+#ifdef LOGUIA_VULKAN
+/* -------- src/drawing/vulkan.c */
+/* The host records and submits the pass and waits on its own frame fences. */
+#include <stddef.h>
+/* -------- src/drawing/shaders/vulkan_spv.h */
+/* Generated by tools/vulkan_shaders.py from vulkan.vert and vulkan.frag. */
+static const uint32_t lg__vk_vert[] = {
+    0x07230203, 0x00010000, 0x000d000b, 0x0000002c, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x000b000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000012, 0x00000025,
+    0x00000026, 0x00000028, 0x0000002a, 0x00030047, 0x0000000b, 0x00000002, 0x00050048, 0x0000000b,
+    0x00000000, 0x0000000b, 0x00000000, 0x00050048, 0x0000000b, 0x00000001, 0x0000000b, 0x00000001,
+    0x00050048, 0x0000000b, 0x00000002, 0x0000000b, 0x00000003, 0x00050048, 0x0000000b, 0x00000003,
+    0x0000000b, 0x00000004, 0x00040047, 0x00000012, 0x0000001e, 0x00000000, 0x00030047, 0x00000014,
+    0x00000002, 0x00050048, 0x00000014, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000014,
+    0x00000001, 0x00000023, 0x00000008, 0x00040047, 0x00000025, 0x0000001e, 0x00000000, 0x00040047,
+    0x00000026, 0x0000001e, 0x00000001, 0x00040047, 0x00000028, 0x0000001e, 0x00000001, 0x00040047,
+    0x0000002a, 0x0000001e, 0x00000002, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040015,
+    0x00000008, 0x00000020, 0x00000000, 0x0004002b, 0x00000008, 0x00000009, 0x00000001, 0x0004001c,
+    0x0000000a, 0x00000006, 0x00000009, 0x0006001e, 0x0000000b, 0x00000007, 0x00000006, 0x0000000a,
+    0x0000000a, 0x00040020, 0x0000000c, 0x00000003, 0x0000000b, 0x0004003b, 0x0000000c, 0x0000000d,
+    0x00000003, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b, 0x0000000e, 0x0000000f,
+    0x00000000, 0x00040017, 0x00000010, 0x00000006, 0x00000002, 0x00040020, 0x00000011, 0x00000001,
+    0x00000010, 0x0004003b, 0x00000011, 0x00000012, 0x00000001, 0x0004001e, 0x00000014, 0x00000010,
+    0x0000000e, 0x00040020, 0x00000015, 0x00000009, 0x00000014, 0x0004003b, 0x00000015, 0x00000016,
+    0x00000009, 0x00040020, 0x00000017, 0x00000009, 0x00000010, 0x0004002b, 0x00000006, 0x0000001b,
+    0x3f800000, 0x0005002c, 0x00000010, 0x0000001c, 0x0000001b, 0x0000001b, 0x0004002b, 0x00000006,
+    0x0000001e, 0x00000000, 0x00040020, 0x00000022, 0x00000003, 0x00000007, 0x00040020, 0x00000024,
+    0x00000003, 0x00000010, 0x0004003b, 0x00000024, 0x00000025, 0x00000003, 0x0004003b, 0x00000011,
+    0x00000026, 0x00000001, 0x0004003b, 0x00000022, 0x00000028, 0x00000003, 0x00040020, 0x00000029,
+    0x00000001, 0x00000007, 0x0004003b, 0x00000029, 0x0000002a, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003d, 0x00000010, 0x00000013,
+    0x00000012, 0x00050041, 0x00000017, 0x00000018, 0x00000016, 0x0000000f, 0x0004003d, 0x00000010,
+    0x00000019, 0x00000018, 0x00050085, 0x00000010, 0x0000001a, 0x00000013, 0x00000019, 0x00050083,
+    0x00000010, 0x0000001d, 0x0000001a, 0x0000001c, 0x00050051, 0x00000006, 0x0000001f, 0x0000001d,
+    0x00000000, 0x00050051, 0x00000006, 0x00000020, 0x0000001d, 0x00000001, 0x00070050, 0x00000007,
+    0x00000021, 0x0000001f, 0x00000020, 0x0000001e, 0x0000001b, 0x00050041, 0x00000022, 0x00000023,
+    0x0000000d, 0x0000000f, 0x0003003e, 0x00000023, 0x00000021, 0x0004003d, 0x00000010, 0x00000027,
+    0x00000026, 0x0003003e, 0x00000025, 0x00000027, 0x0004003d, 0x00000007, 0x0000002b, 0x0000002a,
+    0x0003003e, 0x00000028, 0x0000002b, 0x000100fd, 0x00010038,
+};
+static const uint32_t lg__vk_frag[] = {
+    0x07230203, 0x00010000, 0x000d000b, 0x00000034, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0008000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000011, 0x00000015, 0x00000017,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000d, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000d, 0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001e, 0x00000000, 0x00040047,
+    0x00000015, 0x0000001e, 0x00000000, 0x00040047, 0x00000017, 0x0000001e, 0x00000001, 0x00030047,
+    0x0000001a, 0x00000002, 0x00050048, 0x0000001a, 0x00000000, 0x00000023, 0x00000000, 0x00050048,
+    0x0000001a, 0x00000001, 0x00000023, 0x00000008, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00090019, 0x0000000a, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001b, 0x0000000b, 0x0000000a, 0x00040020, 0x0000000c, 0x00000000, 0x0000000b,
+    0x0004003b, 0x0000000c, 0x0000000d, 0x00000000, 0x00040017, 0x0000000f, 0x00000006, 0x00000002,
+    0x00040020, 0x00000010, 0x00000001, 0x0000000f, 0x0004003b, 0x00000010, 0x00000011, 0x00000001,
+    0x00040020, 0x00000014, 0x00000003, 0x00000007, 0x0004003b, 0x00000014, 0x00000015, 0x00000003,
+    0x00040020, 0x00000016, 0x00000001, 0x00000007, 0x0004003b, 0x00000016, 0x00000017, 0x00000001,
+    0x00040015, 0x00000019, 0x00000020, 0x00000001, 0x0004001e, 0x0000001a, 0x0000000f, 0x00000019,
+    0x00040020, 0x0000001b, 0x00000009, 0x0000001a, 0x0004003b, 0x0000001b, 0x0000001c, 0x00000009,
+    0x0004002b, 0x00000019, 0x0000001d, 0x00000001, 0x00040020, 0x0000001e, 0x00000009, 0x00000019,
+    0x0004002b, 0x00000019, 0x00000021, 0x00000000, 0x00020014, 0x00000022, 0x0004002b, 0x00000006,
+    0x00000027, 0x3f800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8,
+    0x00000005, 0x0004003d, 0x0000000b, 0x0000000e, 0x0000000d, 0x0004003d, 0x0000000f, 0x00000012,
+    0x00000011, 0x00050057, 0x00000007, 0x00000013, 0x0000000e, 0x00000012, 0x0004003d, 0x00000007,
+    0x00000018, 0x00000017, 0x00050041, 0x0000001e, 0x0000001f, 0x0000001c, 0x0000001d, 0x0004003d,
+    0x00000019, 0x00000020, 0x0000001f, 0x000500ab, 0x00000022, 0x00000023, 0x00000020, 0x00000021,
+    0x000300f7, 0x00000026, 0x00000000, 0x000400fa, 0x00000023, 0x00000025, 0x0000002e, 0x000200f8,
+    0x00000025, 0x00050051, 0x00000006, 0x0000002c, 0x00000013, 0x00000000, 0x00070050, 0x00000007,
+    0x0000002d, 0x00000027, 0x00000027, 0x00000027, 0x0000002c, 0x000200f9, 0x00000026, 0x000200f8,
+    0x0000002e, 0x000200f9, 0x00000026, 0x000200f8, 0x00000026, 0x000700f5, 0x00000007, 0x00000033,
+    0x0000002d, 0x00000025, 0x00000013, 0x0000002e, 0x00050085, 0x00000007, 0x00000031, 0x00000018,
+    0x00000033, 0x0003003e, 0x00000015, 0x00000031, 0x000100fd, 0x00010038,
+};
+
+typedef struct {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    VkDeviceSize capacity;
+    void *mapped;
+} lg__vk_buffer;
+
+typedef struct {
+    lg__vk_buffer vertices, staging;
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkDescriptorSet set;
+    VkCommandBuffer command_buffer;
+    const lg_context *context, *font_context;
+    const unsigned char *font_pixels;
+    unsigned int font_version;
+    int font_w, font_h, frame;
+} lg__vk_frame;
+
+struct lg_vk_texture {
+    VkDescriptorSet set;
+    lg_vk_texture *next;
+};
+
+struct lg_vk {
+    VkDevice device;
+    VkPhysicalDeviceMemoryProperties memory;
+    VkDescriptorSetLayout sets;
+    VkDescriptorPool pool;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    VkSampler sampler;
+    unsigned int count;
+    lg__vk_frame *frames;
+    lg_vk_texture *textures;
+};
+
+typedef struct { float scale[2]; int atlas; } lg__vk_push;
+
+#define LG__VK_STRUCT(type, name, tag) type name; memset(&name, 0, sizeof name); name.sType = VK_STRUCTURE_TYPE_##tag
+
+static uint32_t lg__vk_memory_type(const lg_vk *g, uint32_t mask, VkMemoryPropertyFlags flags) {
+    uint32_t i;
+    for (i = 0; i < g->memory.memoryTypeCount; i++)
+        if ((mask & (1U << i)) && (g->memory.memoryTypes[i].propertyFlags & flags) == flags) return i;
+    return UINT32_MAX;
+}
+
+static void lg__vk_free_buffer(lg_vk *g, lg__vk_buffer *b) {
+    if (b->mapped) vkUnmapMemory(g->device, b->memory);
+    if (b->buffer) vkDestroyBuffer(g->device, b->buffer, NULL);
+    if (b->memory) vkFreeMemory(g->device, b->memory, NULL);
+    memset(b, 0, sizeof *b);
+}
+
+static VkResult lg__vk_resize(lg_vk *g, lg__vk_buffer *b, VkDeviceSize capacity, VkBufferUsageFlags usage) {
+    lg__vk_buffer replacement;
+    VkMemoryRequirements need;
+    VkResult result;
+    LG__VK_STRUCT(VkBufferCreateInfo, buffer, BUFFER_CREATE_INFO);
+    LG__VK_STRUCT(VkMemoryAllocateInfo, memory, MEMORY_ALLOCATE_INFO);
+    if (b->capacity >= capacity) return VK_SUCCESS;
+    memset(&replacement, 0, sizeof replacement);
+    replacement.capacity = capacity;
+    if (capacity <= UINT64_MAX - capacity / 2) replacement.capacity += capacity / 2;
+    buffer.size = replacement.capacity;
+    buffer.usage = usage;
+    buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    result = vkCreateBuffer(g->device, &buffer, NULL, &replacement.buffer);
+    if (result != VK_SUCCESS) goto done;
+    vkGetBufferMemoryRequirements(g->device, replacement.buffer, &need);
+    memory.memoryTypeIndex = lg__vk_memory_type(g, need.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    memory.allocationSize = need.size;
+    if (memory.memoryTypeIndex == UINT32_MAX) { result = VK_ERROR_FEATURE_NOT_PRESENT; goto done; }
+    result = vkAllocateMemory(g->device, &memory, NULL, &replacement.memory);
+    if (result != VK_SUCCESS) goto done;
+    result = vkBindBufferMemory(g->device, replacement.buffer, replacement.memory, 0);
+    if (result == VK_SUCCESS)
+        result = vkMapMemory(g->device, replacement.memory, 0, VK_WHOLE_SIZE, 0, &replacement.mapped);
+done:
+    if (result == VK_SUCCESS) {
+        lg__vk_free_buffer(g, b);
+        *b = replacement;
+    } else lg__vk_free_buffer(g, &replacement);
+    return result;
+}
+
+static VkResult lg__vk_new_set(lg_vk *g, VkDescriptorSet *set) {
+    LG__VK_STRUCT(VkDescriptorSetAllocateInfo, info, DESCRIPTOR_SET_ALLOCATE_INFO);
+    info.descriptorPool = g->pool;
+    info.descriptorSetCount = 1;
+    info.pSetLayouts = &g->sets;
+    return vkAllocateDescriptorSets(g->device, &info, set);
+}
+
+static void lg__vk_bind_image(lg_vk *g, VkDescriptorSet set, VkImageView view, VkSampler sampler, VkImageLayout layout) {
+    VkDescriptorImageInfo image;
+    LG__VK_STRUCT(VkWriteDescriptorSet, write, WRITE_DESCRIPTOR_SET);
+    image.sampler = sampler ? sampler : g->sampler;
+    image.imageView = view;
+    image.imageLayout = layout;
+    write.dstSet = set;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    vkUpdateDescriptorSets(g->device, 1, &write, 0, NULL);
+}
+
+static VkShaderModule lg__vk_shader(lg_vk *g, const uint32_t *code, size_t size) {
+    VkShaderModule module = VK_NULL_HANDLE;
+    LG__VK_STRUCT(VkShaderModuleCreateInfo, info, SHADER_MODULE_CREATE_INFO);
+    info.pCode = code;
+    info.codeSize = size;
+    if (vkCreateShaderModule(g->device, &info, NULL, &module) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return module;
+}
+
+static VkResult lg__vk_make_pipeline(lg_vk *g, const lg_vk_info *info) {
+    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkVertexInputBindingDescription binding = {0, sizeof(lg_vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(lg_vertex, x)},
+        {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(lg_vertex, u)},
+        {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(lg_vertex, r)}
+    };
+    VkPipelineShaderStageCreateInfo shaders[2];
+    VkPipelineColorBlendAttachmentState color;
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+    LG__VK_STRUCT(VkGraphicsPipelineCreateInfo, pipeline, GRAPHICS_PIPELINE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineRenderingCreateInfo, rendering, PIPELINE_RENDERING_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineVertexInputStateCreateInfo, vertices, PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineInputAssemblyStateCreateInfo, assembly, PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineViewportStateCreateInfo, viewport, PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineRasterizationStateCreateInfo, raster, PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineMultisampleStateCreateInfo, multisample, PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineDepthStencilStateCreateInfo, depth, PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineColorBlendStateCreateInfo, blend, PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineDynamicStateCreateInfo, dynamic, PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+    memset(shaders, 0, sizeof shaders);
+    shaders[0].sType = shaders[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaders[0].pName = shaders[1].pName = "main";
+    shaders[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    shaders[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    shaders[0].module = lg__vk_shader(g, lg__vk_vert, sizeof lg__vk_vert);
+    shaders[1].module = lg__vk_shader(g, lg__vk_frag, sizeof lg__vk_frag);
+    if (shaders[0].module && shaders[1].module) {
+        vertices.vertexBindingDescriptionCount = 1;
+        vertices.pVertexBindingDescriptions = &binding;
+        vertices.vertexAttributeDescriptionCount = 3;
+        vertices.pVertexAttributeDescriptions = attributes;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        viewport.viewportCount = viewport.scissorCount = 1;
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.lineWidth = 1.0f;
+        multisample.rasterizationSamples = info->samples ? info->samples : VK_SAMPLE_COUNT_1_BIT;
+        memset(&color, 0, sizeof color);
+        color.blendEnable = VK_TRUE;
+        color.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        color.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        blend.attachmentCount = 1;
+        blend.pAttachments = &color;
+        dynamic.dynamicStateCount = 2;
+        dynamic.pDynamicStates = states;
+        pipeline.stageCount = 2;
+        pipeline.pStages = shaders;
+        pipeline.pVertexInputState = &vertices;
+        pipeline.pInputAssemblyState = &assembly;
+        pipeline.pViewportState = &viewport;
+        pipeline.pRasterizationState = &raster;
+        pipeline.pMultisampleState = &multisample;
+        pipeline.pDepthStencilState = &depth;
+        pipeline.pColorBlendState = &blend;
+        pipeline.pDynamicState = &dynamic;
+        pipeline.layout = g->layout;
+        pipeline.renderPass = info->render_pass;
+        pipeline.subpass = info->subpass;
+        if (!info->render_pass) {
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachmentFormats = &info->color_format;
+            rendering.depthAttachmentFormat = info->depth_format;
+            rendering.stencilAttachmentFormat = info->stencil_format;
+            pipeline.pNext = &rendering;
+        }
+        result = vkCreateGraphicsPipelines(g->device, VK_NULL_HANDLE, 1, &pipeline, NULL, &g->pipeline);
+    }
+    if (shaders[0].module) vkDestroyShaderModule(g->device, shaders[0].module, NULL);
+    if (shaders[1].module) vkDestroyShaderModule(g->device, shaders[1].module, NULL);
+    return result;
+}
+
+static void lg__vk_free_atlas(lg_vk *g, lg__vk_frame *frame) {
+    if (frame->view) vkDestroyImageView(g->device, frame->view, NULL);
+    if (frame->image) vkDestroyImage(g->device, frame->image, NULL);
+    if (frame->memory) vkFreeMemory(g->device, frame->memory, NULL);
+    frame->view = VK_NULL_HANDLE;
+    frame->image = VK_NULL_HANDLE;
+    frame->memory = VK_NULL_HANDLE;
+    frame->font_context = NULL;
+}
+
+LGDEF void lg_vk_destroy(lg_vk *g) {
+    unsigned int i;
+    if (!g) return;
+    if (g->pool) vkDestroyDescriptorPool(g->device, g->pool, NULL);
+    for (i = 0; i < g->count; i++) {
+        lg__vk_free_buffer(g, &g->frames[i].vertices);
+        lg__vk_free_buffer(g, &g->frames[i].staging);
+        lg__vk_free_atlas(g, &g->frames[i]);
+    }
+    while (g->textures) {
+        lg_vk_texture *texture = g->textures;
+        g->textures = texture->next;
+        LOGUIA_FREE(texture);
+    }
+    if (g->pipeline) vkDestroyPipeline(g->device, g->pipeline, NULL);
+    if (g->layout) vkDestroyPipelineLayout(g->device, g->layout, NULL);
+    if (g->sets) vkDestroyDescriptorSetLayout(g->device, g->sets, NULL);
+    if (g->sampler) vkDestroySampler(g->device, g->sampler, NULL);
+    LOGUIA_FREE(g->frames);
+    LOGUIA_FREE(g);
+}
+
+LGDEF lg_vk *lg_vk_create(const lg_vk_info *info) {
+    lg_vk *g;
+    unsigned int textures, i;
+    VkDescriptorSetLayoutBinding binding;
+    VkDescriptorPoolSize size;
+    VkPushConstantRange range;
+    LG__VK_STRUCT(VkDescriptorSetLayoutCreateInfo, sets, DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+    LG__VK_STRUCT(VkDescriptorPoolCreateInfo, pool, DESCRIPTOR_POOL_CREATE_INFO);
+    LG__VK_STRUCT(VkPipelineLayoutCreateInfo, layout, PIPELINE_LAYOUT_CREATE_INFO);
+    LG__VK_STRUCT(VkSamplerCreateInfo, sampler, SAMPLER_CREATE_INFO);
+    if (!info || !info->device || !info->physical_device || !info->frames_in_flight ||
+        (!info->render_pass && info->color_format == VK_FORMAT_UNDEFINED)) return NULL;
+    textures = info->max_textures ? info->max_textures : 64;
+    if (textures > UINT32_MAX - info->frames_in_flight ||
+        sizeof(lg__vk_frame) > SIZE_MAX / info->frames_in_flight) return NULL;
+    g = (lg_vk *)LOGUIA_MALLOC(sizeof *g);
+    if (!g) return NULL;
+    memset(g, 0, sizeof *g);
+    g->device = info->device;
+    g->frames = (lg__vk_frame *)LOGUIA_MALLOC(sizeof *g->frames * info->frames_in_flight);
+    if (!g->frames) goto fail;
+    g->count = info->frames_in_flight;
+    memset(g->frames, 0, sizeof *g->frames * g->count);
+    vkGetPhysicalDeviceMemoryProperties(info->physical_device, &g->memory);
+    memset(&binding, 0, sizeof binding);
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    sets.bindingCount = 1;
+    sets.pBindings = &binding;
+    if (vkCreateDescriptorSetLayout(g->device, &sets, NULL, &g->sets) != VK_SUCCESS) goto fail;
+    size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    size.descriptorCount = g->count + textures;
+    pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pool.maxSets = size.descriptorCount;
+    pool.poolSizeCount = 1;
+    pool.pPoolSizes = &size;
+    if (vkCreateDescriptorPool(g->device, &pool, NULL, &g->pool) != VK_SUCCESS) goto fail;
+    for (i = 0; i < g->count; i++)
+        if (lg__vk_new_set(g, &g->frames[i].set) != VK_SUCCESS) goto fail;
+    range.offset = 0;
+    range.size = sizeof(lg__vk_push);
+    range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &g->sets;
+    layout.pushConstantRangeCount = 1;
+    layout.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(g->device, &layout, NULL, &g->layout) != VK_SUCCESS) goto fail;
+    sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+    sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler.maxLod = VK_LOD_CLAMP_NONE;
+    if (vkCreateSampler(g->device, &sampler, NULL, &g->sampler) != VK_SUCCESS ||
+        lg__vk_make_pipeline(g, info) != VK_SUCCESS) goto fail;
+    return g;
+fail:
+    lg_vk_destroy(g);
+    return NULL;
+}
+
+static VkResult lg__vk_atlas_image(lg_vk *g, lg__vk_frame *frame, const lg_font *font) {
+    VkMemoryRequirements need;
+    VkResult result;
+    LG__VK_STRUCT(VkImageCreateInfo, image, IMAGE_CREATE_INFO);
+    LG__VK_STRUCT(VkMemoryAllocateInfo, memory, MEMORY_ALLOCATE_INFO);
+    LG__VK_STRUCT(VkImageViewCreateInfo, view, IMAGE_VIEW_CREATE_INFO);
+    lg__vk_free_atlas(g, frame);
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = VK_FORMAT_R8_UNORM;
+    image.extent.width = (uint32_t)font->width;
+    image.extent.height = (uint32_t)font->height;
+    image.extent.depth = 1;
+    image.mipLevels = image.arrayLayers = 1;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    result = vkCreateImage(g->device, &image, NULL, &frame->image);
+    if (result != VK_SUCCESS) goto fail;
+    vkGetImageMemoryRequirements(g->device, frame->image, &need);
+    memory.allocationSize = need.size;
+    memory.memoryTypeIndex = lg__vk_memory_type(g, need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memory.memoryTypeIndex == UINT32_MAX) memory.memoryTypeIndex = lg__vk_memory_type(g, need.memoryTypeBits, 0);
+    if (memory.memoryTypeIndex == UINT32_MAX) { result = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
+    result = vkAllocateMemory(g->device, &memory, NULL, &frame->memory);
+    if (result != VK_SUCCESS) goto fail;
+    result = vkBindImageMemory(g->device, frame->image, frame->memory, 0);
+    if (result != VK_SUCCESS) goto fail;
+    view.image = frame->image;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = image.format;
+    view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view.subresourceRange.levelCount = view.subresourceRange.layerCount = 1;
+    result = vkCreateImageView(g->device, &view, NULL, &frame->view);
+    if (result != VK_SUCCESS) goto fail;
+    lg__vk_bind_image(g, frame->set, frame->view, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return VK_SUCCESS;
+fail:
+    lg__vk_free_atlas(g, frame);
+    return result;
+}
+
+static VkResult lg__vk_upload(lg_vk *g, lg__vk_frame *frame, VkCommandBuffer cb, const lg_font *font) {
+    VkBufferImageCopy copy;
+    VkResult result;
+    size_t bytes = (size_t)font->width * (size_t)font->height;
+    LG__VK_STRUCT(VkImageMemoryBarrier, barrier, IMAGE_MEMORY_BARRIER);
+    if (frame->font_context == lg__current && frame->font_pixels == font->pixels && frame->font_version == font->version &&
+        frame->font_w == font->width && frame->font_h == font->height) return VK_SUCCESS;
+    result = lg__vk_resize(g, &frame->staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if (result != VK_SUCCESS) return result;
+    if (!frame->view || frame->font_w != font->width || frame->font_h != font->height) {
+        result = lg__vk_atlas_image(g, frame, font);
+        if (result != VK_SUCCESS) return result;
+    }
+    memcpy(frame->staging.mapped, font->pixels, bytes);
+    barrier.image = frame->image;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;   /* the slot fence has completed, and we replace all pixels */
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = barrier.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+    memset(&copy, 0, sizeof copy);
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent.width = (uint32_t)font->width;
+    copy.imageExtent.height = (uint32_t)font->height;
+    copy.imageExtent.depth = 1;
+    vkCmdCopyBufferToImage(cb, frame->staging.buffer, frame->image, barrier.newLayout, 1, &copy);
+    barrier.oldLayout = barrier.newLayout;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+    frame->font_context = lg__current;
+    frame->font_pixels = font->pixels;
+    frame->font_version = font->version;
+    frame->font_w = font->width;
+    frame->font_h = font->height;
+    return VK_SUCCESS;
+}
+
+LGDEF VkResult lg_vk_prepare(lg_vk *g, unsigned int slot, VkCommandBuffer cb) {
+    const lg_draw_list *draw = lg_get_draw_list();
+    const lg_font *font = lg_get_font();
+    lg__vk_frame *frame;
+    size_t vertices, indices;
+    VkResult result;
+    if (!g || slot >= g->count || !cb) return VK_ERROR_INITIALIZATION_FAILED;
+    frame = &g->frames[slot];
+    frame->command_buffer = VK_NULL_HANDLE;
+    if (!draw->cmd_count) return VK_SUCCESS;
+    if (!font->pixels || font->width < 1 || font->height < 1 ||
+        (size_t)font->width > SIZE_MAX / (size_t)font->height ||
+        (size_t)draw->vertex_count > SIZE_MAX / sizeof *draw->vertices ||
+        (size_t)draw->index_count > SIZE_MAX / sizeof *draw->indices) return VK_ERROR_INITIALIZATION_FAILED;
+    vertices = (size_t)draw->vertex_count * sizeof *draw->vertices;
+    indices = (size_t)draw->index_count * sizeof *draw->indices;
+    if (vertices > SIZE_MAX - indices) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    result = lg__vk_resize(g, &frame->vertices, vertices + indices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    if (result != VK_SUCCESS) return result;
+    result = lg__vk_upload(g, frame, cb, font);
+    if (result != VK_SUCCESS) return result;
+    memcpy(frame->vertices.mapped, draw->vertices, vertices);
+    memcpy((unsigned char *)frame->vertices.mapped + vertices, draw->indices, indices);
+    frame->command_buffer = cb;
+    frame->context = lg__current;
+    frame->frame = lg__c.frame;
+    return VK_SUCCESS;
+}
+
+LGDEF void lg_vk_render(lg_vk *g, unsigned int slot, VkCommandBuffer cb, int width, int height) {
+    const lg_draw_list *draw = lg_get_draw_list();
+    lg__vk_frame *frame;
+    VkViewport viewport;
+    VkDeviceSize offset = 0;
+    lg__vk_push push;
+    int i;
+    if (!g || slot >= g->count || !cb || width < 1 || height < 1 || width > 1000000 || height > 1000000 ||
+        lg__c.w <= 0 || lg__c.h <= 0 || !draw->cmd_count) return;
+    frame = &g->frames[slot];
+    if (frame->command_buffer != cb || frame->context != lg__current || frame->frame != lg__c.frame) return;
+    memset(&viewport, 0, sizeof viewport);
+    viewport.width = (float)width;
+    viewport.height = (float)height;
+    viewport.maxDepth = 1.0f;
+    push.scale[0] = 2.0f / lg__c.w;
+    push.scale[1] = 2.0f / lg__c.h;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g->pipeline);
+    vkCmdSetViewport(cb, 0, 1, &viewport);
+    vkCmdBindVertexBuffers(cb, 0, 1, &frame->vertices.buffer, &offset);
+    vkCmdBindIndexBuffer(cb, frame->vertices.buffer, (VkDeviceSize)draw->vertex_count * sizeof *draw->vertices, VK_INDEX_TYPE_UINT32);
+    for (i = 0; i < draw->cmd_count; i++) {
+        const lg_cmd *command = &draw->cmds[i];
+        const lg_vk_texture *texture = (const lg_vk_texture *)command->texture;
+        VkRect2D rect;
+        int clip[4];
+        if (!lg__gpu_clip(command, width, height, clip)) continue;
+        rect.offset.x = clip[0]; rect.offset.y = clip[1];
+        rect.extent.width = (uint32_t)(clip[2] - clip[0]); rect.extent.height = (uint32_t)(clip[3] - clip[1]);
+        vkCmdSetScissor(cb, 0, 1, &rect);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g->layout, 0, 1,
+                                texture ? &texture->set : &frame->set, 0, NULL);
+        push.atlas = texture == NULL;
+        vkCmdPushConstants(cb, g->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+        vkCmdDrawIndexed(cb, command->index_count, 1, command->first_index, 0, 0);
+    }
+}
+
+LGDEF void lg_vk_discard(lg_vk *g, unsigned int slot) {
+    if (!g || slot >= g->count) return;
+    g->frames[slot].command_buffer = VK_NULL_HANDLE;
+    g->frames[slot].font_context = NULL;
+}
+
+LGDEF lg_vk_texture *lg_vk_texture_create(lg_vk *g, VkImageView view, VkSampler sampler, VkImageLayout layout) {
+    lg_vk_texture *texture;
+    if (!g || !view || layout == VK_IMAGE_LAYOUT_UNDEFINED) return NULL;
+    texture = (lg_vk_texture *)LOGUIA_MALLOC(sizeof *texture);
+    if (!texture) return NULL;
+    if (lg__vk_new_set(g, &texture->set) != VK_SUCCESS) { LOGUIA_FREE(texture); return NULL; }
+    lg__vk_bind_image(g, texture->set, view, sampler, layout);
+    texture->next = g->textures;
+    g->textures = texture;
+    return texture;
+}
+
+LGDEF void lg_vk_texture_destroy(lg_vk *g, lg_vk_texture *texture) {
+    lg_vk_texture **link;
+    if (!g || !texture) return;
+    for (link = &g->textures; *link && *link != texture; link = &(*link)->next) {}
+    if (*link) {
+        *link = texture->next;
+        vkFreeDescriptorSets(g->device, g->pool, 1, &texture->set);
+        LOGUIA_FREE(texture);
+    }
+}
+#undef LG__VK_STRUCT
+#endif
+#ifdef LOGUIA_METAL
+/* -------- src/drawing/metal.c */
+/* Use the Objective-C runtime so the module can be compiled as C or C++. */
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+#include <stddef.h>
+
+#define LG__METAL_FN(result, ...) ((result (*)(id, SEL, __VA_ARGS__))objc_msgSend)
+#define LG__METAL_FN0(result) ((result (*)(id, SEL))objc_msgSend)
+#define LG__METAL_SEL(name) sel_registerName(name)
+
+typedef struct { unsigned long x, y, z, width, height, depth; } lg__metal_region;   /* MTLRegion */
+typedef struct { unsigned long x, y, width, height; } lg__metal_scissor;             /* MTLScissorRect */
+typedef struct { double x, y, width, height, near_z, far_z; } lg__metal_viewport;     /* MTLViewport */
+
+struct lg_metal {
+    id device, pipeline, depth, atlas;
+    const lg_context *context;
+    const unsigned char *pixels;
+    unsigned int version;
+    int font_w, font_h;
+};
+
+static id lg__metal_class(const char *name) { return (id)objc_getClass(name); }
+static id lg__metal_make(const char *name) {
+    return LG__METAL_FN0(id)(lg__metal_class(name), LG__METAL_SEL("new"));
+}
+static void lg__metal_release(id object) { LG__METAL_FN0(void)(object, LG__METAL_SEL("release")); }
+static void lg__metal_set(id object, const char *name, unsigned long value) {
+    LG__METAL_FN(void, unsigned long)(object, LG__METAL_SEL(name), value);
+}
+static id lg__metal_string(const char *text) {
+    return LG__METAL_FN(id, const char *)(lg__metal_class("NSString"), LG__METAL_SEL("stringWithUTF8String:"), text);
+}
+
+LGDEF void lg_metal_destroy(lg_metal *g) {
+    if (!g) return;
+    lg__metal_release(g->atlas);
+    lg__metal_release(g->depth);
+    lg__metal_release(g->pipeline);
+    lg__metal_release(g->device);
+    LOGUIA_FREE(g);
+}
+
+LGDEF lg_metal *lg_metal_create(void *device, lg_metal_target target) {
+    static const char source[] =
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct Vertex { packed_float2 xy; packed_float2 uv; uchar4 color; };\n"
+        "struct Varying { float4 position [[position]]; float2 uv; float4 tint; };\n"
+        "vertex Varying lgVertex(uint index [[vertex_id]], const device Vertex* vertices [[buffer(0)]],\n"
+        "                       constant float2& scale [[buffer(1)]]) {\n"
+        "    Vertex v = vertices[index];\n"
+        "    Varying out; out.position = float4(float2(v.xy) * scale * float2(1,-1) + float2(-1,1),0,1);\n"
+        "    out.uv = float2(v.uv); out.tint = float4(v.color) / 255.0; return out;\n"
+        "}\n"
+        "fragment float4 lgFragment(Varying in [[stage_in]], texture2d<float> image [[texture(0)]],\n"
+        "                           constant uint& atlas [[buffer(0)]]) {\n"
+        "    constexpr sampler imageSampler(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+        "    float4 pixel = image.sample(imageSampler, in.uv);\n"
+        "    return in.tint * (atlas ? float4(1,1,1,pixel.r) : pixel);\n"
+        "}\n";
+    lg_metal *g;
+    id pool, descriptor, depth, colors, color, library, vertex, fragment;
+    if (!device || !target.color_format) return NULL;
+    g = (lg_metal *)LOGUIA_MALLOC(sizeof *g);
+    if (!g) return NULL;
+    memset(g, 0, sizeof *g);
+    g->device = LG__METAL_FN0(id)((id)device, LG__METAL_SEL("retain"));
+    pool = lg__metal_make("NSAutoreleasePool");
+    library = LG__METAL_FN(id, id, id, id *)(g->device, LG__METAL_SEL("newLibraryWithSource:options:error:"),
+                                             lg__metal_string(source), NULL, NULL);
+    vertex = LG__METAL_FN(id, id)(library, LG__METAL_SEL("newFunctionWithName:"), lg__metal_string("lgVertex"));
+    fragment = LG__METAL_FN(id, id)(library, LG__METAL_SEL("newFunctionWithName:"), lg__metal_string("lgFragment"));
+    descriptor = lg__metal_make("MTLRenderPipelineDescriptor");
+    depth = lg__metal_make("MTLDepthStencilDescriptor");
+    if (descriptor && vertex && fragment && depth) {
+        LG__METAL_FN(void, id)(descriptor, LG__METAL_SEL("setVertexFunction:"), vertex);
+        LG__METAL_FN(void, id)(descriptor, LG__METAL_SEL("setFragmentFunction:"), fragment);
+        lg__metal_set(descriptor, "setRasterSampleCount:", target.samples ? target.samples : 1);
+        lg__metal_set(descriptor, "setDepthAttachmentPixelFormat:", target.depth_format);
+        lg__metal_set(descriptor, "setStencilAttachmentPixelFormat:", target.stencil_format);
+        colors = LG__METAL_FN0(id)(descriptor, LG__METAL_SEL("colorAttachments"));
+        color = LG__METAL_FN(id, unsigned long)(colors, LG__METAL_SEL("objectAtIndexedSubscript:"), 0);
+        lg__metal_set(color, "setPixelFormat:", target.color_format);
+        LG__METAL_FN(void, BOOL)(color, LG__METAL_SEL("setBlendingEnabled:"), YES);
+        lg__metal_set(color, "setSourceRGBBlendFactor:", 4);           /* MTLBlendFactorSourceAlpha */
+        lg__metal_set(color, "setDestinationRGBBlendFactor:", 5);      /* MTLBlendFactorOneMinusSourceAlpha */
+        lg__metal_set(color, "setSourceAlphaBlendFactor:", 1);          /* MTLBlendFactorOne */
+        lg__metal_set(color, "setDestinationAlphaBlendFactor:", 5);
+        lg__metal_set(depth, "setDepthCompareFunction:", 7);          /* MTLCompareFunctionAlways */
+        g->pipeline = LG__METAL_FN(id, id, id *)(g->device, LG__METAL_SEL("newRenderPipelineStateWithDescriptor:error:"), descriptor, NULL);
+        g->depth = LG__METAL_FN(id, id)(g->device, LG__METAL_SEL("newDepthStencilStateWithDescriptor:"), depth);
+    }
+    lg__metal_release(depth);
+    lg__metal_release(descriptor);
+    lg__metal_release(vertex);
+    lg__metal_release(fragment);
+    lg__metal_release(library);
+    lg__metal_release(pool);
+    if (!g->pipeline || !g->depth) { lg_metal_destroy(g); return NULL; }
+    return g;
+}
+
+static int lg__metal_atlas(lg_metal *g, const lg_font *font) {
+    id descriptor, atlas;
+    lg__metal_region region = {0, 0, 0, (unsigned long)font->width, (unsigned long)font->height, 1};
+    if (g->context == lg__current && g->pixels == font->pixels && g->version == font->version &&
+        g->font_w == font->width && g->font_h == font->height) return 1;
+    descriptor = LG__METAL_FN(id, unsigned long, unsigned long, unsigned long, BOOL)(
+        lg__metal_class("MTLTextureDescriptor"), LG__METAL_SEL("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
+        10 /* MTLPixelFormatR8Unorm */, region.width, region.height, NO);
+    lg__metal_set(descriptor, "setUsage:", 1);                        /* MTLTextureUsageShaderRead */
+    atlas = LG__METAL_FN(id, id)(g->device, LG__METAL_SEL("newTextureWithDescriptor:"), descriptor);
+    if (!atlas) return 0;
+    LG__METAL_FN(void, lg__metal_region, unsigned long, const void *, unsigned long)(
+        atlas, LG__METAL_SEL("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), region, 0, font->pixels, region.width);
+    lg__metal_release(g->atlas);
+    g->atlas = atlas;
+    g->context = lg__current;
+    g->pixels = font->pixels;
+    g->version = font->version;
+    g->font_w = font->width;
+    g->font_h = font->height;
+    return 1;
+}
+
+LGDEF int lg_metal_render(lg_metal *g, void *render_encoder, int width, int height) {
+    const lg_draw_list *draw = lg_get_draw_list();
+    const lg_font *font = lg_get_font();
+    lg__metal_viewport viewport = {0, 0, (double)width, (double)height, 0, 1};
+    id encoder = (id)render_encoder, pool, vertices = NULL, indices = NULL;
+    float scale[2];
+    int i, ok = 0;
+    if (!g || !encoder || width < 1 || height < 1 || width > 1000000 || height > 1000000 ||
+        lg__c.w <= 0 || lg__c.h <= 0 || !font->pixels || font->width < 1 || font->height < 1) return 0;
+    if (!draw->cmd_count) return 1;
+    pool = lg__metal_make("NSAutoreleasePool");
+    if (!lg__metal_atlas(g, font)) goto done;
+    vertices = LG__METAL_FN(id, const void *, unsigned long, unsigned long)(
+        g->device, LG__METAL_SEL("newBufferWithBytes:length:options:"), draw->vertices,
+        (unsigned long)draw->vertex_count * sizeof *draw->vertices, 0);
+    indices = LG__METAL_FN(id, const void *, unsigned long, unsigned long)(
+        g->device, LG__METAL_SEL("newBufferWithBytes:length:options:"), draw->indices,
+        (unsigned long)draw->index_count * sizeof *draw->indices, 0);
+    if (!vertices || !indices) goto done;
+    scale[0] = 2.0f / lg__c.w;
+    scale[1] = 2.0f / lg__c.h;
+    LG__METAL_FN(void, id)(encoder, LG__METAL_SEL("setRenderPipelineState:"), g->pipeline);
+    LG__METAL_FN(void, id)(encoder, LG__METAL_SEL("setDepthStencilState:"), g->depth);
+    lg__metal_set(encoder, "setCullMode:", 0);                         /* MTLCullModeNone */
+    lg__metal_set(encoder, "setTriangleFillMode:", 0);                 /* MTLTriangleFillModeFill */
+    LG__METAL_FN(void, lg__metal_viewport)(encoder, LG__METAL_SEL("setViewport:"), viewport);
+    LG__METAL_FN(void, id, unsigned long, unsigned long)(encoder, LG__METAL_SEL("setVertexBuffer:offset:atIndex:"), vertices, 0, 0);
+    LG__METAL_FN(void, const void *, unsigned long, unsigned long)(encoder, LG__METAL_SEL("setVertexBytes:length:atIndex:"), scale, sizeof scale, 1);
+    for (i = 0; i < draw->cmd_count; i++) {
+        const lg_cmd *command = &draw->cmds[i];
+        unsigned int atlas = command->texture == NULL;
+        int clip[4];
+        lg__metal_scissor rect;
+        if (!lg__gpu_clip(command, width, height, clip)) continue;
+        rect.x = (unsigned long)clip[0]; rect.y = (unsigned long)clip[1];
+        rect.width = (unsigned long)(clip[2] - clip[0]); rect.height = (unsigned long)(clip[3] - clip[1]);
+        LG__METAL_FN(void, lg__metal_scissor)(encoder, LG__METAL_SEL("setScissorRect:"), rect);
+        LG__METAL_FN(void, const void *, unsigned long, unsigned long)(encoder, LG__METAL_SEL("setFragmentBytes:length:atIndex:"),
+                                                                       &atlas, sizeof atlas, 0);
+        LG__METAL_FN(void, id, unsigned long)(encoder, LG__METAL_SEL("setFragmentTexture:atIndex:"),
+                                              atlas ? g->atlas : (id)command->texture, 0);
+        LG__METAL_FN(void, unsigned long, unsigned long, unsigned long, id, unsigned long)(
+            encoder, LG__METAL_SEL("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"),
+            3 /* MTLPrimitiveTypeTriangle */, command->index_count, 1 /* MTLIndexTypeUInt32 */, indices,
+            (unsigned long)command->first_index * sizeof *draw->indices);
+    }
+    ok = 1;
+done:
+    lg__metal_release(vertices);
+    lg__metal_release(indices);
+    lg__metal_release(pool);
+    return ok;
+}
+#undef LG__METAL_SEL
+#undef LG__METAL_FN0
+#undef LG__METAL_FN
+#endif
+#ifdef LOGUIA_D3D11
+/* -------- src/drawing/d3d11.c */
+/* The host supplies the device, context and render target. */
+#include <d3dcompiler.h>
+#include <float.h>
+#include <limits.h>
+#include <stddef.h>
+
+#if defined(__cplusplus) && !defined(CINTERFACE)
+#define LG__D3D_CALL(o, method, ...) (o)->method(__VA_ARGS__)
+#define LG__D3D_CALL0(o, method) (o)->method()
+#else
+#define LG__D3D_CALL(o, method, ...) (o)->lpVtbl->method(o, __VA_ARGS__)
+#define LG__D3D_CALL0(o, method) (o)->lpVtbl->method(o)
+#endif
+#define LG__D3D_RELEASE(o) do { if (o) LG__D3D_CALL0(o, Release); } while (0)
+
+struct lg_d3d11 {
+    ID3D11Device *device;
+    ID3D11VertexShader *vertex;
+    ID3D11PixelShader *pixel;
+    ID3D11InputLayout *layout;
+    ID3D11Buffer *vertices, *indices, *constants;
+    ID3D11ShaderResourceView *atlas;
+    ID3D11SamplerState *sampler;
+    ID3D11BlendState *blend;
+    ID3D11DepthStencilState *depth;
+    ID3D11RasterizerState *raster;
+    UINT vertex_capacity, index_capacity;
+    unsigned int version;
+    const unsigned char *pixels;
+    const lg_context *context;
+    int font_w, font_h;
+};
+
+typedef struct { float scale[2]; UINT atlas, padding; } lg__d3d_constants;
+
+LGDEF void lg_d3d11_destroy(lg_d3d11 *g) {
+    if (!g) return;
+    LG__D3D_RELEASE(g->raster);
+    LG__D3D_RELEASE(g->depth);
+    LG__D3D_RELEASE(g->blend);
+    LG__D3D_RELEASE(g->sampler);
+    LG__D3D_RELEASE(g->atlas);
+    LG__D3D_RELEASE(g->constants);
+    LG__D3D_RELEASE(g->indices);
+    LG__D3D_RELEASE(g->vertices);
+    LG__D3D_RELEASE(g->layout);
+    LG__D3D_RELEASE(g->pixel);
+    LG__D3D_RELEASE(g->vertex);
+    LG__D3D_RELEASE(g->device);
+    LOGUIA_FREE(g);
+}
+
+static int lg__d3d_shaders(lg_d3d11 *g) {
+    static const char source[] =
+        "cbuffer Draw : register(b0) { float2 scale; uint atlas; uint padding; };\n"
+        "struct Vertex { float2 xy : POSITION; float2 uv : TEXCOORD; float4 tint : COLOR; };\n"
+        "struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD; float4 tint : COLOR; };\n"
+        "Varying lgVertex(Vertex v) {\n"
+        "    Varying o; o.position = float4(v.xy * scale * float2(1,-1) + float2(-1,1),0,1);\n"
+        "    o.uv = v.uv; o.tint = v.tint; return o;\n"
+        "}\n"
+        "Texture2D image : register(t0); SamplerState imageSampler : register(s0);\n"
+        "float4 lgPixel(Varying i) : SV_Target {\n"
+        "    float4 pixel = image.Sample(imageSampler, i.uv);\n"
+        "    return i.tint * (atlas ? float4(1,1,1,pixel.r) : pixel);\n"
+        "}\n";
+    const D3D11_INPUT_ELEMENT_DESC attributes[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(lg_vertex, x), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(lg_vertex, u), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(lg_vertex, r), D3D11_INPUT_PER_VERTEX_DATA, 0}
+    };
+    typedef HRESULT (WINAPI *lg__compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
+                                           LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
+    HMODULE library = LoadLibraryW(L"d3dcompiler_47.dll");
+    lg__compile compile;
+    ID3DBlob *vertex = NULL, *pixel = NULL;
+    int ok = 0;
+    if (!library) return 0;
+    compile = (lg__compile)(void (*)(void))GetProcAddress(library, "D3DCompile");
+    if (compile &&
+        SUCCEEDED(compile(source, sizeof source - 1, NULL, NULL, NULL, "lgVertex", "vs_4_0", 0, 0, &vertex, NULL)) &&
+        SUCCEEDED(compile(source, sizeof source - 1, NULL, NULL, NULL, "lgPixel", "ps_4_0", 0, 0, &pixel, NULL))) {
+        const void *code = LG__D3D_CALL0(vertex, GetBufferPointer);
+        SIZE_T size = LG__D3D_CALL0(vertex, GetBufferSize);
+        ok = SUCCEEDED(LG__D3D_CALL(g->device, CreateVertexShader, code, size, NULL, &g->vertex)) &&
+             SUCCEEDED(LG__D3D_CALL(g->device, CreatePixelShader, LG__D3D_CALL0(pixel, GetBufferPointer),
+                                     LG__D3D_CALL0(pixel, GetBufferSize), NULL, &g->pixel)) &&
+             SUCCEEDED(LG__D3D_CALL(g->device, CreateInputLayout, attributes, 3, code, size, &g->layout));
+    }
+    LG__D3D_RELEASE(vertex);
+    LG__D3D_RELEASE(pixel);
+    FreeLibrary(library);
+    return ok;
+}
+
+static int lg__d3d_buffer(lg_d3d11 *g, UINT capacity, UINT bind, ID3D11Buffer **buffer) {
+    D3D11_BUFFER_DESC info;
+    memset(&info, 0, sizeof info);
+    info.ByteWidth = capacity;
+    info.Usage = D3D11_USAGE_DYNAMIC;
+    info.BindFlags = bind;
+    info.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(LG__D3D_CALL(g->device, CreateBuffer, &info, NULL, buffer));
+}
+
+LGDEF lg_d3d11 *lg_d3d11_create(ID3D11Device *device) {
+    lg_d3d11 *g;
+    D3D11_SAMPLER_DESC sampler;
+    D3D11_BLEND_DESC blend;
+    D3D11_DEPTH_STENCIL_DESC depth;
+    D3D11_RASTERIZER_DESC raster;
+    if (!device) return NULL;
+    g = (lg_d3d11 *)LOGUIA_MALLOC(sizeof *g);
+    if (!g) return NULL;
+    memset(g, 0, sizeof *g);
+    g->device = device;
+    LG__D3D_CALL0(device, AddRef);
+    memset(&sampler, 0, sizeof sampler);
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sampler.MaxAnisotropy = 1;
+    sampler.MaxLOD = FLT_MAX;
+    memset(&blend, 0, sizeof blend);
+    blend.RenderTarget[0].BlendEnable = TRUE;
+    blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    memset(&depth, 0, sizeof depth);
+    depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    depth.FrontFace.StencilFailOp = depth.FrontFace.StencilDepthFailOp = depth.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+    depth.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+    depth.BackFace = depth.FrontFace;
+    memset(&raster, 0, sizeof raster);
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = raster.ScissorEnable = raster.MultisampleEnable = TRUE;
+    if (!lg__d3d_shaders(g) ||
+        !lg__d3d_buffer(g, sizeof(lg__d3d_constants), D3D11_BIND_CONSTANT_BUFFER, &g->constants) ||
+        FAILED(LG__D3D_CALL(device, CreateSamplerState, &sampler, &g->sampler)) ||
+        FAILED(LG__D3D_CALL(device, CreateBlendState, &blend, &g->blend)) ||
+        FAILED(LG__D3D_CALL(device, CreateDepthStencilState, &depth, &g->depth)) ||
+        FAILED(LG__D3D_CALL(device, CreateRasterizerState, &raster, &g->raster))) {
+        lg_d3d11_destroy(g);
+        return NULL;
+    }
+    return g;
+}
+
+static int lg__d3d_atlas(lg_d3d11 *g, const lg_font *font) {
+    D3D11_TEXTURE2D_DESC info;
+    D3D11_SUBRESOURCE_DATA data;
+    ID3D11Texture2D *image = NULL;
+    ID3D11ShaderResourceView *view = NULL;
+    HRESULT result;
+    if (g->context == lg__current && g->pixels == font->pixels && g->version == font->version &&
+        g->font_w == font->width && g->font_h == font->height) return 1;
+    memset(&info, 0, sizeof info);
+    info.Width = (UINT)font->width;
+    info.Height = (UINT)font->height;
+    info.MipLevels = info.ArraySize = info.SampleDesc.Count = 1;
+    info.Format = DXGI_FORMAT_R8_UNORM;
+    info.Usage = D3D11_USAGE_IMMUTABLE;
+    info.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    memset(&data, 0, sizeof data);
+    data.pSysMem = font->pixels;
+    data.SysMemPitch = (UINT)font->width;
+    if (FAILED(LG__D3D_CALL(g->device, CreateTexture2D, &info, &data, &image))) return 0;
+    result = LG__D3D_CALL(g->device, CreateShaderResourceView, (ID3D11Resource *)image, NULL, &view);
+    LG__D3D_RELEASE(image);
+    if (FAILED(result)) return 0;
+    LG__D3D_RELEASE(g->atlas);
+    g->atlas = view;
+    g->context = lg__current;
+    g->pixels = font->pixels;
+    g->version = font->version;
+    g->font_w = font->width;
+    g->font_h = font->height;
+    return 1;
+}
+
+static int lg__d3d_resize(lg_d3d11 *g, UINT size, UINT bind, UINT *capacity, ID3D11Buffer **buffer) {
+    ID3D11Buffer *replacement = NULL;
+    if (size <= *capacity) return 1;
+    if (size <= UINT_MAX - size / 2) size += size / 2;
+    if (!lg__d3d_buffer(g, size, bind, &replacement)) return 0;
+    LG__D3D_RELEASE(*buffer);
+    *buffer = replacement;
+    *capacity = size;
+    return 1;
+}
+
+static int lg__d3d_upload(ID3D11DeviceContext *context, ID3D11Buffer *buffer, const void *bytes, size_t size) {
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(LG__D3D_CALL(context, Map, (ID3D11Resource *)buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return 0;
+    memcpy(mapped.pData, bytes, size);
+    LG__D3D_CALL(context, Unmap, (ID3D11Resource *)buffer, 0);
+    return 1;
+}
+
+LGDEF int lg_d3d11_render(lg_d3d11 *g, ID3D11DeviceContext *context, int width, int height) {
+    const lg_draw_list *draw = lg_get_draw_list();
+    const lg_font *font = lg_get_font();
+    D3D11_VIEWPORT viewport;
+    lg__d3d_constants constants;
+    ID3D11ShaderResourceView *unbound = NULL;
+    UINT stride = sizeof(lg_vertex), offset = 0, vertices, indices;
+    int i, mode = -1;
+    if (!g || !context || width < 1 || height < 1 || width > 1000000 || height > 1000000 ||
+        lg__c.w <= 0 || lg__c.h <= 0 || !font->pixels || font->width < 1 || font->height < 1) return 0;
+    if (!draw->cmd_count) return 1;
+    if ((UINT)draw->vertex_count > UINT_MAX / sizeof *draw->vertices ||
+        (UINT)draw->index_count > UINT_MAX / sizeof *draw->indices) return 0;
+    vertices = (UINT)draw->vertex_count * (UINT)sizeof *draw->vertices;
+    indices = (UINT)draw->index_count * (UINT)sizeof *draw->indices;
+    if (!lg__d3d_atlas(g, font) ||
+        !lg__d3d_resize(g, vertices, D3D11_BIND_VERTEX_BUFFER, &g->vertex_capacity, &g->vertices) ||
+        !lg__d3d_resize(g, indices, D3D11_BIND_INDEX_BUFFER, &g->index_capacity, &g->indices) ||
+        !lg__d3d_upload(context, g->vertices, draw->vertices, vertices) ||
+        !lg__d3d_upload(context, g->indices, draw->indices, indices)) return 0;
+    memset(&viewport, 0, sizeof viewport);
+    viewport.Width = (float)width;
+    viewport.Height = (float)height;
+    viewport.MaxDepth = 1;
+    constants.scale[0] = 2.0f / lg__c.w;
+    constants.scale[1] = 2.0f / lg__c.h;
+    constants.padding = 0;
+    LG__D3D_CALL(context, RSSetViewports, 1, &viewport);
+    LG__D3D_CALL(context, RSSetState, g->raster);
+    LG__D3D_CALL(context, OMSetBlendState, g->blend, NULL, UINT_MAX);
+    LG__D3D_CALL(context, OMSetDepthStencilState, g->depth, 0);
+    LG__D3D_CALL(context, IASetInputLayout, g->layout);
+    LG__D3D_CALL(context, IASetVertexBuffers, 0, 1, &g->vertices, &stride, &offset);
+    LG__D3D_CALL(context, IASetIndexBuffer, g->indices, DXGI_FORMAT_R32_UINT, 0);
+    LG__D3D_CALL(context, IASetPrimitiveTopology, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    LG__D3D_CALL(context, VSSetShader, g->vertex, NULL, 0);
+    LG__D3D_CALL(context, PSSetShader, g->pixel, NULL, 0);
+    LG__D3D_CALL(context, GSSetShader, NULL, NULL, 0);
+    LG__D3D_CALL(context, HSSetShader, NULL, NULL, 0);
+    LG__D3D_CALL(context, DSSetShader, NULL, NULL, 0);
+    LG__D3D_CALL(context, VSSetConstantBuffers, 0, 1, &g->constants);
+    LG__D3D_CALL(context, PSSetConstantBuffers, 0, 1, &g->constants);
+    LG__D3D_CALL(context, PSSetSamplers, 0, 1, &g->sampler);
+    for (i = 0; i < draw->cmd_count; i++) {
+        const lg_cmd *command = &draw->cmds[i];
+        ID3D11ShaderResourceView *image = command->texture ? (ID3D11ShaderResourceView *)command->texture : g->atlas;
+        int atlas = command->texture == NULL, clip[4];
+        D3D11_RECT rect;
+        if (!lg__gpu_clip(command, width, height, clip)) continue;
+        if (mode != atlas) {
+            constants.atlas = (UINT)atlas;
+            if (!lg__d3d_upload(context, g->constants, &constants, sizeof constants)) break;
+            mode = atlas;
+        }
+        rect.left = clip[0]; rect.top = clip[1]; rect.right = clip[2]; rect.bottom = clip[3];
+        LG__D3D_CALL(context, RSSetScissorRects, 1, &rect);
+        LG__D3D_CALL(context, PSSetShaderResources, 0, 1, &image);
+        LG__D3D_CALL(context, DrawIndexed, command->index_count, command->first_index, 0);
+    }
+    LG__D3D_CALL(context, PSSetShaderResources, 0, 1, &unbound);
+    return i == draw->cmd_count;
+}
+#undef LG__D3D_RELEASE
+#undef LG__D3D_CALL0
+#undef LG__D3D_CALL
 #endif
 #ifdef LOGUIA_GLFW
 /* -------- src/modules/glfw.c */
@@ -8987,127 +10512,6 @@ LGDEF int lg_retained_draw(lg_retained *tree) {
     return ok;
 }
 #endif
-#ifdef LOGUIA_SHAPING
-/* -------- src/modules/shaping.c */
-/* FriBidi puts runs into visual order. HarfBuzz turns each run into positioned glyphs
-   from the font file, and Loguia draws those glyphs into its usual atlas. */
-#include <hb-ot.h>
-#include <fribidi.h>
-#include <limits.h>
-
-static hb_font_t *lg__shape_font(lg__tt *font) {
-    if (!font->shaper) {
-        hb_blob_t *blob = hb_blob_create((const char *)font->data, (unsigned int)font->size, HB_MEMORY_MODE_READONLY, NULL, NULL);
-        hb_face_t *face = hb_face_create(blob, 0);
-        font->shaper = hb_font_create(face);
-        hb_ot_font_set_funcs(font->shaper);
-        hb_font_set_scale(font->shaper, font->units, font->units);
-        hb_face_destroy(face);
-        hb_blob_destroy(blob);
-    }
-    return font->shaper;
-}
-
-static float lg__shape_line(const char *text, const char *end, int direction, float x, float y, unsigned int rgba, int draw) {
-    size_t bytes = (size_t)(end - text);
-    FriBidiChar *chars = NULL;
-    FriBidiCharType *types = NULL;
-    FriBidiBracketType *brackets = NULL;
-    FriBidiLevel *levels = NULL;
-    FriBidiStrIndex *map = NULL;
-    hb_script_t *scripts = NULL, script;
-    hb_buffer_t *buffer = NULL;
-    lg__tt *font = (lg__tt *)lg__c.font.source;
-    FriBidiParType base = direction == LG_TEXT_RTL ? FRIBIDI_PAR_RTL : direction == LG_TEXT_LTR ? FRIBIDI_PAR_LTR : FRIBIDI_PAR_ON;
-    const char *p;
-    int n = 0, i, shaped = 0;
-    float width = 0, k = font ? font->pixels * lg__c.style.font_scale / (float)font->units : 0;
-    if (!bytes) return 0;
-    if (!font || bytes > INT_MAX / 4) goto done;
-    chars = (FriBidiChar *)LOGUIA_MALLOC(bytes * sizeof *chars);
-    types = (FriBidiCharType *)LOGUIA_MALLOC(bytes * sizeof *types);
-    brackets = (FriBidiBracketType *)LOGUIA_MALLOC(bytes * sizeof *brackets);
-    levels = (FriBidiLevel *)LOGUIA_MALLOC(bytes * sizeof *levels);
-    map = (FriBidiStrIndex *)LOGUIA_MALLOC(bytes * sizeof *map);
-    scripts = (hb_script_t *)LOGUIA_MALLOC(bytes * sizeof *scripts);
-    if (!chars || !types || !brackets || !levels || !map || !scripts) goto done;
-    for (p = text; p < end; n++) {
-        unsigned int cp;
-        p = lg__utf8(p, end, &cp);
-        chars[n] = (FriBidiChar)(cp == '\t' ? ' ' : cp);
-        map[n] = n;
-    }
-    fribidi_get_bidi_types(chars, n, types);
-    fribidi_get_bracket_types(chars, n, types, brackets);
-    if (!fribidi_get_par_embedding_levels_ex(types, brackets, n, &base, levels) ||
-        !fribidi_reorder_line(0, types, n, 0, base, levels, NULL, map)) goto done;
-
-    script = HB_SCRIPT_UNKNOWN;
-    for (i = 0; i < n; i++) {
-        hb_script_t s = hb_unicode_script(hb_unicode_funcs_get_default(), chars[i]);
-        if (!i || levels[i] != levels[i - 1]) script = HB_SCRIPT_UNKNOWN;
-        if (s != HB_SCRIPT_COMMON && s != HB_SCRIPT_INHERITED && s != HB_SCRIPT_UNKNOWN) script = s;
-        scripts[i] = script;
-    }
-    script = HB_SCRIPT_UNKNOWN;
-    for (i = n - 1; i >= 0; i--) {
-        if (i == n - 1 || levels[i] != levels[i + 1]) script = HB_SCRIPT_UNKNOWN;
-        if (scripts[i] == HB_SCRIPT_UNKNOWN) scripts[i] = script;
-        else script = scripts[i];
-    }
-    buffer = hb_buffer_create();
-    if (!hb_buffer_allocation_successful(buffer)) goto done;
-    for (i = 0; i < n;) {
-        int j = i + 1, start = map[i], rtl = levels[start] & 1, delta = rtl ? -1 : 1;
-        unsigned int count, g;
-        hb_glyph_info_t *info;
-        hb_glyph_position_t *pos;
-        while (j < n && map[j] == map[j - 1] + delta && levels[map[j]] == levels[start] && scripts[map[j]] == scripts[start]) j++;
-        if (rtl) start = map[j - 1];
-        hb_buffer_clear_contents(buffer);
-        hb_buffer_add_codepoints(buffer, chars, n, (unsigned int)start, j - i);
-        hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
-        hb_buffer_set_script(buffer, scripts[start]);
-        hb_buffer_set_language(buffer, hb_language_get_default());
-        hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
-        hb_shape(lg__shape_font(font), buffer, NULL, 0);
-        info = hb_buffer_get_glyph_infos(buffer, &count);
-        pos = hb_buffer_get_glyph_positions(buffer, NULL);
-        for (g = 0; g < count; g++) {
-            if (draw) {
-                const lg_glyph *glyph = lg__find_glyph(LG__GLYPH_ID | info[g].codepoint);
-                if (glyph) lg__glyph_quad(glyph, x + width + (float)pos[g].x_offset * k, y - (float)pos[g].y_offset * k, rgba);
-            }
-            width += (float)pos[g].x_advance * k;
-        }
-        i = j;
-    }
-    shaped = 1;
-done:
-    if (buffer) hb_buffer_destroy(buffer);
-    LOGUIA_FREE(chars); LOGUIA_FREE(types); LOGUIA_FREE(brackets);
-    LOGUIA_FREE(levels); LOGUIA_FREE(map); LOGUIA_FREE(scripts);
-    if (shaped) return width;
-    if (draw) lg__text(x, y, text, end, rgba);
-    return lg__text_w(text, end);
-}
-LGDEF float lg_shaped_text_width(const char *text, int direction) {
-    return text ? lg__shape_line(text, text + strcspn(text, "\n"), direction, 0, 0, 0, 0) : 0;
-}
-LGDEF void lg_draw_shaped_text(float x, float y, const char *text, int direction, unsigned int rgba) {
-    if (text) lg__shape_line(text, text + strcspn(text, "\n"), direction, x, y, rgba, 1);
-}
-LGDEF void lg_shaped_label(const char *text, int direction) {
-    const char *end;
-    lg__rect r;
-    if (!text) return;
-    end = text + strcspn(text, "\n");
-    r = lg__place(lg__shape_line(text, end, direction, 0, 0, 0, 0), lg__line_h());
-    lg__shape_line(text, end, direction, r.x, r.y, lg__col(LG_COL_TEXT), 1);
-    lg__ax_add(LG_ROLE_LABEL, 0, r, text, end, 0);
-}
-#endif
-
 #ifdef LOGUIA_WINDOW
 /* -------- src/window/common.c */
 /* ======================================================================================
@@ -9221,6 +10625,7 @@ typedef struct {
 typedef struct {
     unsigned int id;
     int start, end, next, positions;   /* UTF-8 byte offsets, and where this line's x coordinates start */
+    int span_first, span_count;
     float trailing;
     lg__rect clip;
 } lg__uia_line;
@@ -9228,7 +10633,9 @@ typedef struct {
 typedef struct {
     lg__uia_line *lines;
     float *positions;
+    lg__text_span *spans;
     int count, line_capacity, used, position_capacity;
+    int span_used, span_capacity;
 } lg__uia_layout;
 
 typedef struct {
@@ -9940,7 +11347,7 @@ static HRESULT STDMETHODCALLTYPE lg__uia_scroll_item(lg__uia_interface *self) {
 
 /* Keep line breaks and visible text positions from the actual editor draw pass. */
 static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
-                               float x, float y, float height, lg__rect clip) {
+                               float x, float y, float height, lg__rect clip, const lg__text_span *spans, int count) {
     lg__uia_layout *layout = &lg__uia_edit_layout;
     lg__uia_line *line;
     int i, j;
@@ -9954,16 +11361,29 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
     line->end = end;
     line->next = next;
     line->positions = -1;
-    if (y + height <= clip.y || y >= clip.y + clip.h || clip.w <= 0 ||
-        end - start >= INT_MAX - layout->used) return;
-    if (!lg__ax_grow((void **)&layout->positions, &layout->position_capacity, layout->used + end - start + 1,
-                     (int)sizeof *layout->positions)) return;
-    line->positions = layout->used;
-    layout->used += end - start + 1;
+    if (y + height <= clip.y || y >= clip.y + clip.h || clip.w <= 0) return;
     line->clip = lg__r(clip.x, lg__max(clip.y, y), clip.w,
                      lg__min(y + height, clip.y + clip.h) - lg__max(clip.y, y));
     scale = lg__c.pixel_scale;
     x = lg__floor(x * scale) / scale;
+    if (next > end) line->trailing = lg__text_w(" ", &" "[1]) / 2;
+    if (count > 0 && count <= INT_MAX - layout->span_used &&
+        lg__ax_grow((void **)&layout->spans, &layout->span_capacity, layout->span_used + count, (int)sizeof *spans)) {
+        line->span_first = layout->span_used;
+        line->span_count = count;
+        for (i = 0; i < count; i++) {
+            lg__text_span *part = &layout->spans[layout->span_used++];
+            *part = spans[i];
+            part->start += start; part->end += start;
+            part->left += x; part->right += x;
+        }
+        return;
+    }
+    if (end - start >= INT_MAX - layout->used) return;
+    if (!lg__ax_grow((void **)&layout->positions, &layout->position_capacity, layout->used + end - start + 1,
+                     (int)sizeof *layout->positions)) return;
+    line->positions = layout->used;
+    layout->used += end - start + 1;
     for (i = start; i < end; i = j) {
         unsigned int cp;
         const char *after = lg__utf8(text + i, text + end, &cp);
@@ -9972,7 +11392,6 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
         x += lg__adv(lg__glyph(cp), cp) * lg__fs();
     }
     layout->positions[line->positions + end - start] = x;
-    if (next > end) line->trailing = lg__text_w(" ", &" "[1]) / 2;
 }
 
 typedef struct {
@@ -10021,6 +11440,14 @@ static float lg__uia_text_x(const lg__uia_document *doc, const lg__uia_line *lin
 
 static int lg__uia_offset_at(const lg__uia_document *doc, const lg__uia_line *line, double x) {
     int at, next;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        for (at = 0; at < line->span_count; at++) {
+            const lg__text_span *part = &spans[at];
+            if (x < (part->left + part->right) / 2) return part->rtl ? part->end : part->start;
+            if (x <= part->right || at + 1 == line->span_count) return part->rtl ? part->start : part->end;
+        }
+    }
     for (at = line->start; at < line->end; at = next) {
         next = lg__next_char(doc->text, at, line->end);
         if (x < (lg__uia_text_x(doc, line, at) + lg__uia_text_x(doc, line, next)) / 2) break;
@@ -10032,7 +11459,20 @@ static int lg__uia_line_range(const lg__uia_document *doc, const lg__uia_line *l
     int i;
     const float *positions;
     float left = line->clip.x, right = left + line->clip.w;
-    if (line->positions < 0 || doc->tree->offscreen) return 0;
+    if (doc->tree->offscreen) return 0;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        *start = line->next; *end = line->start;
+        for (i = 0; i < line->span_count; i++) {
+            const lg__text_span *part = &spans[i];
+            if (part->right <= left || part->left >= right) continue;
+            if (part->start < *start) *start = part->start;
+            if (part->end > *end) *end = part->end;
+        }
+        if (*end == line->end) *end = line->next;
+        return *start < *end;
+    }
+    if (line->positions < 0) return 0;
     positions = doc->tree->layout.positions + line->positions;
     if (positions[0] > right || positions[line->end - line->start] + line->trailing < left) return 0;
     for (i = line->start; i < line->end;) {
@@ -10272,9 +11712,29 @@ static int lg__uia_range_rect(const lg__uia_document *doc, const lg__uia_line *l
     int a = start > line->start ? start : line->start;
     int b = end < line->next ? end : line->next;
     float left, right;
-    if (a >= b || line->positions < 0 || doc->tree->offscreen) return 0;
-    left = lg__max(lg__uia_text_x(doc, line, a), line->clip.x);
-    right = lg__min(lg__uia_text_x(doc, line, b), line->clip.x + line->clip.w);
+    if (a >= b || doc->tree->offscreen) return 0;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        int i;
+        left = line->clip.x + line->clip.w; right = line->clip.x;
+        for (i = 0; i < line->span_count; i++) {
+            const lg__text_span *part = &spans[i];
+            if (part->end > a && part->start < b) {
+                left = lg__min(left, part->left);
+                right = lg__max(right, part->right);
+            }
+            if (b > line->end && part->end == line->end) {
+                left = lg__min(left, part->rtl ? part->left - line->trailing : part->right);
+                right = lg__max(right, part->rtl ? part->left : part->right + line->trailing);
+            }
+        }
+    } else {
+        if (line->positions < 0) return 0;
+        left = lg__uia_text_x(doc, line, a);
+        right = lg__uia_text_x(doc, line, b);
+    }
+    left = lg__max(left, line->clip.x);
+    right = lg__min(right, line->clip.x + line->clip.w);
     if (right <= left) return 0;
     rect[0] = doc->tree->origin.x + left * doc->tree->scale_x;
     rect[1] = doc->tree->origin.y + line->clip.y * doc->tree->scale_y;
@@ -10562,7 +12022,7 @@ static HRESULT STDMETHODCALLTYPE lg__uia_text_from_point(lg__uia_interface *self
         const lg__uia_line *nearest = NULL;
         int i, at = 0;
         for (i = 0; i < doc.row->text_count; i++) {
-            if (lines[i].positions < 0) continue;
+            if (lines[i].positions < 0 && !lines[i].span_count) continue;
             nearest = &lines[i];
             if (y < nearest->clip.y + nearest->clip.h) break;
         }
@@ -10736,6 +12196,7 @@ static void lg__uia_free_tree(lg__uia_tree *tree) {
     LOGUIA_FREE(tree->map);
     LOGUIA_FREE(tree->layout.lines);
     LOGUIA_FREE(tree->layout.positions);
+    LOGUIA_FREE(tree->layout.spans);
     LOGUIA_FREE(tree);
 }
 
@@ -10971,7 +12432,7 @@ static void lg__uia_prepare(void) {
     HWND hwnd;
     if (!lg__uia_started) return;
     if (!lg_access_enabled()) lg_access_enable(1);
-    lg__uia_edit_layout.count = lg__uia_edit_layout.used = 0;
+    lg__uia_edit_layout.count = lg__uia_edit_layout.used = lg__uia_edit_layout.span_used = 0;
     lg__uia_position_count = 0;
     AcquireSRWLockExclusive(&lg__uia_lock);
     count = lg__uia_pending;
@@ -11030,6 +12491,7 @@ static void lg__uia_close(void) {
     lg__uia_free_tree(old);
     LOGUIA_FREE(lg__uia_edit_layout.lines);
     LOGUIA_FREE(lg__uia_edit_layout.positions);
+    LOGUIA_FREE(lg__uia_edit_layout.spans);
     memset(&lg__uia_edit_layout, 0, sizeof lg__uia_edit_layout);
     LOGUIA_FREE(lg__uia_node_positions);
     lg__uia_node_positions = NULL;

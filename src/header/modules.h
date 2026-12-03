@@ -27,6 +27,19 @@ LGDEF void lg_gl3_render(lg_gl3 *renderer, int framebuffer_w, int framebuffer_h)
 LGDEF void lg_gl3_destroy(lg_gl3 *renderer);
 #endif
 
+#if !defined(LOGUIA_STATIC) || defined(LOGUIA_METAL)
+typedef struct lg_metal lg_metal;
+typedef struct lg_metal_target {
+    unsigned long color_format, depth_format, stencil_format;  /* MTLPixelFormat values, zero for absent attachments */
+    unsigned long samples;                                     /* zero means one sample */
+} lg_metal_target;
+/* device, encoder and lg_image textures are Metal objects passed as opaque pointers.
+   The command buffer must retain the resources it uses. */
+LGDEF lg_metal *lg_metal_create(void *device, lg_metal_target target);
+LGDEF int lg_metal_render(lg_metal *renderer, void *encoder, int framebuffer_w, int framebuffer_h);
+LGDEF void lg_metal_destroy(lg_metal *renderer);
+#endif
+
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_GLFW)
 /* LOGUIA_GLFW */
 struct GLFWwindow;

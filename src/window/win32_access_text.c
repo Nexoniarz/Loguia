@@ -2,7 +2,7 @@
 
 /* Keep line breaks and visible text positions from the actual editor draw pass. */
 static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
-                               float x, float y, float height, lg__rect clip) {
+                               float x, float y, float height, lg__rect clip, const lg__text_span *spans, int count) {
     lg__uia_layout *layout = &lg__uia_edit_layout;
     lg__uia_line *line;
     int i, j;
@@ -16,16 +16,29 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
     line->end = end;
     line->next = next;
     line->positions = -1;
-    if (y + height <= clip.y || y >= clip.y + clip.h || clip.w <= 0 ||
-        end - start >= INT_MAX - layout->used) return;
-    if (!lg__ax_grow((void **)&layout->positions, &layout->position_capacity, layout->used + end - start + 1,
-                     (int)sizeof *layout->positions)) return;
-    line->positions = layout->used;
-    layout->used += end - start + 1;
+    if (y + height <= clip.y || y >= clip.y + clip.h || clip.w <= 0) return;
     line->clip = lg__r(clip.x, lg__max(clip.y, y), clip.w,
                      lg__min(y + height, clip.y + clip.h) - lg__max(clip.y, y));
     scale = lg__c.pixel_scale;
     x = lg__floor(x * scale) / scale;
+    if (next > end) line->trailing = lg__text_w(" ", &" "[1]) / 2;
+    if (count > 0 && count <= INT_MAX - layout->span_used &&
+        lg__ax_grow((void **)&layout->spans, &layout->span_capacity, layout->span_used + count, (int)sizeof *spans)) {
+        line->span_first = layout->span_used;
+        line->span_count = count;
+        for (i = 0; i < count; i++) {
+            lg__text_span *part = &layout->spans[layout->span_used++];
+            *part = spans[i];
+            part->start += start; part->end += start;
+            part->left += x; part->right += x;
+        }
+        return;
+    }
+    if (end - start >= INT_MAX - layout->used) return;
+    if (!lg__ax_grow((void **)&layout->positions, &layout->position_capacity, layout->used + end - start + 1,
+                     (int)sizeof *layout->positions)) return;
+    line->positions = layout->used;
+    layout->used += end - start + 1;
     for (i = start; i < end; i = j) {
         unsigned int cp;
         const char *after = lg__utf8(text + i, text + end, &cp);
@@ -34,7 +47,6 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
         x += lg__adv(lg__glyph(cp), cp) * lg__fs();
     }
     layout->positions[line->positions + end - start] = x;
-    if (next > end) line->trailing = lg__text_w(" ", &" "[1]) / 2;
 }
 
 typedef struct {
@@ -83,6 +95,14 @@ static float lg__uia_text_x(const lg__uia_document *doc, const lg__uia_line *lin
 
 static int lg__uia_offset_at(const lg__uia_document *doc, const lg__uia_line *line, double x) {
     int at, next;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        for (at = 0; at < line->span_count; at++) {
+            const lg__text_span *part = &spans[at];
+            if (x < (part->left + part->right) / 2) return part->rtl ? part->end : part->start;
+            if (x <= part->right || at + 1 == line->span_count) return part->rtl ? part->start : part->end;
+        }
+    }
     for (at = line->start; at < line->end; at = next) {
         next = lg__next_char(doc->text, at, line->end);
         if (x < (lg__uia_text_x(doc, line, at) + lg__uia_text_x(doc, line, next)) / 2) break;
@@ -94,7 +114,20 @@ static int lg__uia_line_range(const lg__uia_document *doc, const lg__uia_line *l
     int i;
     const float *positions;
     float left = line->clip.x, right = left + line->clip.w;
-    if (line->positions < 0 || doc->tree->offscreen) return 0;
+    if (doc->tree->offscreen) return 0;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        *start = line->next; *end = line->start;
+        for (i = 0; i < line->span_count; i++) {
+            const lg__text_span *part = &spans[i];
+            if (part->right <= left || part->left >= right) continue;
+            if (part->start < *start) *start = part->start;
+            if (part->end > *end) *end = part->end;
+        }
+        if (*end == line->end) *end = line->next;
+        return *start < *end;
+    }
+    if (line->positions < 0) return 0;
     positions = doc->tree->layout.positions + line->positions;
     if (positions[0] > right || positions[line->end - line->start] + line->trailing < left) return 0;
     for (i = line->start; i < line->end;) {
@@ -334,9 +367,29 @@ static int lg__uia_range_rect(const lg__uia_document *doc, const lg__uia_line *l
     int a = start > line->start ? start : line->start;
     int b = end < line->next ? end : line->next;
     float left, right;
-    if (a >= b || line->positions < 0 || doc->tree->offscreen) return 0;
-    left = lg__max(lg__uia_text_x(doc, line, a), line->clip.x);
-    right = lg__min(lg__uia_text_x(doc, line, b), line->clip.x + line->clip.w);
+    if (a >= b || doc->tree->offscreen) return 0;
+    if (line->span_count) {
+        const lg__text_span *spans = doc->tree->layout.spans + line->span_first;
+        int i;
+        left = line->clip.x + line->clip.w; right = line->clip.x;
+        for (i = 0; i < line->span_count; i++) {
+            const lg__text_span *part = &spans[i];
+            if (part->end > a && part->start < b) {
+                left = lg__min(left, part->left);
+                right = lg__max(right, part->right);
+            }
+            if (b > line->end && part->end == line->end) {
+                left = lg__min(left, part->rtl ? part->left - line->trailing : part->right);
+                right = lg__max(right, part->rtl ? part->left : part->right + line->trailing);
+            }
+        }
+    } else {
+        if (line->positions < 0) return 0;
+        left = lg__uia_text_x(doc, line, a);
+        right = lg__uia_text_x(doc, line, b);
+    }
+    left = lg__max(left, line->clip.x);
+    right = lg__min(right, line->clip.x + line->clip.w);
     if (right <= left) return 0;
     rect[0] = doc->tree->origin.x + left * doc->tree->scale_x;
     rect[1] = doc->tree->origin.y + line->clip.y * doc->tree->scale_y;
@@ -624,7 +677,7 @@ static HRESULT STDMETHODCALLTYPE lg__uia_text_from_point(lg__uia_interface *self
         const lg__uia_line *nearest = NULL;
         int i, at = 0;
         for (i = 0; i < doc.row->text_count; i++) {
-            if (lines[i].positions < 0) continue;
+            if (lines[i].positions < 0 && !lines[i].span_count) continue;
             nearest = &lines[i];
             if (y < nearest->clip.y + nearest->clip.h) break;
         }

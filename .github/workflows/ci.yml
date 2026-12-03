@@ -10,7 +10,7 @@ jobs:
       - name: loguia.h is joined from src/
         run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
       - name: libraries
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev liblua5.4-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev liblua5.4-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0 libvulkan-dev mesa-vulkan-drivers
       - name: tests (with address and undefined-behaviour checks)
         run: |
           cd examples
@@ -18,13 +18,15 @@ jobs:
           mkdir -p out && ./headless out
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined -DLOGUIA_TEST_LUA $(pkg-config --cflags lua5.4) headless.c -o headless_lua $(pkg-config --libs lua5.4)
           ./headless_lua out
-      - name: shaped text and GPU rendering
+      - name: bidirectional text and GPU drawing
         run: |
           cd examples
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $(pkg-config --libs harfbuzz fribidi)
           ./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 gl3_test.c -o gl3_test -lEGL
           EGL_PLATFORM=surfaceless ./gl3_test
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 vulkan_test.c -o vulkan_test -lvulkan
+          ./vulkan_test
       - name: windows build (X11, Wayland, C++, GLFW)
         run: |
           cd examples
@@ -41,6 +43,8 @@ jobs:
         run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib
       - name: Windows accessibility tests
         run: cd examples && cl /nologo /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
+      - name: Direct3D 11 pixel checks with WARP
+        run: cd examples && cl /nologo /W3 /O2 d3d11_test.c /Fe:d3d11_test.exe d3d11.lib && .\d3d11_test.exe
   macos:
     runs-on: macos-latest
     steps:
@@ -49,3 +53,9 @@ jobs:
         run: cd examples && cc -std=c99 -Wall -Wextra -O2 -DLOGUIA_RETAINED demo_window.c -o demo -framework Cocoa
       - name: Cocoa drag and accessibility tests
         run: cd examples && cc -std=c99 -Wall -Wextra -O1 cocoa_test.c -o cocoa_test -framework Cocoa && ./cocoa_test
+      - name: Metal build and pixel checks
+        run: |
+          cd examples
+          cc -std=c99 -Wall -Wextra -Werror -DLOGUIA_IMPLEMENTATION -DLOGUIA_METAL -x c -c ../loguia.h -o metal_impl.o
+          cc -Wall -Wextra -Werror -fobjc-arc metal_test.m metal_impl.o -framework Foundation -framework Metal -o metal_test
+          ./metal_test

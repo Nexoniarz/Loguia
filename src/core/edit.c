@@ -51,18 +51,132 @@ static int lg__row_of(const char *s, int len, float wrap, int caret, int *a, int
         if (caret < next || *e >= len) return row;
     }
 }
-/* the caret position nearest to the point (x, y), measured from the top-left corner of the text */
-static int lg__caret_xy(const char *s, int len, float wrap, float x, float y) {
+#ifdef LOGUIA_SHAPING
+#include "core/edit_bidi.c"
+#endif
+
+static int lg__cursor_row(const char *s, int len, float wrap, int caret, int trailing, int *a, int *e) {
+    int row = lg__row_of(s, len, wrap, caret, a, e);
+#ifdef LOGUIA_SHAPING
+    if (row && trailing && caret == *a) {
+        int start, end;
+        lg__row_at(s, len, wrap, row - 1, &start, &end);
+        if (end == caret) { *a = start; *e = end; return row - 1; }
+    }
+#else
+    (void)trailing;
+#endif
+    return row;
+}
+
+static float lg__edit_x(const char *s, int len, float wrap, int a, int e, int at, int trailing) {
+#ifdef LOGUIA_SHAPING
+    lg__shape_row row = {0, 0, 0, 0};
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        float x = lg__edit_visual_x(&row, at - a, trailing);
+        LOGUIA_FREE(row.clusters);
+        return x;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)len; (void)wrap; (void)trailing;
+#endif
+    return lg__text_w(s + a, s + (at < e ? at : e));
+}
+
+static int lg__edit_hit(const char *s, int len, float wrap, int a, int e, float x, int *trailing) {
+    int at;
+#ifdef LOGUIA_SHAPING
+    lg__shape_row row = {0, 0, 0, 0};
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        at = lg__edit_visual_hit(&row, x, trailing);
+        LOGUIA_FREE(row.clusters);
+        return a + at;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)len; (void)wrap;
+#endif
+    at = lg__caret_at(s + a, e - a, x);
+    *trailing = at > 0;
+    return a + at;
+}
+
+static int lg__caret_xy(const char *s, int len, float wrap, float x, float y, int *trailing) {
     int a, e;
     lg__row_at(s, len, wrap, wrap < 0 ? 0 : (int)lg__floor(y / lg__line_h()), &a, &e);
-    return a + lg__caret_at(s + a, e - a, x);
+    return lg__edit_hit(s, len, wrap, a, e, x, trailing);
 }
+
+static void lg__edit_anchor(void) {
+    lg__c.sel = lg__c.caret;
+    lg__c.edit_sel_trailing = lg__c.edit_trailing;
+}
+
+static void lg__edit_horizontal(const char *s, int len, float wrap, int direction, int select) {
+    lg__ctx *c = &lg__c;
+#ifdef LOGUIA_SHAPING
+    int a, e, row_index;
+    lg__shape_row row = {0, 0, 0, 0};
+    row_index = lg__cursor_row(s, len, wrap, c->caret, c->edit_trailing, &a, &e);
+    if (lg__edit_shape(s, len, wrap, a, e, &row, 0, 0, 0)) {
+        float x = lg__edit_visual_x(&row, c->caret - a, c->edit_trailing);
+        if (!select && c->sel != c->caret) {
+            int sa, se;
+            int sel_row = lg__cursor_row(s, len, wrap, c->sel, c->edit_sel_trailing, &sa, &se);
+            float sx = sel_row == row_index ? lg__edit_visual_x(&row, c->sel - a, c->edit_sel_trailing) : 0;
+            if (direction > 0 ? sel_row > row_index || (sel_row == row_index && sx > x) :
+                                sel_row < row_index || (sel_row == row_index && sx < x)) {
+                c->caret = c->sel;
+                c->edit_trailing = c->edit_sel_trailing;
+            }
+        } else {
+            const lg__text_span *part = lg__edit_visual_step(&row, x, direction);
+            if (part) {
+                if (select && c->sel == c->caret)
+                    c->sel = a + lg__edit_visual_edge(part, direction < 0, &c->edit_sel_trailing);
+                c->caret = a + lg__edit_visual_edge(part, direction > 0, &c->edit_trailing);
+            } else if (wrap >= 0 && (direction < 0 ? row_index > 0 : e < len)) {
+                lg__row_at(s, len, wrap, row_index + direction, &a, &e);
+                c->caret = lg__edit_hit(s, len, wrap, a, e, direction < 0 ? 1e30f : -1e30f, &c->edit_trailing);
+            }
+        }
+        LOGUIA_FREE(row.clusters);
+        if (!select) lg__edit_anchor();
+        return;
+    }
+    LOGUIA_FREE(row.clusters);
+#else
+    (void)wrap;
+#endif
+    if (!select && c->sel != c->caret) {
+        if (direction < 0 ? c->sel < c->caret : c->sel > c->caret) c->caret = c->sel;
+    } else c->caret = direction < 0 ? lg__prev_char(s, c->caret) : lg__next_char(s, c->caret, len);
+    c->edit_trailing = direction >= 0;
+    if (!select) lg__edit_anchor();
+}
+
+static float lg__edit_row_width(const char *s, int len, float wrap, int a, int e) {
+#ifdef LOGUIA_SHAPING
+    int start = wrap < 0 ? 0 : lg__line_start(s, a), end = wrap < 0 ? len : lg__line_end(s, e, len), i;
+    if (!lg__c.mask_cp) {
+        for (i = start; i < end; i++)
+            if ((unsigned char)s[i] >= 128)
+                return lg__shape_part(s + a, s + e, s + start, s + end, LG_TEXT_AUTO, 0, 0, 0, 0, NULL);
+    }
+#else
+    (void)len; (void)wrap;
+#endif
+    return lg__text_w(s + a, s + e);
+}
+
 static int lg__delete_selection(char *buf, int len) {
     lg__ctx *c = &lg__c;
     int a = c->caret < c->sel ? c->caret : c->sel, b = c->caret < c->sel ? c->sel : c->caret;
     if (a == b) return 0;
     memmove(buf + a, buf + b, (size_t)(len - b + 1));
     c->caret = c->sel = a;
+    c->edit_trailing = c->edit_sel_trailing = 0;
     return 1;
 }
 static int lg__insert(char *buf, int cap, const char *text, int n) {
@@ -73,6 +187,7 @@ static int lg__insert(char *buf, int cap, const char *text, int n) {
     memmove(buf + c->caret + n, buf + c->caret, (size_t)(len - c->caret + 1));
     memcpy(buf + c->caret, text, (size_t)n);
     c->caret = c->sel = c->caret + n;
+    c->edit_trailing = c->edit_sel_trailing = 1;
     return 1;
 }
 /* replaces the selection */
@@ -93,6 +208,7 @@ static void lg__snap_push(lg__snap *s, int *n, const char *buf) {
     s[*n].text = (char *)LOGUIA_MALLOC(len + 1);
     memcpy(s[*n].text, buf, len + 1);
     s[*n].caret = lg__c.caret; s[*n].sel = lg__c.sel;
+    s[*n].trailing = lg__c.edit_trailing; s[*n].sel_trailing = lg__c.edit_sel_trailing;
     ++*n;
 }
 static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
@@ -103,6 +219,7 @@ static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
     buf[len] = 0;
     lg__c.caret = t->caret < len ? t->caret : len;
     lg__c.sel = t->sel < len ? t->sel : len;
+    lg__c.edit_trailing = t->trailing; lg__c.edit_sel_trailing = t->sel_trailing;
     LOGUIA_FREE(t->text);
 }
 
@@ -161,7 +278,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             }
             LOGUIA_FREE(t);
         }
-        if (lg__ax_take(id, LG_ACCESS_SET_CARET, &at, 0) && c->focus == id) c->caret = c->sel = lg__ax_bytes(buf, (int)at);
+        if (lg__ax_take(id, LG_ACCESS_SET_CARET, &at, 0) && c->focus == id) {
+            c->caret = c->sel = lg__ax_bytes(buf, (int)at);
+            c->edit_trailing = c->edit_sel_trailing = 0;
+        }
     }
     if (hov && c->mpressed[1] && !c->active) {     /* a right click: the field's menu, at the mouse */
         if (c->focus != id) { c->focus = id; c->edit_multi = multi; c->edit_scroll = 0; c->sel = c->caret = len; }
@@ -173,19 +293,20 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->nav_arrived = 0;
         c->focus = id; c->edit_multi = multi; c->edit_scroll = 0;
         c->sel = 0; c->caret = multi ? 0 : len;
+        c->edit_sel_trailing = 0; c->edit_trailing = !multi;
     }
     if (c->item_pressed) {
         int twice = c->click_id == id && c->time - c->click_time < 0.35;
         if (c->focus != id) { c->focus = id; c->edit_scroll = 0; }
         c->edit_multi = multi;
-        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);
-        if (!shift) c->sel = c->caret;
-        if (twice) { c->sel = lg__line_start(buf, c->caret); c->caret = lg__line_end(buf, c->caret, len); }   /* a double click takes the line */
+        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y, &c->edit_trailing);
+        if (!shift) lg__edit_anchor();
+        if (twice) { c->sel = lg__line_start(buf, c->caret); c->caret = lg__line_end(buf, c->caret, len); c->edit_sel_trailing = 0; c->edit_trailing = 1; }   /* a double click takes the line */
         c->click_id = twice ? 0 : id;
         c->click_time = c->time;
         c->focus_keep = 1;
     } else if (held && c->focus == id && (c->mx != c->pmx || c->my != c->pmy)) {
-        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);     /* dragging selects */
+        c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y, &c->edit_trailing);     /* dragging selects */
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
     if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
@@ -194,6 +315,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->edit_multi = multi;
         c->sel = lg__ax_bytes(buf, request.start);
         c->caret = lg__ax_bytes(buf, request.end);
+        c->edit_sel_trailing = 0; c->edit_trailing = request.end > request.start;
         selection_requested = 1;
         LOGUIA_FREE(request.text);
     }
@@ -225,34 +347,36 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
         }
         len = (int)strlen(buf);
-        for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--) {
-            if (!sh[LG_KEY_LEFT] && c->sel != c->caret) c->caret = c->caret < c->sel ? c->caret : c->sel;
-            else c->caret = lg__prev_char(buf, c->caret);
-            if (!sh[LG_KEY_LEFT]) c->sel = c->caret;
-        }
-        for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--) {
-            if (!sh[LG_KEY_RIGHT] && c->sel != c->caret) c->caret = c->caret > c->sel ? c->caret : c->sel;
-            else c->caret = lg__next_char(buf, c->caret, len);
-            if (!sh[LG_KEY_RIGHT]) c->sel = c->caret;
-        }
+        for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--)
+            lg__edit_horizontal(buf, len, wrap, -1, sh[LG_KEY_LEFT]);
+        for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--)
+            lg__edit_horizontal(buf, len, wrap, 1, sh[LG_KEY_RIGHT]);
         if (multi) {        /* up and down keep the caret at the same distance from the left */
-            for (i = c->key_pressed[LG_KEY_UP] + page * c->key_pressed[LG_KEY_PAGE_UP]; i > 0; i--) {
-                int row = lg__row_of(buf, len, wrap, c->caret, &a, &e);
-                float x = lg__text_w(buf + a, buf + c->caret);
-                if (row == 0) c->caret = 0;
-                else { lg__row_at(buf, len, wrap, row - 1, &a, &e); c->caret = a + lg__caret_at(buf + a, e - a, x); }
-                if (!sh[LG_KEY_UP] && !sh[LG_KEY_PAGE_UP]) c->sel = c->caret;
-            }
-            for (i = c->key_pressed[LG_KEY_DOWN] + page * c->key_pressed[LG_KEY_PAGE_DOWN]; i > 0; i--) {
-                int row = lg__row_of(buf, len, wrap, c->caret, &a, &e);
-                float x = lg__text_w(buf + a, buf + c->caret);
-                if (e >= len) c->caret = len;
-                else { lg__row_at(buf, len, wrap, row + 1, &a, &e); c->caret = a + lg__caret_at(buf + a, e - a, x); }
-                if (!sh[LG_KEY_DOWN] && !sh[LG_KEY_PAGE_DOWN]) c->sel = c->caret;
+            int direction;
+            for (direction = -1; direction <= 1; direction += 2) {
+                int arrow = direction < 0 ? LG_KEY_UP : LG_KEY_DOWN;
+                int page_key = direction < 0 ? LG_KEY_PAGE_UP : LG_KEY_PAGE_DOWN;
+                for (i = c->key_pressed[arrow] + page * c->key_pressed[page_key]; i > 0; i--) {
+                    int row = lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+                    float x = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
+                    if (direction < 0 ? row == 0 : e >= len) {
+                        c->caret = direction < 0 ? 0 : len;
+                        c->edit_trailing = direction > 0;
+                    } else {
+                        lg__row_at(buf, len, wrap, row + direction, &a, &e);
+                        c->caret = lg__edit_hit(buf, len, wrap, a, e, x, &c->edit_trailing);
+                    }
+                    if (!sh[arrow] && !sh[page_key]) lg__edit_anchor();
+                }
             }
         }
-        if (c->key_pressed[LG_KEY_HOME]) { lg__row_of(buf, len, wrap, c->caret, &a, &e); c->caret = ctrl[LG_KEY_HOME] ? 0 : a; if (!sh[LG_KEY_HOME]) c->sel = c->caret; }
-        if (c->key_pressed[LG_KEY_END]) { lg__row_of(buf, len, wrap, c->caret, &a, &e); c->caret = ctrl[LG_KEY_END] ? len : e; if (!sh[LG_KEY_END]) c->sel = c->caret; }
+        if (c->key_pressed[LG_KEY_HOME] || c->key_pressed[LG_KEY_END]) {
+            int end = c->key_pressed[LG_KEY_END] != 0, key = end ? LG_KEY_END : LG_KEY_HOME;
+            lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+            if (ctrl[key]) { c->caret = end ? len : 0; c->edit_trailing = end; }
+            else c->caret = lg__edit_hit(buf, len, wrap, a, e, end ? 1e30f : -1e30f, &c->edit_trailing);
+            if (!sh[key]) lg__edit_anchor();
+        }
         for (i = c->key_pressed[LG_KEY_BACKSPACE]; i > 0 && !fixed; i--) {
             if (c->sel == c->caret) c->sel = lg__prev_char(buf, c->caret);
             result |= lg__delete_selection(buf, (int)strlen(buf));
@@ -262,7 +386,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             result |= lg__delete_selection(buf, (int)strlen(buf));
         }
         len = (int)strlen(buf);
-        if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; }
+        if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; c->edit_sel_trailing = 0; c->edit_trailing = 1; }
         if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret && !secret) {
             char keep;
             a = c->caret < c->sel ? c->caret : c->sel; e = c->caret < c->sel ? c->sel : c->caret;
@@ -305,14 +429,14 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     /* how big the text is */
     for (a = 0;; a = next) {
         e = lg__trow(buf, a, len, wrap, &next);
-        max_w = lg__max(max_w, lg__text_w(buf + a, buf + e));
+        if (wrap <= 0) max_w = lg__max(max_w, lg__edit_row_width(buf, len, wrap, a, e));
         if (e >= len) break;
         rows++;
     }
     if (multi) lg__place(in.w + gutter, lh * (float)rows);
-    caret_row = lg__row_of(buf, len, wrap, c->caret < len ? c->caret : len, &a, &e);
+    caret_row = lg__cursor_row(buf, len, wrap, c->caret < len ? c->caret : len, c->edit_trailing, &a, &e);
     if (focused) {      /* keep the caret in view */
-        float cx = lg__text_w(buf + a, buf + c->caret);
+        float cx = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
         if (cx - c->edit_scroll > in.w - 2) c->edit_scroll = cx - in.w + 2;
         if (cx - c->edit_scroll < 0) c->edit_scroll = cx;
         c->edit_scroll = wrap > 0 ? 0 : lg__max(0, lg__min(c->edit_scroll, lg__max(0, max_w - in.w + 2)));
@@ -371,24 +495,50 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
-        e = lg__trow(buf, a, len, wrap, &next);
-#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
-        if (!secret) lg__uia_record_text(id, buf, a, e, next, in.x - scroll, y, lh, cl);
+        float x = in.x - scroll;
+        int visible = y + lh > cl.y && y < cl.y + cl.h, shaped = 0;
+#ifdef LOGUIA_SHAPING
+        lg__shape_row row = {0, 0, 0, 0};
 #endif
-        if (y + lh > cl.y && y < cl.y + cl.h) {         /* only the rows that can be seen */
-            if (focused && sa != sb && sa <= e && sb >= a) {
-                float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));
-                if (sb > e) x1 += lg__text_w(" ", &" "[1]) / 2;     /* the line end is selected too */
-                lg__fill(lg__r(in.x - scroll + x0, y, x1 - x0, lh), lg__col(LG_COL_TEXT_SELECT));
+        e = lg__trow(buf, a, len, wrap, &next);
+#ifdef LOGUIA_SHAPING
+        shaped = visible && lg__edit_shape(buf, len, wrap, a, e, &row, 0, 0, 0);
+#endif
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+        if (!secret) lg__uia_record_text(id, buf, a, e, next, x, y, lh, cl,
+#ifdef LOGUIA_SHAPING
+                                         shaped ? row.clusters : NULL, shaped ? row.count : 0);
+#else
+                                         NULL, 0);
+#endif
+#endif
+        if (visible) {
+#ifdef LOGUIA_SHAPING
+            if (shaped) {
+                if (focused && sa != sb)
+                    lg__edit_visual_selection(&row, sa - a, sb - a, e - a, next - a, x, y, lh, lg__text_w(" ", &" "[1]) / 2);
+                x = lg__floor(x * c->pixel_scale) / c->pixel_scale;
+                lg__edit_shape(buf, len, wrap, a, e, &row, x, y, 1);
             }
-            lg__text(in.x - scroll, y, buf + a, buf + e, lg__col(LG_COL_TEXT));
+#endif
+            if (!shaped) {
+                if (focused && sa != sb && sa <= e && sb >= a) {
+                    float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));
+                    if (sb > e) x1 += lg__text_w(" ", &" "[1]) / 2;
+                    lg__fill(lg__r(x + x0, y, x1 - x0, lh), lg__col(LG_COL_TEXT_SELECT));
+                }
+                lg__text(x, y, buf + a, buf + e, lg__col(LG_COL_TEXT));
+            }
             if (focused && i == caret_row) {
-                float cx = in.x - scroll + lg__text_w(buf + a, buf + c->caret);
+                float cx = x + lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
                 c->ime = lg__r(cx, y, 1, lh);           /* where the system puts its list of candidates */
                 c->ime_frame = c->frame;
                 if (((int)(c->time * 2) & 1) == 0 && !c->compose[0]) lg__fill(lg__r(cx, y, 1, lh), lg__col(LG_COL_TEXT));
             }
         }
+#ifdef LOGUIA_SHAPING
+        LOGUIA_FREE(row.clusters);
+#endif
         if (e >= len) break;
     }
     lg__pop_clip();

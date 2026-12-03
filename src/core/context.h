@@ -1,4 +1,5 @@
 typedef lg_rect lg__rect;
+typedef struct { int start, end, rtl; float left, right; } lg__text_span;
 
 typedef struct {
     float x0, x1;                   /* left and right edge of the contents */
@@ -37,7 +38,7 @@ typedef struct {
     int z;                          /* ...and how far up, counted like the windows' z */
 } lg__dock;
 
-typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it was, for undo */
+typedef struct { char *text; int caret, sel, trailing, sel_trailing; } lg__snap;   /* a text as it was, for undo */
 typedef struct { unsigned int id; int action, frame, start, end; float value; char *text; } lg__ax_request;
 
 typedef struct {                    /* what a popup interrupts */
@@ -158,6 +159,7 @@ typedef struct {
 
     int caret, sel, edit_multi;     /* the text field being edited */
     float edit_scroll;
+    int edit_trailing, edit_sel_trailing;  /* which side of a bidirectional boundary the caret uses */
     lg__snap undo[LOGUIA_UNDO_LEVELS], redo[LOGUIA_UNDO_LEVELS];
     int nundo, nredo, undo_kind;
     unsigned int undo_id;

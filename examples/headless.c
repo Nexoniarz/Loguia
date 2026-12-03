@@ -1099,6 +1099,77 @@ static void new_controls(void) {
 }
 
 #ifdef LOGUIA_TEST_SHAPING
+static unsigned int bidi_editor(char *buffer, int capacity, int multiline) {
+    unsigned int id = 0;
+    lg_begin_frame(360, 240, 1.0f / 60);
+    if (lg_begin("Bidirectional editor", 0, 0, 360, 240, LG_WINDOW_NO_TITLE | LG_WINDOW_FILL)) {
+        if (multiline) lg_input_text_multiline("Text", buffer, capacity, 100, 120, LG_EDIT_WRAP | LG_EDIT_NO_LINE_NUMBERS);
+        else lg_input_text("Text", buffer, capacity);
+        id = lg__c.item_id;
+    }
+    lg_end();
+    lg_end_frame();
+    return id;
+}
+
+static void bidi_key(char *buffer, int capacity, int multiline, int key_code) {
+    lg_input_key(key_code, 1);
+    bidi_editor(buffer, capacity, multiline);
+    lg_input_key(key_code, 0);
+    bidi_editor(buffer, capacity, multiline);
+}
+
+static void bidi_copy(void *user, const char *text) {
+    size_t length = strlen(text);
+    if (length < 16) memcpy(user, text, length + 1);
+}
+
+static void bidi_editing(void) {
+    char field[64] = "A \xD7\x90\xD7\x91 Z";
+    char editor[96] = "\xD7\x90\xD7\x91\xD7\x92\n\xD7\x90\xD7\x91 12 \xD7\x90\xD7\x91 34";
+    char copied[16] = {0};
+    unsigned int id;
+    lg_access_enable(1);
+    id = bidi_editor(field, sizeof field, 0);
+    lg_access_select_text(id, 0, 0);
+    bidi_editor(field, sizeof field, 0);
+    bidi_key(field, sizeof field, 0, LG_KEY_HOME);
+    bidi_key(field, sizeof field, 0, LG_KEY_RIGHT);
+    bidi_key(field, sizeof field, 0, LG_KEY_RIGHT);
+    CHECK(lg__c.caret == 2 && lg__c.edit_trailing);
+    lg_input_key(LG_KEY_SHIFT, 1);
+    bidi_key(field, sizeof field, 0, LG_KEY_RIGHT);
+    lg_input_key(LG_KEY_SHIFT, 0);
+    CHECK(lg__c.caret == 4 && lg__c.sel == 6);
+    lg_set_clipboard(NULL, bidi_copy, copied);
+    lg_input_key(LG_KEY_CTRL, 1);
+    bidi_key(field, sizeof field, 0, LG_KEY_C);
+    lg_input_key(LG_KEY_CTRL, 0);
+    CHECK(!strcmp(copied, "\xD7\x91"));
+    bidi_key(field, sizeof field, 0, LG_KEY_RIGHT);
+    bidi_key(field, sizeof field, 0, LG_KEY_RIGHT);
+    CHECK(lg__c.caret == 2 && !lg__c.edit_trailing);
+    lg_access_select_text(id, 0, 3);
+    bidi_editor(field, sizeof field, 0);
+    CHECK(lg__c.sel == 0 && lg__c.caret == 4);
+    bidi_key(field, sizeof field, 0, LG_KEY_BACKSPACE);
+    CHECK(!strcmp(field, "\xD7\x91 Z"));
+    lg_set_clipboard(NULL, NULL, NULL);
+
+    id = bidi_editor(editor, sizeof editor, 1);
+    lg_access_select_text(id, 0, 0);
+    bidi_editor(editor, sizeof editor, 1);
+    bidi_key(editor, sizeof editor, 1, LG_KEY_HOME);
+    CHECK(lg__c.caret == 6);
+    bidi_key(editor, sizeof editor, 1, LG_KEY_RIGHT);
+    CHECK(lg__c.caret == 4);
+    bidi_key(editor, sizeof editor, 1, LG_KEY_END);
+    CHECK(lg__c.caret == 0);
+    bidi_key(editor, sizeof editor, 1, LG_KEY_DOWN);
+    CHECK(lg__c.caret >= 7);
+    lg_access_enable(0);
+}
+
 static void shaping(const char *path) {
     static const char arabic[] = "\xD9\x84\xD8\xA7";    /* lam and alef form one glyph in DejaVu Sans */
     lg_font *font = path ? lg_font_load_file(path, 24) : NULL;
@@ -1116,6 +1187,7 @@ static void shaping(const char *path) {
     lg_draw_shaped_text(10, 50, arabic, LG_TEXT_RTL, 0xFFFFFFFF);
     lg_end_frame();
     CHECK(lg_get_draw_list()->vertex_count > 20);
+    bidi_editing();
     lg_shutdown();
     lg_font_free(font);
     lg_init();

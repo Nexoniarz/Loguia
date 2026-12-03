@@ -24,8 +24,8 @@ Use Loguia for a tool inside a game, a small desktop app, or a program with its 
 |---|---|---|
 | Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility), Windows (UI Automation) | |
 | Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) | |
-| Text | UTF-8, font fallbacks, input methods, optional shaping and mixed-direction drawing | bidirectional caret movement and selection in editors |
-| Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0 | Vulkan, Metal, Direct3D |
+| Text | UTF-8, font fallbacks, input methods, optional shaping and bidirectional editing | |
+| Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0, Vulkan, Metal, Direct3D 11 | |
 | Native look | its own looks and style packs | |
 
 ## A whole program
@@ -70,6 +70,9 @@ The C99 core turns mouse and keyboard input into a list of coloured triangles. D
 | `LOGUIA_WAYLAND` | with `LOGUIA_WINDOW`: a native Wayland window, sharp at fractional scales like 125 % and 150 %, falling back to X11 where Wayland is not there. `LOGUIA_NO_X11` drops X11 entirely |
 | `LOGUIA_GL` | `lg_gl_render`: drawing with OpenGL |
 | `LOGUIA_GL3` | [OpenGL 3.3 core and OpenGL ES 3.0](#drawing-with-opengl) |
+| `LOGUIA_VULKAN` | [Drawing into a Vulkan render pass](#drawing-with-vulkan) |
+| `LOGUIA_METAL` | [Drawing into a Metal command encoder](#drawing-with-metal) |
+| `LOGUIA_D3D11` | [Drawing into a Direct3D 11 render target](#drawing-with-direct3d-11) |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
 | `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
 | `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
@@ -101,6 +104,28 @@ Create each context once and reuse it across frames. Select the context before f
 ### Drawing with OpenGL
 
 Use `LOGUIA_GL3` if your app already has an OpenGL 3.3 core or OpenGL ES 3.0 context. Give `lg_gl3_create` your window library's function loader, such as `glfwGetProcAddress`. Pass 0 for desktop OpenGL or 1 for OpenGL ES. After `lg_end_frame`, call `lg_gl3_render(renderer, framebuffer_width, framebuffer_height)` to draw into your current framebuffer. Finish with `lg_gl3_destroy(renderer)` while that same GL context is current. The older `LOGUIA_GL` module is available for OpenGL 1.1 compatibility contexts.
+
+### Drawing with Vulkan
+
+Define `LOGUIA_VULKAN`, use Vulkan 1.3 or newer headers, and link the Vulkan loader (`-lvulkan` on Linux). Fill in `lg_vk_info` with your physical device, logical device, and number of frames in flight. Supply a compatible render pass and subpass, or leave the render pass null and supply the attachment formats for Vulkan 1.3 dynamic rendering. Set the sample count to match your target. The pipeline draws to one color attachment.
+
+1. After `lg_end_frame()`, wait for the fence for your frame slot, then call `lg_vk_prepare(ui, slot, commands)` outside the render pass. This uploads any font pixels the slot needs and copies this frame's geometry.
+2. Begin your pass and call `lg_vk_render(ui, slot, commands, width, height)` with the same command buffer and slot. The size is in framebuffer pixels. End the pass and submit it as usual. Call `lg_vk_discard(ui, slot)` if you drop the prepared recording instead of submitting it.
+3. Wrap a sampled image view with `lg_vk_texture_create` and pass that handle to `lg_image` or `lg_draw_image`. Keep the image, its view, and any supplied sampler alive until the GPU finishes using them. Wait for the backend's GPU work to finish before destroying its textures or the renderer.
+
+The [Vulkan example](examples/vulkan_test.c) runs both kinds of pass and reads back the result. Run `python3 tools/vulkan_shaders.py` with `glslc` on your path if you change the Vulkan shader source, then run `./join`.
+
+### Drawing with Metal
+
+Define `LOGUIA_METAL` and link Foundation and Metal. Call `lg_metal_create(device, target)` with your Metal device and your pass's pixel formats and sample count. After `lg_end_frame()`, call `lg_metal_render` with your render command encoder and framebuffer size. The command buffer should retain the resources it uses, which is the default.
+
+For images, pass an `MTLTexture` to `lg_image` or `lg_draw_image`. Objective-C apps using ARC can use `(__bridge void *)` for Metal objects passed to Loguia. Call `lg_metal_destroy` when you finish with the renderer. The [Metal example](examples/metal_test.m) shows an offscreen pass from an Objective-C host with Loguia compiled as C.
+
+### Drawing with Direct3D 11
+
+Define `LOGUIA_D3D11` and pass your `ID3D11Device` to `lg_d3d11_create`. The backend needs feature level 10.0 or above and uses the system's `d3dcompiler_47.dll` to compile its shaders. After `lg_end_frame()`, bind your render target and call `lg_d3d11_render(ui, context, width, height)` with your device context and framebuffer size. Rebind your pipeline state before drawing more with that context.
+
+Pass an `ID3D11ShaderResourceView *` to `lg_image` or `lg_draw_image` for images, and call `lg_d3d11_destroy` when you finish with the renderer. The [Direct3D 11 example](examples/d3d11_test.c) uses WARP to check the output without a physical GPU.
 
 ## Widgets
 
@@ -201,7 +226,7 @@ lg_set_font(cjk);
 
 For Arabic, Hebrew, ligatures and lines that mix writing directions, enable `LOGUIA_SHAPING` and link HarfBuzz and FriBidi. Load a TrueType or OpenType font that covers the characters you need, then call `lg_shaped_label(text, LG_TEXT_AUTO)`. For custom drawing, measure and paint the line with `lg_shaped_text_width` and `lg_draw_shaped_text`. Use `LG_TEXT_LTR` or `LG_TEXT_RTL` if you want to set the base direction yourself.
 
-The shaping calls work on one display line at a time. Bidirectional caret movement and selection in text fields are still on the roadmap.
+With shaping enabled, text fields and multiline editors also handle mixed writing directions. Left and Right follow the text as it appears on screen. Home and End go to the ends of the displayed row. Shift and mouse dragging extend the selection. A selection can highlight several pieces of a line, and copying keeps the original UTF-8 text order. Password fields keep their masked display.
 
 ### Input methods
 
@@ -387,7 +412,7 @@ Edit files in `src/` and let the join tool rebuild `loguia.h`.
 |---|---|
 | `src/header/` | The public C API |
 | `src/core/` | Draw lists, layout, widgets, input and accessibility data |
-| `src/drawing/` | Drawing backends for software and OpenGL |
+| `src/drawing/` | Drawing backends for software, OpenGL, Vulkan, Metal and Direct3D 11 |
 | `src/modules/` | Optional features such as Lua and shaped text |
 | `src/window/` | Native window code for each platform |
 | `src/loguia.h` | The order in which the source files are joined |
@@ -405,7 +430,7 @@ cc -std=c99 -Wall -Wextra -pedantic -Werror -fsanitize=address,undefined headles
 ./headless out
 ```
 
-The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI also runs shaping tests with DejaVu Sans, draws with both OpenGL versions on an EGL surface, checks drag and drop and accessibility in Cocoa, and drives the Windows widget tree through a UI Automation client.
+The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI exercises bidirectional editing with DejaVu Sans, checks the output of the GPU backends, and runs the native Cocoa and Windows accessibility tests. The Metal pixel check needs a Metal device. On a host without one, CI still builds the integration.
 
 While editing, you can include `src/loguia.h` to compile the source files directly. The generated header labels each section with its source path.
 
