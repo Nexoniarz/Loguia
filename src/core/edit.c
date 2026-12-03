@@ -118,6 +118,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), hov, held, result = 0, focused, i, a, e, next, sa, sb, rows = 1, caret0, by_key, page = 1;
     int kind = 0, pushed = 0, lines = 1, line, caret_row;
+    int selection_requested = 0;
+    lg__ax_request request;
     int shift = c->key_down[LG_KEY_SHIFT];
     const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
     float lh = lg__line_h(), scroll, max_w = 0, view = 0, y, wrap = -1, gutter = 0;
@@ -186,6 +188,15 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);     /* dragging selects */
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
+    if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
+        c->focus = c->nav_id = id;
+        if (c->nav_arrived == id) c->nav_arrived = 0;
+        c->edit_multi = multi;
+        c->sel = lg__ax_bytes(buf, request.start);
+        c->caret = lg__ax_bytes(buf, request.end);
+        selection_requested = 1;
+        LOGUIA_FREE(request.text);
+    }
     focused = c->focus == id;
     caret0 = c->caret;
 
@@ -305,11 +316,24 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         if (cx - c->edit_scroll > in.w - 2) c->edit_scroll = cx - in.w + 2;
         if (cx - c->edit_scroll < 0) c->edit_scroll = cx;
         c->edit_scroll = wrap > 0 ? 0 : lg__max(0, lg__min(c->edit_scroll, lg__max(0, max_w - in.w + 2)));
-        if (multi && (c->caret != caret0 || result)) {
+        if (multi && (c->caret != caret0 || result || selection_requested)) {
             float cy = lh * (float)caret_row;
             if (cy < b->scroll) b->scroll = cy;
             else if (cy + lh > b->scroll + view) b->scroll = cy + lh - view;
         }
+    }
+    if (lg__ax_take_request(id, LG__AX_SCROLL_TEXT, &request)) {
+        if (b) {
+            int at = lg__ax_bytes(buf, request.value != 0 ? request.start : request.end);
+            int target;
+            float top;
+            if (!request.value && request.end > request.start) at = lg__prev_char(buf, at);
+            target = lg__row_of(buf, len, wrap, at, &a, &e);
+            top = lh * (float)target;
+            b->scroll = request.value != 0 ? top : top + lh - view;
+            b->scroll = lg__clamp(b->scroll, 0, lg__max(0, lh * (float)rows - view));
+        }
+        LOGUIA_FREE(request.text);
     }
     scroll = focused ? lg__floor(c->edit_scroll) : 0;
 
@@ -348,6 +372,9 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
         e = lg__trow(buf, a, len, wrap, &next);
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+        if (!secret) lg__uia_record_text(id, buf, a, e, next, in.x - scroll, y, lh, cl);
+#endif
         if (y + lh > cl.y && y < cl.y + cl.h) {         /* only the rows that can be seen */
             if (focused && sa != sb && sa <= e && sb >= a) {
                 float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));

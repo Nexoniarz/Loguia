@@ -3,8 +3,8 @@
    lg_access_enable(1) is on (the window module turns it on when a screen reader may listen),
    every frame also describes itself as a tree of nodes: what each part is (a button, a check
    box, a slider, ...), what it is called, its value, its state and where it is. A bridge reads
-   the tree after lg_end_frame and tells the system: LOGUIA_ATSPI does it on Linux and BSD
-   (Orca and other screen readers), and your own code can do it anywhere else. What a screen
+   the tree after lg_end_frame and tells the system. The native window module uses AT-SPI
+   on Linux and BSD, NSAccessibility on macOS, and UI Automation on Windows. What a screen
    reader asks for (press this, put the keyboard there, set this value) comes back through
    lg_access_do and happens in the next frame, as if the user had done it.
    Every widget describes itself. Widgets of your own made with lg_interact are buttons until
@@ -40,7 +40,8 @@ enum {      /* what lg_access_do asks for */
     LG_ACCESS_SET_VALUE,        /* a slider takes `value` */
     LG_ACCESS_SET_TEXT,         /* a text field takes `text` */
     LG_ACCESS_SET_CARET,        /* the caret of the text field being typed into goes to character `value` */
-    LG_ACCESS_SHOW              /* scrolled into view */
+    LG_ACCESS_SHOW,             /* scrolled into view */
+    LG_ACCESS_SET_EXPANDED      /* open when value is nonzero, close when it is zero */
 };
 typedef struct lg_access_node {
     unsigned int id;            /* the same from frame to frame while the part is there */
@@ -69,8 +70,11 @@ LGDEF const lg_access_node *lg_access_before(unsigned int id);
 LGDEF int lg_access_find(unsigned int id);      /* the index of the node with that id, or -1 */
 LGDEF int lg_access_focus(void);                /* the node the keyboard is on, or -1 */
 /* What a screen reader asked for (LG_ACCESS_PRESS, ...): it happens in the next frame, so draw
-   one. value is for LG_ACCESS_SET_VALUE and LG_ACCESS_SET_CARET, text for LG_ACCESS_SET_TEXT. */
+   one. value is for LG_ACCESS_SET_VALUE, LG_ACCESS_SET_CARET and LG_ACCESS_SET_EXPANDED.
+   text is for LG_ACCESS_SET_TEXT. */
 LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text);
+/* Select text in the next frame, from character start to character end. Equal endpoints move the caret. */
+LGDEF void lg_access_select_text(unsigned int id, int start, int end);
 LGDEF int lg_access_waiting(void);              /* lg_access_do asked for something that a frame has not done yet */
 /* Something a screen reader should say now, without moving the keyboard: "Saved", "3 results".
    urgent: interrupt what it is saying. lg_access_announcement gives it after lg_end_frame. */

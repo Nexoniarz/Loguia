@@ -38,6 +38,7 @@ typedef struct {
 } lg__dock;
 
 typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it was, for undo */
+typedef struct { unsigned int id; int action, frame, start, end; float value; char *text; } lg__ax_request;
 
 typedef struct {                    /* what a popup interrupts */
     lg__box *box, *win;
@@ -196,7 +197,7 @@ typedef struct {
     int capmap, capmap_old;
     unsigned int *ax_gone, *ax_gone_in;
     int ngone, capgone, capgone_in;
-    struct { unsigned int id; int action, frame; float value; char *text; } ax_do[8];
+    lg__ax_request ax_do[8];
     int nax_do;
     char ax_say[512];
     int ax_said, ax_urgent;

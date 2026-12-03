@@ -78,6 +78,9 @@ static int lg__ax_add(int role, unsigned int id, lg__rect r, const char *name, c
     c->ax_soff[i * 4] = lg__ax_str(name, name_end);
     c->ax_soff[i * 4 + 1] = c->ax_soff[i * 4 + 2] = c->ax_soff[i * 4 + 3] = 0;
     c->ax_last = i;
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+    lg__uia_record_node(i, c->layer, c->nclips ? lg__clip() : lg__r(0, 0, c->w, c->h));
+#endif
     return i;
 }
 static void lg__ax_push(int node) {
@@ -89,19 +92,29 @@ static void lg__ax_push(int node) {
 }
 static void lg__ax_pop_to(int depth) { if (lg__c.nax_stack > depth) lg__c.nax_stack = depth < 0 ? 0 : depth; }
 static void lg__ax_set_text(int i, int which, const char *s, const char *e) { if (i >= 0) lg__c.ax_soff[i * 4 + which] = lg__ax_str(s, e); }
-/* a request from lg_access_do for this widget, taken: 1 when there was one */
-static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
+enum { LG__AX_SELECT_TEXT = LG_ACCESS_SET_EXPANDED + 1, LG__AX_SCROLL_TEXT };
+
+static int lg__ax_take_request(unsigned int id, int action, lg__ax_request *out) {
     lg__ctx *c = &lg__c;
     int k;
     for (k = 0; k < c->nax_do; k++) {
         if (c->ax_do[k].id != id || c->ax_do[k].action != action) continue;
-        if (value) *value = c->ax_do[k].value;
-        if (text) *text = c->ax_do[k].text; else LOGUIA_FREE(c->ax_do[k].text);
+        *out = c->ax_do[k];
         c->ax_do[k] = c->ax_do[--c->nax_do];
         c->again = 1;
         return 1;
     }
     return 0;
+}
+
+/* a request from lg_access_do for this widget, taken: 1 when there was one */
+static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
+    lg__ax_request request;
+    if (!lg__ax_take_request(id, action, &request)) return 0;
+    if (value) *value = request.value;
+    if (text) *text = request.text;
+    else LOGUIA_FREE(request.text);
+    return 1;
 }
 
 static void lg__ax_index(const lg_access_node *n, int count, int **map, int *cap) {
@@ -235,21 +248,34 @@ LGDEF const lg_access_node *lg_access_before(unsigned int id) {
 }
 LGDEF int lg_access_find(unsigned int id) { return lg__ax_lookup(lg__c.ax, lg__c.ax_map, lg__c.capmap, id); }
 LGDEF int lg_access_focus(void) { return lg__c.ax_focus; }
-LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text) {
+static lg__ax_request *lg__ax_queue(unsigned int id, int action) {
     lg__ctx *c = &lg__c;
+    lg__ax_request *request;
     int k;
     for (k = 0; k < c->nax_do; k++)           /* the newest request for a widget replaces an older one of the same kind */
         if (c->ax_do[k].id == id && c->ax_do[k].action == action) { LOGUIA_FREE(c->ax_do[k].text); c->ax_do[k] = c->ax_do[--c->nax_do]; break; }
-    if (c->nax_do >= (int)(sizeof c->ax_do / sizeof c->ax_do[0])) return;
-    k = c->nax_do++;
-    c->ax_do[k].id = id; c->ax_do[k].action = action; c->ax_do[k].value = value; c->ax_do[k].frame = c->frame;
-    c->ax_do[k].text = 0;
+    if (c->nax_do >= (int)(sizeof c->ax_do / sizeof c->ax_do[0])) return NULL;
+    request = &c->ax_do[c->nax_do++];
+    memset(request, 0, sizeof *request);
+    request->id = id; request->action = action; request->frame = c->frame;
+    c->again = 1;
+    return request;
+}
+LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text) {
+    lg__ax_request *request = lg__ax_queue(id, action);
+    if (!request) return;
+    request->value = value;
     if (text) {
         size_t n = strlen(text);
-        c->ax_do[k].text = (char *)LOGUIA_MALLOC(n + 1);
-        if (c->ax_do[k].text) memcpy(c->ax_do[k].text, text, n + 1);
+        request->text = (char *)LOGUIA_MALLOC(n + 1);
+        if (request->text) memcpy(request->text, text, n + 1);
     }
-    c->again = 1;
+}
+LGDEF void lg_access_select_text(unsigned int id, int start, int end) {
+    lg__ax_request *request = lg__ax_queue(id, LG__AX_SELECT_TEXT);
+    if (!request) return;
+    request->start = start;
+    request->end = end;
 }
 LGDEF int lg_access_waiting(void) { return lg__c.nax_do > 0; }
 LGDEF void lg_announce(const char *text, int urgent) {

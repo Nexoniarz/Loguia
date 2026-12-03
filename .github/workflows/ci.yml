@@ -39,6 +39,8 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: build with MSVC
         run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib
+      - name: Windows accessibility tests
+        run: cd examples && cl /nologo /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
   macos:
     runs-on: macos-latest
     steps:

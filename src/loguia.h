@@ -46,7 +46,8 @@
        Every frame Loguia also builds a description of the interface: what each widget is (a
        button, a check box, a text field ...), its name, value, state and place on the screen.
        lg_access_nodes() returns it. The native window hands it to screen readers through
-       AT-SPI on Linux and BSD or NSAccessibility on macOS. lg_access_do() lets them press,
+       AT-SPI on Linux and BSD, NSAccessibility on macOS, and UI Automation on Windows.
+       LOGUIA_NO_UIA leaves the Windows bridge out. lg_access_do() lets screen readers press,
        focus, set values and text. lg_announce() says something out loud. Widgets you draw
        yourself describe themselves with lg_access_item() or lg_access_add().
        lg_style_high_contrast() and lg_set_reduced_motion() are for people who need them.
@@ -146,6 +147,11 @@ extern "C" {
 #include "core/draw.c"
 #include "core/dock.c"
 #include "core/frame.c"
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+static void lg__uia_record_node(int index, int layer, lg__rect clip);
+static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
+                               float x, float y, float height, lg__rect clip);
+#endif
 #include "core/access.c"
 #include "core/interact.c"
 #include "core/layout.c"
@@ -160,13 +166,13 @@ extern "C" {
 #include "core/dock_text.c"
 
 #ifdef LOGUIA_SOFTWARE
-#include "modules/software.c"
+#include "drawing/software.c"
 #endif
 #ifdef LOGUIA_GL
-#include "modules/gl.c"
+#include "drawing/gl.c"
 #endif
 #ifdef LOGUIA_GL3
-#include "modules/gl3.c"
+#include "drawing/gl3.c"
 #endif
 #ifdef LOGUIA_GLFW
 #include "modules/glfw.c"
@@ -184,6 +190,9 @@ extern "C" {
 #ifdef LOGUIA_WINDOW
 #include "window/common.c"
 #if defined(_WIN32)
+#ifndef LOGUIA_NO_UIA
+#include "window/win32_access.c"
+#endif
 #include "window/win32.c"
 #elif defined(__APPLE__)
 #include "window/cocoa_runtime.h"

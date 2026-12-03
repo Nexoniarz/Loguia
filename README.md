@@ -22,7 +22,7 @@ Use Loguia for a tool inside a game, a small desktop app, or a program with its 
 
 | Feature | Available today | Still planned |
 |---|---|---|
-| Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility) | Windows (UI Automation) |
+| Screen readers | Linux and BSD (AT-SPI), macOS (NSAccessibility), Windows (UI Automation) | |
 | Drag and drop between programs | X11 (XDND), Wayland, Windows (OLE), macOS (AppKit) | |
 | Text | UTF-8, font fallbacks, input methods, optional shaping and mixed-direction drawing | bidirectional caret movement and selection in editors |
 | Drawing | software, OpenGL 1.1, OpenGL 3.3 core, OpenGL ES 3.0 | Vulkan, Metal, Direct3D |
@@ -236,7 +236,11 @@ With `LOGUIA_WINDOW`, the same code drags between programs through XDND on X11, 
 
 ### Accessibility
 
-Loguia builds a description of each widget's role, name, value, state and location. With `LOGUIA_WINDOW`, Linux and BSD expose this tree through AT-SPI, and macOS exposes it through NSAccessibility. Screen readers can press buttons, toggle checkboxes, adjust sliders, edit text fields and move focus. The macOS bridge starts when VoiceOver or Switch Control is running, or when an accessibility client requests the tree. Set `LOGUIA_ACCESSIBILITY=1` to enable the bridge at startup or `LOGUIA_ACCESSIBILITY=0` to disable it.
+Loguia builds a tree of widgets with their names, roles, values and locations. With `LOGUIA_WINDOW`, Linux and BSD share that tree through AT-SPI, macOS through NSAccessibility, and Windows through UI Automation. A screen reader can use it to move focus, press buttons, toggle checkboxes, adjust sliders and edit text fields.
+
+On Windows, the bridge starts when Narrator or another UI Automation client asks for the tree. Windows clients can read and select ranges in text fields and editors. Password fields report that they are password fields and keep their contents private. On macOS, the bridge also starts when VoiceOver or Switch Control is running.
+
+Set `LOGUIA_ACCESSIBILITY=1` to start the bridge when the window opens, or `LOGUIA_ACCESSIBILITY=0` to turn it off. Define `LOGUIA_NO_UIA` to build without the Windows bridge.
 
 - **Names come from the labels you already wrote.** `lg_tooltip` text becomes the description; menu shortcuts are read out with their item.
 - **Your own widgets**: after drawing one, `lg_access_item(LG_ROLE_BUTTON, "Play", LG_ACCESS_FOCUSABLE)` describes it, `lg_access_value` gives a slider's numbers, `lg_access_add` describes a part at any place, and `lg_access_begin_group` / `lg_access_end_group` put parts inside one another.
@@ -382,8 +386,9 @@ Edit files in `src/` and let the join tool rebuild `loguia.h`.
 | Path | What you'll find there |
 |---|---|
 | `src/header/` | The public C API |
-| `src/core/` | Drawing, layout, widgets, input and accessibility data |
-| `src/modules/` | Optional features such as Lua, shaped text and renderers |
+| `src/core/` | Draw lists, layout, widgets, input and accessibility data |
+| `src/drawing/` | Drawing backends for software and OpenGL |
+| `src/modules/` | Optional features such as Lua and shaped text |
 | `src/window/` | Native window code for each platform |
 | `src/loguia.h` | The order in which the source files are joined |
 
@@ -400,7 +405,7 @@ cc -std=c99 -Wall -Wextra -pedantic -Werror -fsanitize=address,undefined headles
 ./headless out
 ```
 
-The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI also runs shaping tests with DejaVu Sans, draws with both OpenGL versions on an EGL surface, and checks drag and drop and accessibility in Cocoa.
+The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI also runs shaping tests with DejaVu Sans, draws with both OpenGL versions on an EGL surface, checks drag and drop and accessibility in Cocoa, and drives the Windows widget tree through a UI Automation client.
 
 While editing, you can include `src/loguia.h` to compile the source files directly. The generated header labels each section with its source path.
 

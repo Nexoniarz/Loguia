@@ -501,8 +501,17 @@ static void lg__w32_button(HWND hwnd, int button, int down) {
     lg_input_mouse_button(button, down);
 }
 static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+#ifndef LOGUIA_NO_UIA
+    if (msg == WM_GETOBJECT && (LONG)lp == LG__UIA_ROOT_ID && hwnd == lg__w32.hwnd) {
+        if (!lg__uia_started && lg__uia_allowed) lg__w.idle = 3;
+        return lg__uia_get_object(hwnd, wp, lp);
+    }
+#endif
     lg__w.idle = 3;
     switch (msg) {
+#ifndef LOGUIA_NO_UIA
+    case LG__UIA_WAKE: return 0;
+#endif
     case WM_CLOSE: lg__w.open = 0; return 0;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) lg__w_size(LOWORD(lp), HIWORD(lp)); return 0;
     case WM_ERASEBKGND: return 1;
@@ -610,6 +619,9 @@ static int lg__window_open(const char *title, int width, int height) {
     }
     lg__w32.spot.x = lg__w32.spot.y = -1;
     lg__w32_dnd_open();
+#ifndef LOGUIA_NO_UIA
+    lg__uia_open(lg__w32.hwnd);
+#endif
     ShowWindow(lg__w32.hwnd, SW_SHOW);
     lg__w32.last = GetTickCount();
     return 1;
@@ -624,6 +636,9 @@ static int lg__window_begin_frame(void) {
         if (MsgWaitForMultipleObjects(0, 0, FALSE, 250, QS_ALLINPUT) == WAIT_TIMEOUT) lg__w.idle = 1;     /* the caret blinks */
     }
     now = GetTickCount();
+#ifndef LOGUIA_NO_UIA
+    lg__uia_prepare();
+#endif
     lg__w_begin((float)(now - lg__w32.last) / 1000.0f);
     lg__w32.last = now;
     return 1;
@@ -638,11 +653,21 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
     SetDIBitsToDevice(dc, 0, 0, (DWORD)lg__w.w, (DWORD)lg__w.h, 0, 0, 0, (UINT)lg__w.h, lg__w.px, &bi, DIB_RGB_COLORS);
     ReleaseDC(lg__w32.hwnd, dc);
+#ifndef LOGUIA_NO_UIA
+    lg__uia_frame();
+#endif
     lg__w32_ime();
 }
 static void lg__window_close(void) {
+#ifndef LOGUIA_NO_UIA
+    int uia_started = lg__uia_started;
+    lg__uia_close();
+#endif
     lg__w32_dnd_close();
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
+#ifndef LOGUIA_NO_UIA
+    if (uia_started) lg__uia_return(lg__w32.hwnd, 0, 0, NULL);
+#endif
     if (lg__w32.imm) FreeLibrary(lg__w32.imm);
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
     memset(&lg__w, 0, sizeof lg__w);

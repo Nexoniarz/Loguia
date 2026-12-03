@@ -234,6 +234,14 @@ static lg__rect lg__row(unsigned int id, float natural, int selected, int base_c
 /* the colour of text on the last row */
 static unsigned int lg__row_text(void) { return lg__col(lg__c.row_lit ? LG_COL_SELECTED_TEXT : LG_COL_TEXT); }
 
+static int lg__ax_expand_popup(unsigned int id, unsigned int popup, int open, float x, float y, float width) {
+    float requested;
+    if (!lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) return 0;
+    if (requested && !open) lg__open_popup(popup, x, y, width);
+    if (!requested && open) lg__close_popups(lg__c.pdepth);
+    return 1;
+}
+
 static int lg__selectable(unsigned int id, const char *label, int selected) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
@@ -315,8 +323,10 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__text(r.x + s->padding_x, r.y + s->padding_y, label, e, lg__col(open ? LG_COL_SELECTED_TEXT : LG_COL_TEXT));
         lg__ring(r);
         /* a press opens it (a press on an open one has just closed it); with a menu open, moving over the next word is enough */
-        if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
-            (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
+        if (lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 1, 0)) {
+            if (c->npopups > c->pdepth && c->popups[c->pdepth] == pid) c->menu_pid = pid;
+        } else if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
+                   (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
             lg__open_popup(pid, r.x, r.y + r.h + 1, 0);
             c->menu_pid = pid;
         }
@@ -325,7 +335,8 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__row_text());
         lg__icon(0x25B6, r.x + r.w - r.h, r.y, r.h, c->row_lit ? lg__row_text() : lg__col(LG_COL_TEXT_DIM));
         lg__ring(r);
-        if ((hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
+        if (!lg__ax_expand_popup(id, pid, open, r.x + r.w + 2, r.y - s->padding_y - 2, 0) &&
+            (hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
     open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
     c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
@@ -358,12 +369,14 @@ static int lg__tree_begin(unsigned int id, const char *label, int flags, int *op
     const char *e = lg__label_end(label);
     int leaf = flags & LG_TREE_LEAF, hov, clicked;
     float size = lg__line_h() + c->style.padding_y;
+    float requested;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + c->style.padding_x, flags & LG_TREE_SELECTED, -1, &hov, &clicked);
     if (clicked && !leaf && (c->item_key || !(flags & LG_TREE_OPEN_ON_ARROW) || c->mx < r.x + size)) *open = !*open;
     if (!leaf && c->nav_show && c->nav_id == id) {      /* Right opens, Left closes */
         if (c->key_pressed[LG_KEY_RIGHT]) *open = 1;
         if (c->key_pressed[LG_KEY_LEFT]) *open = 0;
     }
+    if (!leaf && lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) *open = requested != 0;
     if (lg__ax_add(LG_ROLE_TREE_ITEM, id, r, label, e, LG_ACCESS_FOCUSABLE |
                    ((flags & LG_TREE_SELECTED) ? LG_ACCESS_SELECTABLE | LG_ACCESS_SELECTED : 0) |
                    (leaf ? 0 : LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0))) >= 0) {
@@ -393,8 +406,10 @@ LGDEF int lg_header(const char *label, int default_open) {
     unsigned int id = lg__id(label);
     int hov, clicked, *open = lg__state(id, default_open);
     float size = lg__line_h() + lg__c.style.padding_y;
+    float requested;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + lg__c.style.padding_x, 0, LG_COL_BUTTON, &hov, &clicked);
     if (clicked) *open = !*open;
+    if (lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) *open = requested != 0;
     lg__ax_add(LG_ROLE_EXPANDER, id, r, label, e, LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0));
     lg__icon(*open ? 0x25BC : 0x25B6, r.x, r.y, r.h, lg__col(LG_COL_TEXT));
     lg__push_clip(r);
@@ -423,7 +438,8 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg__label_after(r, label);
     lg__ring(r);
     /* a press on the field of an open list has just closed it (a click outside the popup): leave it closed */
-    if (pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
+    if (!lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 2, r.w) &&
+        pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
     open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
     c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));

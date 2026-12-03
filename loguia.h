@@ -46,7 +46,8 @@
        Every frame Loguia also builds a description of the interface: what each widget is (a
        button, a check box, a text field ...), its name, value, state and place on the screen.
        lg_access_nodes() returns it. The native window hands it to screen readers through
-       AT-SPI on Linux and BSD or NSAccessibility on macOS. lg_access_do() lets them press,
+       AT-SPI on Linux and BSD, NSAccessibility on macOS, and UI Automation on Windows.
+       LOGUIA_NO_UIA leaves the Windows bridge out. lg_access_do() lets screen readers press,
        focus, set values and text. lg_announce() says something out loud. Widgets you draw
        yourself describe themselves with lg_access_item() or lg_access_add().
        lg_style_high_contrast() and lg_set_reduced_motion() are for people who need them.
@@ -582,8 +583,8 @@ LGDEF int lg_overlay_rect(float *x, float *y, float *w, float *h);
    lg_access_enable(1) is on (the window module turns it on when a screen reader may listen),
    every frame also describes itself as a tree of nodes: what each part is (a button, a check
    box, a slider, ...), what it is called, its value, its state and where it is. A bridge reads
-   the tree after lg_end_frame and tells the system: LOGUIA_ATSPI does it on Linux and BSD
-   (Orca and other screen readers), and your own code can do it anywhere else. What a screen
+   the tree after lg_end_frame and tells the system. The native window module uses AT-SPI
+   on Linux and BSD, NSAccessibility on macOS, and UI Automation on Windows. What a screen
    reader asks for (press this, put the keyboard there, set this value) comes back through
    lg_access_do and happens in the next frame, as if the user had done it.
    Every widget describes itself. Widgets of your own made with lg_interact are buttons until
@@ -619,7 +620,8 @@ enum {      /* what lg_access_do asks for */
     LG_ACCESS_SET_VALUE,        /* a slider takes `value` */
     LG_ACCESS_SET_TEXT,         /* a text field takes `text` */
     LG_ACCESS_SET_CARET,        /* the caret of the text field being typed into goes to character `value` */
-    LG_ACCESS_SHOW              /* scrolled into view */
+    LG_ACCESS_SHOW,             /* scrolled into view */
+    LG_ACCESS_SET_EXPANDED      /* open when value is nonzero, close when it is zero */
 };
 typedef struct lg_access_node {
     unsigned int id;            /* the same from frame to frame while the part is there */
@@ -648,8 +650,11 @@ LGDEF const lg_access_node *lg_access_before(unsigned int id);
 LGDEF int lg_access_find(unsigned int id);      /* the index of the node with that id, or -1 */
 LGDEF int lg_access_focus(void);                /* the node the keyboard is on, or -1 */
 /* What a screen reader asked for (LG_ACCESS_PRESS, ...): it happens in the next frame, so draw
-   one. value is for LG_ACCESS_SET_VALUE and LG_ACCESS_SET_CARET, text for LG_ACCESS_SET_TEXT. */
+   one. value is for LG_ACCESS_SET_VALUE, LG_ACCESS_SET_CARET and LG_ACCESS_SET_EXPANDED.
+   text is for LG_ACCESS_SET_TEXT. */
 LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text);
+/* Select text in the next frame, from character start to character end. Equal endpoints move the caret. */
+LGDEF void lg_access_select_text(unsigned int id, int start, int end);
 LGDEF int lg_access_waiting(void);              /* lg_access_do asked for something that a frame has not done yet */
 /* Something a screen reader should say now, without moving the keyboard: "Saved", "3 results".
    urgent: interrupt what it is saying. lg_access_announcement gives it after lg_end_frame. */
@@ -1800,6 +1805,7 @@ typedef struct {
 } lg__dock;
 
 typedef struct { char *text; int caret, sel; } lg__snap;        /* a text as it was, for undo */
+typedef struct { unsigned int id; int action, frame, start, end; float value; char *text; } lg__ax_request;
 
 typedef struct {                    /* what a popup interrupts */
     lg__box *box, *win;
@@ -1958,7 +1964,7 @@ typedef struct {
     int capmap, capmap_old;
     unsigned int *ax_gone, *ax_gone_in;
     int ngone, capgone, capgone_in;
-    struct { unsigned int id; int action, frame; float value; char *text; } ax_do[8];
+    lg__ax_request ax_do[8];
     int nax_do;
     char ax_say[512];
     int ax_said, ax_urgent;
@@ -4020,6 +4026,11 @@ LGDEF void lg_end_frame(void) {
     lg__ax_end_frame();
 }
 LGDEF const lg_draw_list *lg_get_draw_list(void) { return &lg__c.list; }
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+static void lg__uia_record_node(int index, int layer, lg__rect clip);
+static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
+                               float x, float y, float height, lg__rect clip);
+#endif
 /* -------- src/core/access.c */
 /* ---------------------------------------------------------------- accessibility */
 
@@ -4101,6 +4112,9 @@ static int lg__ax_add(int role, unsigned int id, lg__rect r, const char *name, c
     c->ax_soff[i * 4] = lg__ax_str(name, name_end);
     c->ax_soff[i * 4 + 1] = c->ax_soff[i * 4 + 2] = c->ax_soff[i * 4 + 3] = 0;
     c->ax_last = i;
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+    lg__uia_record_node(i, c->layer, c->nclips ? lg__clip() : lg__r(0, 0, c->w, c->h));
+#endif
     return i;
 }
 static void lg__ax_push(int node) {
@@ -4112,19 +4126,29 @@ static void lg__ax_push(int node) {
 }
 static void lg__ax_pop_to(int depth) { if (lg__c.nax_stack > depth) lg__c.nax_stack = depth < 0 ? 0 : depth; }
 static void lg__ax_set_text(int i, int which, const char *s, const char *e) { if (i >= 0) lg__c.ax_soff[i * 4 + which] = lg__ax_str(s, e); }
-/* a request from lg_access_do for this widget, taken: 1 when there was one */
-static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
+enum { LG__AX_SELECT_TEXT = LG_ACCESS_SET_EXPANDED + 1, LG__AX_SCROLL_TEXT };
+
+static int lg__ax_take_request(unsigned int id, int action, lg__ax_request *out) {
     lg__ctx *c = &lg__c;
     int k;
     for (k = 0; k < c->nax_do; k++) {
         if (c->ax_do[k].id != id || c->ax_do[k].action != action) continue;
-        if (value) *value = c->ax_do[k].value;
-        if (text) *text = c->ax_do[k].text; else LOGUIA_FREE(c->ax_do[k].text);
+        *out = c->ax_do[k];
         c->ax_do[k] = c->ax_do[--c->nax_do];
         c->again = 1;
         return 1;
     }
     return 0;
+}
+
+/* a request from lg_access_do for this widget, taken: 1 when there was one */
+static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
+    lg__ax_request request;
+    if (!lg__ax_take_request(id, action, &request)) return 0;
+    if (value) *value = request.value;
+    if (text) *text = request.text;
+    else LOGUIA_FREE(request.text);
+    return 1;
 }
 
 static void lg__ax_index(const lg_access_node *n, int count, int **map, int *cap) {
@@ -4258,21 +4282,34 @@ LGDEF const lg_access_node *lg_access_before(unsigned int id) {
 }
 LGDEF int lg_access_find(unsigned int id) { return lg__ax_lookup(lg__c.ax, lg__c.ax_map, lg__c.capmap, id); }
 LGDEF int lg_access_focus(void) { return lg__c.ax_focus; }
-LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text) {
+static lg__ax_request *lg__ax_queue(unsigned int id, int action) {
     lg__ctx *c = &lg__c;
+    lg__ax_request *request;
     int k;
     for (k = 0; k < c->nax_do; k++)           /* the newest request for a widget replaces an older one of the same kind */
         if (c->ax_do[k].id == id && c->ax_do[k].action == action) { LOGUIA_FREE(c->ax_do[k].text); c->ax_do[k] = c->ax_do[--c->nax_do]; break; }
-    if (c->nax_do >= (int)(sizeof c->ax_do / sizeof c->ax_do[0])) return;
-    k = c->nax_do++;
-    c->ax_do[k].id = id; c->ax_do[k].action = action; c->ax_do[k].value = value; c->ax_do[k].frame = c->frame;
-    c->ax_do[k].text = 0;
+    if (c->nax_do >= (int)(sizeof c->ax_do / sizeof c->ax_do[0])) return NULL;
+    request = &c->ax_do[c->nax_do++];
+    memset(request, 0, sizeof *request);
+    request->id = id; request->action = action; request->frame = c->frame;
+    c->again = 1;
+    return request;
+}
+LGDEF void lg_access_do(unsigned int id, int action, float value, const char *text) {
+    lg__ax_request *request = lg__ax_queue(id, action);
+    if (!request) return;
+    request->value = value;
     if (text) {
         size_t n = strlen(text);
-        c->ax_do[k].text = (char *)LOGUIA_MALLOC(n + 1);
-        if (c->ax_do[k].text) memcpy(c->ax_do[k].text, text, n + 1);
+        request->text = (char *)LOGUIA_MALLOC(n + 1);
+        if (request->text) memcpy(request->text, text, n + 1);
     }
-    c->again = 1;
+}
+LGDEF void lg_access_select_text(unsigned int id, int start, int end) {
+    lg__ax_request *request = lg__ax_queue(id, LG__AX_SELECT_TEXT);
+    if (!request) return;
+    request->start = start;
+    request->end = end;
 }
 LGDEF int lg_access_waiting(void) { return lg__c.nax_do > 0; }
 LGDEF void lg_announce(const char *text, int urgent) {
@@ -5480,6 +5517,14 @@ static lg__rect lg__row(unsigned int id, float natural, int selected, int base_c
 /* the colour of text on the last row */
 static unsigned int lg__row_text(void) { return lg__col(lg__c.row_lit ? LG_COL_SELECTED_TEXT : LG_COL_TEXT); }
 
+static int lg__ax_expand_popup(unsigned int id, unsigned int popup, int open, float x, float y, float width) {
+    float requested;
+    if (!lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) return 0;
+    if (requested && !open) lg__open_popup(popup, x, y, width);
+    if (!requested && open) lg__close_popups(lg__c.pdepth);
+    return 1;
+}
+
 static int lg__selectable(unsigned int id, const char *label, int selected) {
     lg_style *s = &lg__c.style;
     const char *e = lg__label_end(label);
@@ -5561,8 +5606,10 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__text(r.x + s->padding_x, r.y + s->padding_y, label, e, lg__col(open ? LG_COL_SELECTED_TEXT : LG_COL_TEXT));
         lg__ring(r);
         /* a press opens it (a press on an open one has just closed it); with a menu open, moving over the next word is enough */
-        if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
-            (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
+        if (lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 1, 0)) {
+            if (c->npopups > c->pdepth && c->popups[c->pdepth] == pid) c->menu_pid = pid;
+        } else if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
+                   (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
             lg__open_popup(pid, r.x, r.y + r.h + 1, 0);
             c->menu_pid = pid;
         }
@@ -5571,7 +5618,8 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__text(r.x + s->padding_x, r.y + lg__floor(s->padding_y / 2), label, e, lg__row_text());
         lg__icon(0x25B6, r.x + r.w - r.h, r.y, r.h, c->row_lit ? lg__row_text() : lg__col(LG_COL_TEXT_DIM));
         lg__ring(r);
-        if ((hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
+        if (!lg__ax_expand_popup(id, pid, open, r.x + r.w + 2, r.y - s->padding_y - 2, 0) &&
+            (hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
     open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
     c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
@@ -5604,12 +5652,14 @@ static int lg__tree_begin(unsigned int id, const char *label, int flags, int *op
     const char *e = lg__label_end(label);
     int leaf = flags & LG_TREE_LEAF, hov, clicked;
     float size = lg__line_h() + c->style.padding_y;
+    float requested;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + c->style.padding_x, flags & LG_TREE_SELECTED, -1, &hov, &clicked);
     if (clicked && !leaf && (c->item_key || !(flags & LG_TREE_OPEN_ON_ARROW) || c->mx < r.x + size)) *open = !*open;
     if (!leaf && c->nav_show && c->nav_id == id) {      /* Right opens, Left closes */
         if (c->key_pressed[LG_KEY_RIGHT]) *open = 1;
         if (c->key_pressed[LG_KEY_LEFT]) *open = 0;
     }
+    if (!leaf && lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) *open = requested != 0;
     if (lg__ax_add(LG_ROLE_TREE_ITEM, id, r, label, e, LG_ACCESS_FOCUSABLE |
                    ((flags & LG_TREE_SELECTED) ? LG_ACCESS_SELECTABLE | LG_ACCESS_SELECTED : 0) |
                    (leaf ? 0 : LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0))) >= 0) {
@@ -5639,8 +5689,10 @@ LGDEF int lg_header(const char *label, int default_open) {
     unsigned int id = lg__id(label);
     int hov, clicked, *open = lg__state(id, default_open);
     float size = lg__line_h() + lg__c.style.padding_y;
+    float requested;
     lg__rect r = lg__row(id, size + 2 + lg__text_w(label, e) + lg__c.style.padding_x, 0, LG_COL_BUTTON, &hov, &clicked);
     if (clicked) *open = !*open;
+    if (lg__ax_take(id, LG_ACCESS_SET_EXPANDED, &requested, 0)) *open = requested != 0;
     lg__ax_add(LG_ROLE_EXPANDER, id, r, label, e, LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | (*open ? LG_ACCESS_EXPANDED : 0));
     lg__icon(*open ? 0x25BC : 0x25B6, r.x, r.y, r.h, lg__col(LG_COL_TEXT));
     lg__push_clip(r);
@@ -5669,7 +5721,8 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg__label_after(r, label);
     lg__ring(r);
     /* a press on the field of an open list has just closed it (a click outside the popup): leave it closed */
-    if (pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
+    if (!lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 2, r.w) &&
+        pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
     open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
     c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
@@ -6098,6 +6151,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), hov, held, result = 0, focused, i, a, e, next, sa, sb, rows = 1, caret0, by_key, page = 1;
     int kind = 0, pushed = 0, lines = 1, line, caret_row;
+    int selection_requested = 0;
+    lg__ax_request request;
     int shift = c->key_down[LG_KEY_SHIFT];
     const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
     float lh = lg__line_h(), scroll, max_w = 0, view = 0, y, wrap = -1, gutter = 0;
@@ -6166,6 +6221,15 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->caret = lg__caret_xy(buf, len, wrap, c->mx - in.x + c->edit_scroll, c->my - in.y);     /* dragging selects */
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
+    if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
+        c->focus = c->nav_id = id;
+        if (c->nav_arrived == id) c->nav_arrived = 0;
+        c->edit_multi = multi;
+        c->sel = lg__ax_bytes(buf, request.start);
+        c->caret = lg__ax_bytes(buf, request.end);
+        selection_requested = 1;
+        LOGUIA_FREE(request.text);
+    }
     focused = c->focus == id;
     caret0 = c->caret;
 
@@ -6285,11 +6349,24 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         if (cx - c->edit_scroll > in.w - 2) c->edit_scroll = cx - in.w + 2;
         if (cx - c->edit_scroll < 0) c->edit_scroll = cx;
         c->edit_scroll = wrap > 0 ? 0 : lg__max(0, lg__min(c->edit_scroll, lg__max(0, max_w - in.w + 2)));
-        if (multi && (c->caret != caret0 || result)) {
+        if (multi && (c->caret != caret0 || result || selection_requested)) {
             float cy = lh * (float)caret_row;
             if (cy < b->scroll) b->scroll = cy;
             else if (cy + lh > b->scroll + view) b->scroll = cy + lh - view;
         }
+    }
+    if (lg__ax_take_request(id, LG__AX_SCROLL_TEXT, &request)) {
+        if (b) {
+            int at = lg__ax_bytes(buf, request.value != 0 ? request.start : request.end);
+            int target;
+            float top;
+            if (!request.value && request.end > request.start) at = lg__prev_char(buf, at);
+            target = lg__row_of(buf, len, wrap, at, &a, &e);
+            top = lh * (float)target;
+            b->scroll = request.value != 0 ? top : top + lh - view;
+            b->scroll = lg__clamp(b->scroll, 0, lg__max(0, lh * (float)rows - view));
+        }
+        LOGUIA_FREE(request.text);
     }
     scroll = focused ? lg__floor(c->edit_scroll) : 0;
 
@@ -6328,6 +6405,9 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     sa = c->caret < c->sel ? c->caret : c->sel; sb = c->caret < c->sel ? c->sel : c->caret;
     for (a = 0, y = in.y, i = 0;; a = next, y += lh, i++) {
         e = lg__trow(buf, a, len, wrap, &next);
+#if defined(_WIN32) && defined(LOGUIA_WINDOW) && !defined(LOGUIA_NO_UIA)
+        if (!secret) lg__uia_record_text(id, buf, a, e, next, in.x - scroll, y, lh, cl);
+#endif
         if (y + lh > cl.y && y < cl.y + cl.h) {         /* only the rows that can be seen */
             if (focused && sa != sb && sa <= e && sb >= a) {
                 float x0 = lg__text_w(buf + a, buf + (sa > a ? sa : a)), x1 = lg__text_w(buf + a, buf + (sb < e ? sb : e));
@@ -6781,7 +6861,7 @@ LGDEF void lg_dock_load(const char *text) {
 }
 
 #ifdef LOGUIA_SOFTWARE
-/* -------- src/modules/software.c */
+/* -------- src/drawing/software.c */
 /* ======================================================================================
    LOGUIA_SOFTWARE: draw into a pixel buffer
    ====================================================================================== */
@@ -6928,7 +7008,7 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
 }
 #endif
 #ifdef LOGUIA_GL
-/* -------- src/modules/gl.c */
+/* -------- src/drawing/gl.c */
 /* ======================================================================================
    LOGUIA_GL: draw with OpenGL 1.1
    ====================================================================================== */
@@ -6992,7 +7072,7 @@ LGDEF void lg_gl_render(int fb_w, int fb_h) {
 }
 #endif
 #ifdef LOGUIA_GL3
-/* -------- src/modules/gl3.c */
+/* -------- src/drawing/gl3.c */
 /* OpenGL core and OpenGL ES share the same draw path. Names are loaded by the
    host so this module works with any window system and needs no GL headers. */
 #include <stddef.h>
@@ -9099,6 +9179,1883 @@ LGDEF void lg_window_close(void) {
     lg_context_set(previous);
 }
 #if defined(_WIN32)
+#ifndef LOGUIA_NO_UIA
+/* -------- src/window/win32_access.c */
+/* Windows UI Automation. COM clients read the last completed frame, even when the
+   window thread is drawing. Actions go back to that thread before the next frame. */
+#include <windows.h>
+#include <uiautomationcore.h>
+#include <uiautomationclient.h>
+#include <limits.h>
+
+#define LG__UIA_ROOT_ID (-25)
+#define LG__UIA_WAKE (WM_APP + 0x4C7)
+#define LG__UIA_UNAVAILABLE ((HRESULT)0x80040201L)
+#define LG__UIA_DISABLED ((HRESULT)0x80040200L)
+#define LG__UIA_INVALID_OPERATION ((HRESULT)0x80131509L)
+
+enum {
+    LG__UIA_SIMPLE, LG__UIA_FRAGMENT, LG__UIA_ROOT, LG__UIA_INVOKE, LG__UIA_TOGGLE,
+    LG__UIA_RANGE, LG__UIA_VALUE, LG__UIA_EXPAND, LG__UIA_SELECTION, LG__UIA_SELECT_ITEM,
+    LG__UIA_SCROLL_ITEM, LG__UIA_TEXT, LG__UIA_INTERFACE_COUNT
+};
+
+/* The first pointer in each interface is its COM vtable in both C and C++. */
+typedef struct lg__uia_provider lg__uia_provider;
+typedef struct { const void *vtbl; lg__uia_provider *owner; } lg__uia_interface;
+struct lg__uia_provider {
+    lg__uia_interface iface[LG__UIA_INTERFACE_COUNT];
+    LONG refs;
+    unsigned int id;                 /* zero is the native window itself */
+};
+
+typedef struct { int layer; lg__rect clip; } lg__uia_node_geometry;
+
+typedef struct {
+    lg__uia_provider *provider;
+    int parent, first, last, next, previous;
+    int text_first, text_count;
+    lg__uia_node_geometry geometry;
+} lg__uia_row;
+
+typedef struct {
+    unsigned int id;
+    int start, end, next, positions;   /* UTF-8 byte offsets, and where this line's x coordinates start */
+    float trailing;
+    lg__rect clip;
+} lg__uia_line;
+
+typedef struct {
+    lg__uia_line *lines;
+    float *positions;
+    int count, line_capacity, used, position_capacity;
+} lg__uia_layout;
+
+typedef struct {
+    HWND hwnd;
+    POINT origin;
+    RECT window;
+    double scale_x, scale_y;
+    int count, focus, active, offscreen;
+    lg_access_node *nodes;
+    lg__uia_row *rows;                /* row 0 is the root, row i + 1 wraps nodes[i] */
+    char *text;
+    int *map, map_cap;
+    lg__uia_layout layout;
+} lg__uia_tree;
+
+typedef struct {
+    lg__uia_provider *provider;
+    int action, start, end;
+    float value;
+    char *text;
+} lg__uia_request;
+
+static SRWLOCK lg__uia_lock = SRWLOCK_INIT;
+static lg__uia_tree *lg__uia_current;
+static lg__uia_request lg__uia_requests[8];
+static int lg__uia_pending;
+static int lg__uia_allowed, lg__uia_started;       /* only the window thread changes these */
+static lg__uia_layout lg__uia_edit_layout;
+static lg__uia_node_geometry *lg__uia_node_positions;
+static int lg__uia_position_count, lg__uia_position_capacity;
+
+static LRESULT (WINAPI *lg__uia_return)(HWND, WPARAM, LPARAM, IRawElementProviderSimple *);
+static HRESULT (WINAPI *lg__uia_host)(HWND, IRawElementProviderSimple **);
+static HRESULT (WINAPI *lg__uia_disconnect)(IRawElementProviderSimple *);
+static BOOL (WINAPI *lg__uia_listening)(void);
+static HRESULT (WINAPI *lg__uia_event)(IRawElementProviderSimple *, EVENTID);
+static HRESULT (WINAPI *lg__uia_property_event)(IRawElementProviderSimple *, PROPERTYID, VARIANT, VARIANT);
+static HRESULT (WINAPI *lg__uia_structure_event)(IRawElementProviderSimple *, enum StructureChangeType, int *, int);
+static HRESULT (WINAPI *lg__uia_notification)(IRawElementProviderSimple *, enum NotificationKind, enum NotificationProcessing, BSTR, BSTR);
+static HRESULT (WINAPI *lg__uia_unsupported_value)(IUnknown **);
+static BOOL (WINAPI *lg__uia_physical)(HWND, LPPOINT);
+static BSTR (WINAPI *lg__uia_alloc_string)(const OLECHAR *, UINT);
+static void (WINAPI *lg__uia_free_string)(BSTR);
+static UINT (WINAPI *lg__uia_string_length)(BSTR);
+static SAFEARRAY *(WINAPI *lg__uia_array)(VARTYPE, LONG, ULONG);
+static HRESULT (WINAPI *lg__uia_array_put)(SAFEARRAY *, LONG *, void *);
+static HRESULT (WINAPI *lg__uia_array_free)(SAFEARRAY *);
+
+static int lg__uia_load(void) {
+    static int loaded;
+    HMODULE uia, ole;
+    if (loaded) return lg__uia_return != NULL;
+    loaded = 1;
+    /* COM clients can hold providers after the window has closed. Keep these functions loaded. */
+    uia = LoadLibraryW(L"uiautomationcore.dll");
+    ole = LoadLibraryW(L"oleaut32.dll");
+    if (!uia || !ole) return 0;
+#define LG__UIA_LOAD(out, dll, name, type) out = (type)(void (*)(void))GetProcAddress(dll, name)
+    LG__UIA_LOAD(lg__uia_return, uia, "UiaReturnRawElementProvider", LRESULT (WINAPI *)(HWND, WPARAM, LPARAM, IRawElementProviderSimple *));
+    LG__UIA_LOAD(lg__uia_host, uia, "UiaHostProviderFromHwnd", HRESULT (WINAPI *)(HWND, IRawElementProviderSimple **));
+    LG__UIA_LOAD(lg__uia_disconnect, uia, "UiaDisconnectProvider", HRESULT (WINAPI *)(IRawElementProviderSimple *));
+    LG__UIA_LOAD(lg__uia_listening, uia, "UiaClientsAreListening", BOOL (WINAPI *)(void));
+    LG__UIA_LOAD(lg__uia_event, uia, "UiaRaiseAutomationEvent", HRESULT (WINAPI *)(IRawElementProviderSimple *, EVENTID));
+    LG__UIA_LOAD(lg__uia_property_event, uia, "UiaRaiseAutomationPropertyChangedEvent", HRESULT (WINAPI *)(IRawElementProviderSimple *, PROPERTYID, VARIANT, VARIANT));
+    LG__UIA_LOAD(lg__uia_structure_event, uia, "UiaRaiseStructureChangedEvent", HRESULT (WINAPI *)(IRawElementProviderSimple *, enum StructureChangeType, int *, int));
+    LG__UIA_LOAD(lg__uia_notification, uia, "UiaRaiseNotificationEvent", HRESULT (WINAPI *)(IRawElementProviderSimple *, enum NotificationKind, enum NotificationProcessing, BSTR, BSTR));
+    LG__UIA_LOAD(lg__uia_unsupported_value, uia, "UiaGetReservedNotSupportedValue", HRESULT (WINAPI *)(IUnknown **));
+    LG__UIA_LOAD(lg__uia_physical, GetModuleHandleW(L"user32.dll"), "LogicalToPhysicalPointForPerMonitorDPI", BOOL (WINAPI *)(HWND, LPPOINT));
+    LG__UIA_LOAD(lg__uia_alloc_string, ole, "SysAllocStringLen", BSTR (WINAPI *)(const OLECHAR *, UINT));
+    LG__UIA_LOAD(lg__uia_free_string, ole, "SysFreeString", void (WINAPI *)(BSTR));
+    LG__UIA_LOAD(lg__uia_string_length, ole, "SysStringLen", UINT (WINAPI *)(BSTR));
+    LG__UIA_LOAD(lg__uia_array, ole, "SafeArrayCreateVector", SAFEARRAY *(WINAPI *)(VARTYPE, LONG, ULONG));
+    LG__UIA_LOAD(lg__uia_array_put, ole, "SafeArrayPutElement", HRESULT (WINAPI *)(SAFEARRAY *, LONG *, void *));
+    LG__UIA_LOAD(lg__uia_array_free, ole, "SafeArrayDestroy", HRESULT (WINAPI *)(SAFEARRAY *));
+#undef LG__UIA_LOAD
+    if (!lg__uia_host || !lg__uia_alloc_string || !lg__uia_free_string || !lg__uia_string_length ||
+        !lg__uia_array || !lg__uia_array_put || !lg__uia_array_free) lg__uia_return = NULL;
+    return lg__uia_return != NULL;
+}
+
+static BSTR lg__uia_wide(const char *text) {
+    int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    BSTR wide = length ? lg__uia_alloc_string(NULL, (UINT)(length - 1)) : NULL;
+    if (wide) MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length);
+    return wide;
+}
+
+static void lg__uia_unref(lg__uia_provider *provider) {
+    if (InterlockedDecrement(&provider->refs) == 0) HeapFree(GetProcessHeap(), 0, provider);
+}
+
+static lg__uia_interface *lg__uia_ref(lg__uia_provider *provider, int iface) {
+    InterlockedIncrement(&provider->refs);
+    return &provider->iface[iface];
+}
+
+static IRawElementProviderSimple *lg__uia_simple(lg__uia_provider *provider) {
+    return (IRawElementProviderSimple *)&provider->iface[LG__UIA_SIMPLE];
+}
+
+static ULONG STDMETHODCALLTYPE lg__uia_add_ref(lg__uia_interface *self) {
+    return (ULONG)InterlockedIncrement(&self->owner->refs);
+}
+
+static ULONG STDMETHODCALLTYPE lg__uia_release(lg__uia_interface *self) {
+    lg__uia_provider *provider = self->owner;
+    LONG count = InterlockedDecrement(&provider->refs);
+    if (!count) HeapFree(GetProcessHeap(), 0, provider);
+    return (ULONG)count;
+}
+
+static int lg__uia_row_for_id(const lg__uia_tree *tree, unsigned int id) {
+    int index;
+    if (!tree) return -1;
+    if (!id) return 0;
+    index = lg__ax_lookup(tree->nodes, tree->map, tree->map_cap, id);
+    return index < 0 ? -1 : index + 1;
+}
+
+static int lg__uia_find(const lg__uia_tree *tree, const lg__uia_provider *provider) {
+    int row = lg__uia_row_for_id(tree, provider->id);
+    return row >= 0 && tree->rows[row].provider == provider ? row : -1;
+}
+
+static const lg_access_node *lg__uia_node(const lg__uia_tree *tree, int row) {
+    return row > 0 ? &tree->nodes[row - 1] : NULL;
+}
+
+static int lg__uia_selected(const lg_access_node *node) {
+    return (node->state & (node->role == LG_ROLE_RADIO ? LG_ACCESS_CHECKED : LG_ACCESS_SELECTED)) != 0;
+}
+
+static int lg__uia_read_only(const lg_access_node *node) {
+    return !(node->state & LG_ACCESS_EDITABLE) || (node->state & LG_ACCESS_READ_ONLY);
+}
+
+static unsigned int lg__uia_patterns(const lg_access_node *node) {
+    unsigned int patterns = 0;
+    if (!node) return 0;
+    if (node->state & LG_ACCESS_EXPANDABLE) patterns |= 1U << LG__UIA_EXPAND;
+    if ((node->state & LG_ACCESS_CHECKABLE) && node->role != LG_ROLE_RADIO) patterns |= 1U << LG__UIA_TOGGLE;
+    if ((node->state & LG_ACCESS_SELECTABLE) || node->role == LG_ROLE_RADIO) patterns |= 1U << LG__UIA_SELECT_ITEM;
+    if (node->state & LG_ACCESS_FOCUSABLE) patterns |= 1U << LG__UIA_SCROLL_ITEM;
+    switch (node->role) {
+    case LG_ROLE_BUTTON: case LG_ROLE_LINK: case LG_ROLE_MENU_ITEM:
+        if (!(node->state & LG_ACCESS_EXPANDABLE)) patterns |= 1U << LG__UIA_INVOKE;
+        break;
+    case LG_ROLE_SLIDER: case LG_ROLE_PROGRESS: case LG_ROLE_SPIN_BUTTON: case LG_ROLE_SPLITTER:
+        patterns |= 1U << LG__UIA_RANGE;
+        break;
+    case LG_ROLE_TEXT_FIELD: case LG_ROLE_TEXT_EDITOR:
+        patterns |= 1U << LG__UIA_TEXT;
+        /* fall through */
+    case LG_ROLE_COMBO_BOX:
+        patterns |= 1U << LG__UIA_VALUE;
+        break;
+    case LG_ROLE_LIST: case LG_ROLE_TAB_LIST: case LG_ROLE_TREE:
+        patterns |= 1U << LG__UIA_SELECTION;
+        break;
+    }
+    return patterns;
+}
+
+static const GUID lg__uia_iids[] = {
+    {0xd6dd68d1, 0x86fd, 0x4332, {0x86,0x66,0x9a,0xbe,0xde,0xa2,0xd2,0x4c}},
+    {0xf7063da8, 0x8359, 0x439c, {0x92,0x97,0xbb,0xc5,0x29,0x9a,0x7d,0x87}},
+    {0x620ce2a5, 0xab8f, 0x40a9, {0x86,0xcb,0xde,0x3c,0x75,0x59,0x9b,0x58}},
+    {0x54fcb24b, 0xe18e, 0x47a2, {0xb4,0xd3,0xec,0xcb,0xe7,0x75,0x99,0xa2}},
+    {0x56d00bd0, 0xc4f4, 0x433c, {0xa8,0x36,0x1a,0x52,0xa5,0x7e,0x08,0x92}},
+    {0x36dc7aef, 0x33e6, 0x4691, {0xaf,0xe1,0x2b,0xe7,0x27,0x4b,0x3d,0x33}},
+    {0xc7935180, 0x6fb3, 0x4201, {0xb1,0x74,0x7d,0xf7,0x3a,0xdb,0xf6,0x4a}},
+    {0xd847d3a5, 0xcab0, 0x4a98, {0x8c,0x32,0xec,0xb4,0x5c,0x59,0xad,0x24}},
+    {0xfb8b03af, 0x3bdf, 0x48d4, {0xbd,0x36,0x1a,0x65,0x79,0x3b,0xe1,0x68}},
+    {0x2acad808, 0xb2d4, 0x452d, {0xa4,0x07,0x91,0xff,0x1a,0xd1,0x67,0xb2}},
+    {0x2360c714, 0x4bf1, 0x4b26, {0xba,0x65,0x9b,0x21,0x31,0x61,0x27,0xeb}},
+    {0x3589c92c, 0x63f3, 0x4367, {0x99,0xbb,0xad,0xa6,0x53,0xb7,0x7c,0xf2}}
+};
+static const GUID lg__uia_unknown = {0, 0, 0, {0xc0,0,0,0,0,0,0,0x46}};
+
+#ifdef __cplusplus
+#define LG__UIA_IID(iid) (&(iid))
+#else
+#define LG__UIA_IID(iid) (iid)
+#endif
+
+static HRESULT STDMETHODCALLTYPE lg__uia_query(lg__uia_interface *self, REFIID iid, void **out) {
+    lg__uia_provider *provider = self->owner;
+    int i;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!memcmp(LG__UIA_IID(iid), &lg__uia_unknown, sizeof(GUID))) i = LG__UIA_SIMPLE;
+    else {
+        for (i = 0; i < LG__UIA_INTERFACE_COUNT; i++)
+            if (!memcmp(LG__UIA_IID(iid), &lg__uia_iids[i], sizeof(GUID))) break;
+    }
+    if (i == LG__UIA_INTERFACE_COUNT || !provider->iface[i].vtbl) return E_NOINTERFACE;
+    *out = lg__uia_ref(provider, i);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_options(lg__uia_interface *self, enum ProviderOptions *out) {
+    (void)self;
+    *out = ProviderOptions_ServerSideProvider;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_pattern(lg__uia_interface *self, PATTERNID id, IUnknown **out) {
+    static const PATTERNID patterns[] = {
+        UIA_InvokePatternId, UIA_TogglePatternId, UIA_RangeValuePatternId, UIA_ValuePatternId,
+        UIA_ExpandCollapsePatternId, UIA_SelectionPatternId, UIA_SelectionItemPatternId, UIA_ScrollItemPatternId,
+        UIA_TextPatternId
+    };
+    int i, row;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (row > 0) {
+        unsigned int available = lg__uia_patterns(lg__uia_node(lg__uia_current, row));
+        for (i = 0; i < (int)(sizeof patterns / sizeof *patterns); i++) {
+            int iface = LG__UIA_INVOKE + i;
+            if (id == patterns[i] && (available & (1U << iface))) {
+                *out = (IUnknown *)lg__uia_ref(self->owner, iface);
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static int lg__uia_control_type(int role) {
+    switch (role) {
+    case LG_ROLE_WINDOW: case LG_ROLE_DIALOG: case LG_ROLE_PANEL: case LG_ROLE_POPUP: return UIA_PaneControlTypeId;
+    case LG_ROLE_TOOLBAR: return UIA_ToolBarControlTypeId;
+    case LG_ROLE_STATUS: return UIA_StatusBarControlTypeId;
+    case LG_ROLE_LABEL: case LG_ROLE_HEADING: return UIA_TextControlTypeId;
+    case LG_ROLE_LINK: return UIA_HyperlinkControlTypeId;
+    case LG_ROLE_IMAGE: return UIA_ImageControlTypeId;
+    case LG_ROLE_SEPARATOR: return UIA_SeparatorControlTypeId;
+    case LG_ROLE_BUTTON: case LG_ROLE_TOGGLE_BUTTON: case LG_ROLE_EXPANDER: return UIA_ButtonControlTypeId;
+    case LG_ROLE_CHECKBOX: return UIA_CheckBoxControlTypeId;
+    case LG_ROLE_RADIO: return UIA_RadioButtonControlTypeId;
+    case LG_ROLE_SLIDER: return UIA_SliderControlTypeId;
+    case LG_ROLE_PROGRESS: return UIA_ProgressBarControlTypeId;
+    case LG_ROLE_TEXT_FIELD: case LG_ROLE_TEXT_EDITOR: case LG_ROLE_PASSWORD_FIELD: return UIA_EditControlTypeId;
+    case LG_ROLE_COMBO_BOX: return UIA_ComboBoxControlTypeId;
+    case LG_ROLE_LIST: return UIA_ListControlTypeId;
+    case LG_ROLE_LIST_ITEM: return UIA_ListItemControlTypeId;
+    case LG_ROLE_MENU_BAR: return UIA_MenuBarControlTypeId;
+    case LG_ROLE_MENU: return UIA_MenuControlTypeId;
+    case LG_ROLE_MENU_ITEM: case LG_ROLE_CHECK_MENU_ITEM: return UIA_MenuItemControlTypeId;
+    case LG_ROLE_TOOLTIP: return UIA_ToolTipControlTypeId;
+    case LG_ROLE_TAB_LIST: return UIA_TabControlTypeId;
+    case LG_ROLE_TAB: return UIA_TabItemControlTypeId;
+    case LG_ROLE_TABLE: return UIA_TableControlTypeId;
+    case LG_ROLE_CELL: return UIA_DataItemControlTypeId;
+    case LG_ROLE_COLUMN_HEADER: return UIA_HeaderItemControlTypeId;
+    case LG_ROLE_TREE: return UIA_TreeControlTypeId;
+    case LG_ROLE_TREE_ITEM: return UIA_TreeItemControlTypeId;
+    case LG_ROLE_DOCUMENT: return UIA_DocumentControlTypeId;
+    case LG_ROLE_SPIN_BUTTON: return UIA_SpinnerControlTypeId;
+    case LG_ROLE_SPLITTER: return UIA_ThumbControlTypeId;
+    default: return UIA_GroupControlTypeId;
+    }
+}
+
+static void lg__uia_bool(VARIANT *out, int value) {
+    V_VT(out) = VT_BOOL; V_BOOL(out) = value ? VARIANT_TRUE : VARIANT_FALSE;
+}
+
+static void lg__uia_int(VARIANT *out, int value) {
+    V_VT(out) = VT_I4; V_I4(out) = value;
+}
+
+static void lg__uia_number(VARIANT *out, double value) {
+    V_VT(out) = VT_R8; V_R8(out) = value;
+}
+
+static HRESULT lg__uia_string(VARIANT *out, const char *text) {
+    BSTR value = lg__uia_wide(text);
+    if (!value) return E_OUTOFMEMORY;
+    V_VT(out) = VT_BSTR; V_BSTR(out) = value;
+    return S_OK;
+}
+
+static HRESULT lg__uia_get_property(const lg__uia_tree *tree, int row, PROPERTYID id, VARIANT *out) {
+    const lg_access_node *node = lg__uia_node(tree, row);
+    int flags = node ? node->state : LG_ACCESS_FOCUSABLE;
+    memset(out, 0, sizeof *out);
+    switch (id) {
+    case UIA_ControlTypePropertyId:
+        lg__uia_int(out, node ? lg__uia_control_type(node->role) : UIA_WindowControlTypeId);
+        break;
+    case UIA_FrameworkIdPropertyId: return lg__uia_string(out, "Loguia");
+    case UIA_NamePropertyId:
+        if (node) return lg__uia_string(out, node->name);
+        break;                             /* the HWND's host provides its title */
+    case UIA_HelpTextPropertyId:
+        if (node) return lg__uia_string(out, node->description);
+        break;
+    case UIA_AcceleratorKeyPropertyId:
+        if (node) return lg__uia_string(out, node->shortcut);
+        break;
+    case UIA_HasKeyboardFocusPropertyId: lg__uia_bool(out, tree->active && tree->focus == row); break;
+    case UIA_IsKeyboardFocusablePropertyId: lg__uia_bool(out, flags & LG_ACCESS_FOCUSABLE); break;
+    case UIA_IsEnabledPropertyId: lg__uia_bool(out, !(flags & LG_ACCESS_DISABLED)); break;
+    case UIA_IsOffscreenPropertyId:
+        lg__uia_bool(out, (flags & LG_ACCESS_OFFSCREEN) || tree->offscreen);
+        break;
+    case UIA_IsPasswordPropertyId: lg__uia_bool(out, node && node->role == LG_ROLE_PASSWORD_FIELD); break;
+    case UIA_IsControlElementPropertyId: lg__uia_bool(out, 1); break;
+    case UIA_IsContentElementPropertyId: lg__uia_bool(out, !node || node->role != LG_ROLE_SEPARATOR); break;
+    case UIA_IsRequiredForFormPropertyId: lg__uia_bool(out, flags & LG_ACCESS_REQUIRED); break;
+    case UIA_IsDataValidForFormPropertyId: lg__uia_bool(out, !(flags & LG_ACCESS_INVALID)); break;
+    case UIA_ValueValuePropertyId:
+        if (node && (lg__uia_patterns(node) & (1U << LG__UIA_VALUE))) return lg__uia_string(out, node->text);
+        break;
+    case UIA_ValueIsReadOnlyPropertyId:
+        if (node) lg__uia_bool(out, lg__uia_read_only(node));
+        break;
+    case UIA_RangeValueValuePropertyId:
+        if (node) lg__uia_number(out, node->value);
+        break;
+    case UIA_RangeValueMinimumPropertyId:
+        if (node) lg__uia_number(out, node->min);
+        break;
+    case UIA_RangeValueMaximumPropertyId:
+        if (node) lg__uia_number(out, node->max);
+        break;
+    case UIA_ToggleToggleStatePropertyId:
+        if (node) lg__uia_int(out, (flags & LG_ACCESS_CHECKED) ? ToggleState_On : ToggleState_Off);
+        break;
+    case UIA_ExpandCollapseExpandCollapseStatePropertyId:
+        if (node) lg__uia_int(out, (flags & LG_ACCESS_EXPANDED) ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed);
+        break;
+    case UIA_SelectionItemIsSelectedPropertyId:
+        if (node) lg__uia_bool(out, lg__uia_selected(node));
+        break;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_property(lg__uia_interface *self, PROPERTYID id, VARIANT *out) {
+    int row;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    memset(out, 0, sizeof *out);
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (row >= 0) result = lg__uia_get_property(lg__uia_current, row, id, out);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_host_provider(lg__uia_interface *self, IRawElementProviderSimple **out) {
+    int row;
+    HWND hwnd = NULL;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (!row) hwnd = lg__uia_current->hwnd;
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (hwnd) return lg__uia_host(hwnd, out);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_navigate(lg__uia_interface *self, enum NavigateDirection direction,
+                                                    IRawElementProviderFragment **out) {
+    const lg__uia_tree *tree;
+    int row, target = -1;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (row >= 0) {
+        const lg__uia_row *entry = &tree->rows[row];
+        switch (direction) {
+        case NavigateDirection_Parent: target = entry->parent; break;
+        case NavigateDirection_FirstChild: target = entry->first; break;
+        case NavigateDirection_LastChild: target = entry->last; break;
+        case NavigateDirection_NextSibling: target = entry->next; break;
+        case NavigateDirection_PreviousSibling: target = entry->previous; break;
+        }
+        if (target >= 0) *out = (IRawElementProviderFragment *)lg__uia_ref(tree->rows[target].provider, LG__UIA_FRAGMENT);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_runtime_id(lg__uia_interface *self, SAFEARRAY **out) {
+    int row;
+    LONG first = 0, second = 1, append = 3;    /* UiaAppendRuntimeId */
+    LONG id = (LONG)self->owner->id;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (row < 0) return LG__UIA_UNAVAILABLE;
+    if (!row) return S_OK;                    /* UI Automation already has an ID for this HWND */
+    *out = lg__uia_array(VT_I4, 0, 2);
+    if (!*out) return E_OUTOFMEMORY;
+    if (FAILED(lg__uia_array_put(*out, &first, &append)) || FAILED(lg__uia_array_put(*out, &second, &id))) {
+        lg__uia_array_free(*out);
+        *out = NULL;
+        return E_FAIL;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_bounds(lg__uia_interface *self, struct UiaRect *out) {
+    const lg__uia_tree *tree;
+    int row;
+    memset(out, 0, sizeof *out);
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (row > 0) {
+        const lg_access_node *node = lg__uia_node(tree, row);
+        out->left = tree->origin.x + node->x * tree->scale_x;
+        out->top = tree->origin.y + node->y * tree->scale_y;
+        out->width = node->w * tree->scale_x;
+        out->height = node->h * tree->scale_y;
+    } else if (!row) {
+        out->left = tree->window.left; out->top = tree->window.top;
+        out->width = tree->window.right - tree->window.left;
+        out->height = tree->window.bottom - tree->window.top;
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_embedded(lg__uia_interface *self, SAFEARRAY **out) {
+    int row;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_fragment_root(lg__uia_interface *self, IRawElementProviderFragmentRoot **out) {
+    int row;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (row >= 0) *out = (IRawElementProviderFragmentRoot *)lg__uia_ref(lg__uia_current->rows[0].provider, LG__UIA_ROOT);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_from_point(lg__uia_interface *self, double x, double y, IRawElementProviderFragment **out) {
+    const lg__uia_tree *tree;
+    int i, row, hit = -1;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (!row && !tree->offscreen) {
+        RECT rect = tree->window;
+        if (x >= rect.left && y >= rect.top && x < rect.right && y < rect.bottom) {
+            hit = 0;
+            x = (x - tree->origin.x) / tree->scale_x;
+            y = (y - tree->origin.y) / tree->scale_y;
+            for (i = tree->count; i > 0; i--) {
+                const lg_access_node *node = lg__uia_node(tree, i);
+                const lg__uia_node_geometry *geometry = &tree->rows[i].geometry;
+                lg__rect clip = geometry->clip;
+                if (tree->rows[i].provider && !(node->state & LG_ACCESS_OFFSCREEN) &&
+                    (!hit || geometry->layer > tree->rows[hit].geometry.layer) &&
+                    x >= clip.x && y >= clip.y && x < clip.x + clip.w && y < clip.y + clip.h &&
+                    x >= node->x && y >= node->y && x < node->x + node->w && y < node->y + node->h)
+                    hit = i;
+            }
+        }
+        if (hit >= 0) *out = (IRawElementProviderFragment *)lg__uia_ref(tree->rows[hit].provider, LG__UIA_FRAGMENT);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_get_focus(lg__uia_interface *self, IRawElementProviderFragment **out) {
+    const lg__uia_tree *tree;
+    int row;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (!row && tree->active)
+        *out = (IRawElementProviderFragment *)lg__uia_ref(tree->rows[tree->focus].provider, LG__UIA_FRAGMENT);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row < 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+/* Requires the exclusive lock. Ownership of text passes to the queue on success. */
+static HRESULT lg__uia_enqueue(lg__uia_provider *provider, int action, float value, char *text, int start, int end) {
+    int i;
+    for (i = 0; i < lg__uia_pending; i++)
+        if (lg__uia_requests[i].provider == provider && lg__uia_requests[i].action == action) break;
+    if (i == (int)(sizeof lg__uia_requests / sizeof *lg__uia_requests)) return E_FAIL;
+    if (!PostMessageW(lg__uia_current->hwnd, LG__UIA_WAKE, 0, 0)) return E_FAIL;
+    if (i == lg__uia_pending) {
+        lg__uia_ref(provider, LG__UIA_SIMPLE);
+        lg__uia_pending++;
+    } else if (lg__uia_requests[i].text) {
+        HeapFree(GetProcessHeap(), 0, lg__uia_requests[i].text);
+    }
+    lg__uia_requests[i].provider = provider;
+    lg__uia_requests[i].action = action;
+    lg__uia_requests[i].value = value;
+    lg__uia_requests[i].text = text;
+    lg__uia_requests[i].start = start;
+    lg__uia_requests[i].end = end;
+    return S_OK;
+}
+
+static HRESULT lg__uia_action(lg__uia_interface *self, int iface, int action, double value, char *text) {
+    const lg_access_node *node;
+    int row;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    node = lg__uia_node(lg__uia_current, row);
+    if (row >= 0) {
+        if (node && (node->state & LG_ACCESS_DISABLED)) result = LG__UIA_DISABLED;
+        else if (iface && !(lg__uia_patterns(node) & (1U << iface))) result = LG__UIA_INVALID_OPERATION;
+        else if (action == LG_ACCESS_FOCUS && node && !(node->state & LG_ACCESS_FOCUSABLE)) result = LG__UIA_INVALID_OPERATION;
+        else if (iface == LG__UIA_RANGE && (node->role == LG_ROLE_PROGRESS || (node->state & LG_ACCESS_READ_ONLY)))
+            result = LG__UIA_INVALID_OPERATION;
+        else if (iface == LG__UIA_RANGE && !(value >= node->min && value <= node->max)) result = E_INVALIDARG;
+        else if (iface == LG__UIA_VALUE && lg__uia_read_only(node)) result = LG__UIA_INVALID_OPERATION;
+        else if (iface == LG__UIA_SELECT_ITEM && lg__uia_selected(node)) result = S_OK;
+        else {
+            result = lg__uia_enqueue(self->owner, action, (float)value, text, 0, 0);
+            if (SUCCEEDED(result)) text = NULL;
+        }
+    }
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    if (text) HeapFree(GetProcessHeap(), 0, text);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_set_focus(lg__uia_interface *self) {
+    return lg__uia_action(self, 0, LG_ACCESS_FOCUS, 0, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_invoke(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_INVOKE, LG_ACCESS_PRESS, 0, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_toggle(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_TOGGLE, LG_ACCESS_PRESS, 0, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_toggle_state(lg__uia_interface *self, enum ToggleState *out) {
+    VARIANT value;
+    HRESULT result = lg__uia_property(self, UIA_ToggleToggleStatePropertyId, &value);
+    *out = V_VT(&value) == VT_I4 ? (enum ToggleState)V_I4(&value) : ToggleState_Off;
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_set_number(lg__uia_interface *self, double value) {
+    return lg__uia_action(self, LG__UIA_RANGE, LG_ACCESS_SET_VALUE, value, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_range_read_only(lg__uia_interface *self, BOOL *out) {
+    int row;
+    *out = TRUE;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (row > 0) {
+        const lg_access_node *node = lg__uia_node(lg__uia_current, row);
+        *out = node->role == LG_ROLE_PROGRESS || (node->state & LG_ACCESS_READ_ONLY);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row <= 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+#define LG__UIA_RANGE_GET(fn, field) \
+    static HRESULT STDMETHODCALLTYPE fn(lg__uia_interface *self, double *out) { \
+        int row; \
+        *out = 0; \
+        AcquireSRWLockShared(&lg__uia_lock); \
+        row = lg__uia_find(lg__uia_current, self->owner); \
+        if (row > 0) { \
+            const lg_access_node *node = lg__uia_node(lg__uia_current, row); \
+            *out = (field); \
+        } \
+        ReleaseSRWLockShared(&lg__uia_lock); \
+        return row <= 0 ? LG__UIA_UNAVAILABLE : S_OK; \
+    }
+LG__UIA_RANGE_GET(lg__uia_range_value, node->value)
+LG__UIA_RANGE_GET(lg__uia_range_minimum, node->min)
+LG__UIA_RANGE_GET(lg__uia_range_maximum, node->max)
+LG__UIA_RANGE_GET(lg__uia_range_small_change, node->step)
+LG__UIA_RANGE_GET(lg__uia_range_large_change, node->step > 0 ? lg__min(node->step * 10, node->max - node->min) : 0)
+#undef LG__UIA_RANGE_GET
+
+static HRESULT STDMETHODCALLTYPE lg__uia_set_text(lg__uia_interface *self, LPCWSTR value) {
+    int length;
+    char *utf8;
+    if (!value) return E_INVALIDARG;
+    length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, NULL, 0, NULL, NULL);
+    if (!length) return E_INVALIDARG;
+    utf8 = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)length);
+    if (!utf8) return E_OUTOFMEMORY;
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, utf8, length, NULL, NULL);
+    return lg__uia_action(self, LG__UIA_VALUE, LG_ACCESS_SET_TEXT, 0, utf8);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_get_value(lg__uia_interface *self, BSTR *out) {
+    VARIANT value;
+    HRESULT result = lg__uia_property(self, UIA_ValueValuePropertyId, &value);
+    *out = V_VT(&value) == VT_BSTR ? V_BSTR(&value) : NULL;
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_value_read_only(lg__uia_interface *self, BOOL *out) {
+    VARIANT value;
+    HRESULT result = lg__uia_property(self, UIA_ValueIsReadOnlyPropertyId, &value);
+    *out = V_VT(&value) != VT_BOOL || V_BOOL(&value) == VARIANT_TRUE;
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_expand(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_EXPAND, LG_ACCESS_SET_EXPANDED, 1, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_collapse(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_EXPAND, LG_ACCESS_SET_EXPANDED, 0, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_expand_state(lg__uia_interface *self, enum ExpandCollapseState *out) {
+    VARIANT value;
+    HRESULT result = lg__uia_property(self, UIA_ExpandCollapseExpandCollapseStatePropertyId, &value);
+    *out = V_VT(&value) == VT_I4 ? (enum ExpandCollapseState)V_I4(&value) : ExpandCollapseState_LeafNode;
+    return result;
+}
+
+static int lg__uia_selection_parent(const lg__uia_tree *tree, int row) {
+    int parent;
+    for (parent = tree->rows[row].parent; parent > 0; parent = tree->rows[parent].parent) {
+        if (lg__uia_patterns(lg__uia_node(tree, parent)) & (1U << LG__UIA_SELECTION)) return parent;
+    }
+    return -1;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_get_selection(lg__uia_interface *self, SAFEARRAY **out) {
+    const lg__uia_tree *tree;
+    int row, child, count = 0;
+    LONG index = 0;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (row > 0) {
+        for (child = tree->rows[row].first; child > 0; child = tree->rows[child].next)
+            count += lg__uia_selected(lg__uia_node(tree, child));
+        *out = lg__uia_array(VT_UNKNOWN, 0, (ULONG)count);
+        result = *out ? S_OK : E_OUTOFMEMORY;
+        for (child = tree->rows[row].first; SUCCEEDED(result) && child > 0; child = tree->rows[child].next) {
+            if (lg__uia_selected(lg__uia_node(tree, child))) {
+                result = lg__uia_array_put(*out, &index, lg__uia_simple(tree->rows[child].provider));
+                index++;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (FAILED(result) && *out) { lg__uia_array_free(*out); *out = NULL; }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_multiple_selection(lg__uia_interface *self, BOOL *out) {
+    int row;
+    *out = FALSE;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row <= 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_required_selection(lg__uia_interface *self, BOOL *out) {
+    int row;
+    *out = FALSE;
+    AcquireSRWLockShared(&lg__uia_lock);
+    row = lg__uia_find(lg__uia_current, self->owner);
+    if (row > 0) *out = lg__uia_node(lg__uia_current, row)->role == LG_ROLE_TAB_LIST;
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row <= 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_select(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_SELECT_ITEM, LG_ACCESS_PRESS, 0, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_is_selected(lg__uia_interface *self, BOOL *out) {
+    VARIANT value;
+    HRESULT result = lg__uia_property(self, UIA_SelectionItemIsSelectedPropertyId, &value);
+    *out = V_VT(&value) == VT_BOOL && V_BOOL(&value) == VARIANT_TRUE;
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_remove_selection(lg__uia_interface *self) {
+    BOOL selected;
+    HRESULT result = lg__uia_is_selected(self, &selected);
+    return SUCCEEDED(result) && selected ? LG__UIA_INVALID_OPERATION : result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_get_selection_parent(lg__uia_interface *self, IRawElementProviderSimple **out) {
+    const lg__uia_tree *tree;
+    int row, parent;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    tree = lg__uia_current;
+    row = lg__uia_find(tree, self->owner);
+    if (row > 0) {
+        parent = lg__uia_selection_parent(tree, row);
+        if (parent > 0) *out = (IRawElementProviderSimple *)lg__uia_ref(tree->rows[parent].provider, LG__UIA_SIMPLE);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return row <= 0 ? LG__UIA_UNAVAILABLE : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_scroll_item(lg__uia_interface *self) {
+    return lg__uia_action(self, LG__UIA_SCROLL_ITEM, LG_ACCESS_SHOW, 0, NULL);
+}
+
+/* -------- src/window/win32_access_text.c */
+/* Included by the Win32 UI Automation bridge after its shared provider code. */
+
+/* Keep line breaks and visible text positions from the actual editor draw pass. */
+static void lg__uia_record_text(unsigned int id, const char *text, int start, int end, int next,
+                               float x, float y, float height, lg__rect clip) {
+    lg__uia_layout *layout = &lg__uia_edit_layout;
+    lg__uia_line *line;
+    int i, j;
+    float scale;
+    if (!lg__uia_started || !lg__c.ax_on || lg__current != lg__native_context) return;
+    if (!lg__ax_grow((void **)&layout->lines, &layout->line_capacity, layout->count + 1, (int)sizeof *line)) return;
+    line = &layout->lines[layout->count++];
+    memset(line, 0, sizeof *line);
+    line->id = id;
+    line->start = start;
+    line->end = end;
+    line->next = next;
+    line->positions = -1;
+    if (y + height <= clip.y || y >= clip.y + clip.h || clip.w <= 0 ||
+        end - start >= INT_MAX - layout->used) return;
+    if (!lg__ax_grow((void **)&layout->positions, &layout->position_capacity, layout->used + end - start + 1,
+                     (int)sizeof *layout->positions)) return;
+    line->positions = layout->used;
+    layout->used += end - start + 1;
+    line->clip = lg__r(clip.x, lg__max(clip.y, y), clip.w,
+                     lg__min(y + height, clip.y + clip.h) - lg__max(clip.y, y));
+    scale = lg__c.pixel_scale;
+    x = lg__floor(x * scale) / scale;
+    for (i = start; i < end; i = j) {
+        unsigned int cp;
+        const char *after = lg__utf8(text + i, text + end, &cp);
+        for (j = i; text + j < after; j++)
+            layout->positions[line->positions + j - start] = x;
+        x += lg__adv(lg__glyph(cp), cp) * lg__fs();
+    }
+    layout->positions[line->positions + end - start] = x;
+    if (next > end) line->trailing = lg__text_w(" ", &" "[1]) / 2;
+}
+
+typedef struct {
+    const void *vtbl;
+    lg__uia_provider *provider;
+    LONG refs;
+    int start, end;                   /* UTF-8 byte offsets, clamped to the current text */
+} lg__uia_text_range;
+
+typedef struct {
+    const lg__uia_tree *tree;
+    const lg__uia_row *row;
+    const lg_access_node *node;
+    const char *text;
+    int length;
+} lg__uia_document;
+
+static int lg__uia_document_for(lg__uia_provider *provider, lg__uia_document *doc) {
+    int row = lg__uia_find(lg__uia_current, provider);
+    const lg_access_node *node = lg__uia_node(lg__uia_current, row);
+    if (!node || !(lg__uia_patterns(node) & (1U << LG__UIA_TEXT))) return 0;
+    doc->tree = lg__uia_current;
+    doc->row = &doc->tree->rows[row];
+    doc->node = node;
+    doc->text = node->text;
+    doc->length = (int)strlen(node->text);
+    return 1;
+}
+
+static int lg__uia_text_offset(const lg__uia_document *doc, int offset) {
+    if (offset >= doc->length) return doc->length;
+    if (offset < 0) return 0;
+    while (offset > 0 && ((unsigned char)doc->text[offset] & 0xC0) == 0x80) offset--;
+    return offset;
+}
+
+static const lg__uia_line *lg__uia_text_lines(const lg__uia_document *doc) {
+    return doc->row->text_count ? doc->tree->layout.lines + doc->row->text_first : NULL;
+}
+
+static float lg__uia_text_x(const lg__uia_document *doc, const lg__uia_line *line, int offset) {
+    if (offset > line->end)
+        return doc->tree->layout.positions[line->positions + line->end - line->start] + line->trailing;
+    return doc->tree->layout.positions[line->positions + offset - line->start];
+}
+
+static int lg__uia_offset_at(const lg__uia_document *doc, const lg__uia_line *line, double x) {
+    int at, next;
+    for (at = line->start; at < line->end; at = next) {
+        next = lg__next_char(doc->text, at, line->end);
+        if (x < (lg__uia_text_x(doc, line, at) + lg__uia_text_x(doc, line, next)) / 2) break;
+    }
+    return at;
+}
+
+static int lg__uia_line_range(const lg__uia_document *doc, const lg__uia_line *line, int *start, int *end) {
+    int i;
+    const float *positions;
+    float left = line->clip.x, right = left + line->clip.w;
+    if (line->positions < 0 || doc->tree->offscreen) return 0;
+    positions = doc->tree->layout.positions + line->positions;
+    if (positions[0] > right || positions[line->end - line->start] + line->trailing < left) return 0;
+    for (i = line->start; i < line->end;) {
+        int next = lg__next_char(doc->text, i, line->end);
+        if (positions[next - line->start] >= left) break;
+        i = next;
+    }
+    *start = i;
+    while (i < line->end && positions[i - line->start] < right)
+        i = lg__next_char(doc->text, i, line->end);
+    *end = i == line->end && positions[i - line->start] < right ? line->next : i;
+    return 1;
+}
+
+static ULONG STDMETHODCALLTYPE lg__uia_text_range_ref(lg__uia_text_range *self) {
+    return (ULONG)InterlockedIncrement(&self->refs);
+}
+
+static ULONG STDMETHODCALLTYPE lg__uia_text_range_unref(lg__uia_text_range *self) {
+    LONG remaining = InterlockedDecrement(&self->refs);
+    if (!remaining) {
+        lg__uia_unref(self->provider);
+        HeapFree(GetProcessHeap(), 0, self);
+    }
+    return (ULONG)remaining;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_range_query(lg__uia_text_range *self, REFIID iid, void **out) {
+    static const GUID range = {0x5347ad7b, 0xc355, 0x46f8, {0xaf,0xf5,0x90,0x90,0x33,0x58,0x2f,0x63}};
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (memcmp(LG__UIA_IID(iid), &range, sizeof(GUID)) && memcmp(LG__UIA_IID(iid), &lg__uia_unknown, sizeof(GUID)))
+        return E_NOINTERFACE;
+    lg__uia_text_range_ref(self);
+    *out = self;
+    return S_OK;
+}
+
+static HRESULT lg__uia_new_text_range(lg__uia_provider *provider, int start, int end, ITextRangeProvider **out);
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_clone(lg__uia_text_range *self, ITextRangeProvider **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc))
+        result = lg__uia_new_text_range(self->provider, lg__uia_text_offset(&doc, self->start),
+                                        lg__uia_text_offset(&doc, self->end), out);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static const lg__uia_text_range *lg__uia_other_range(const lg__uia_text_range *self, ITextRangeProvider *range) {
+    const lg__uia_text_range *other = (const lg__uia_text_range *)range;
+    return other && other->vtbl == self->vtbl && other->provider == self->provider ? other : NULL;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_compare(lg__uia_text_range *self, ITextRangeProvider *range, BOOL *out) {
+    const lg__uia_text_range *other = lg__uia_other_range(self, range);
+    lg__uia_document doc;
+    int live;
+    *out = FALSE;
+    if (!other) return S_OK;
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) *out = lg__uia_text_offset(&doc, self->start) == lg__uia_text_offset(&doc, other->start) &&
+                     lg__uia_text_offset(&doc, self->end) == lg__uia_text_offset(&doc, other->end);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static int lg__uia_endpoint(const lg__uia_document *doc, const lg__uia_text_range *range, enum TextPatternRangeEndpoint which) {
+    return lg__uia_text_offset(doc, which == TextPatternRangeEndpoint_Start ? range->start : range->end);
+}
+
+static void lg__uia_set_endpoint(lg__uia_text_range *range, enum TextPatternRangeEndpoint which, int at) {
+    if (which == TextPatternRangeEndpoint_Start) {
+        range->start = at;
+        if (range->end < at) range->end = at;
+    } else {
+        range->end = at;
+        if (range->start > at) range->start = at;
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_compare_endpoints(lg__uia_text_range *self, enum TextPatternRangeEndpoint which,
+    ITextRangeProvider *range, enum TextPatternRangeEndpoint target, int *out) {
+    const lg__uia_text_range *other = lg__uia_other_range(self, range);
+    lg__uia_document doc;
+    int live;
+    *out = 0;
+    if (!other) return E_INVALIDARG;
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) *out = lg__uia_endpoint(&doc, self, which) - lg__uia_endpoint(&doc, other, target);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static int lg__uia_word_class(const lg__uia_document *doc, int at) {
+    wchar_t text[2];
+    WORD type[2] = {0, 0};
+    int end = lg__next_char(doc->text, at, doc->length);
+    int count = MultiByteToWideChar(CP_UTF8, 0, doc->text + at, end - at, text, 2);
+    if (count) GetStringTypeW(CT_CTYPE1, text, count, type);
+    if (type[0] & C1_SPACE) return 0;
+    return (type[0] & (C1_ALPHA | C1_DIGIT)) || doc->text[at] == '_' || count == 2 ? 1 : 2;
+}
+
+static int lg__uia_unit_boundary(const lg__uia_document *doc, enum TextUnit unit, int at) {
+    if (!at || at == doc->length) return 1;
+    switch (unit) {
+    case TextUnit_Character: return 1;
+    case TextUnit_Format: case TextUnit_Word: {
+        int group = lg__uia_word_class(doc, at);
+        return group && lg__uia_word_class(doc, lg__prev_char(doc->text, at)) != group;
+    }
+    case TextUnit_Line: {
+        const lg__uia_line *lines = lg__uia_text_lines(doc);
+        int a = 0, b = doc->row->text_count;
+        if (!b) return doc->text[at - 1] == '\n';
+        while (a < b) {
+            int middle = a + (b - a) / 2;
+            if (lines[middle].start == at) return 1;
+            if (lines[middle].start < at) a = middle + 1;
+            else b = middle;
+        }
+        return 0;
+    }
+    case TextUnit_Paragraph: return doc->text[at - 1] == '\n';
+    default: return 0;                /* page and document are the whole field */
+    }
+}
+
+static int lg__uia_step_unit(const lg__uia_document *doc, enum TextUnit unit, int at, int direction) {
+    if (unit == TextUnit_Page || unit == TextUnit_Document) return direction < 0 ? 0 : doc->length;
+    do {
+        at = direction < 0 ? lg__prev_char(doc->text, at) : lg__next_char(doc->text, at, doc->length);
+    } while (!lg__uia_unit_boundary(doc, unit, at));
+    return at;
+}
+
+static int lg__uia_unit_start(const lg__uia_document *doc, enum TextUnit unit, int at) {
+    if (at == doc->length && at) at = lg__prev_char(doc->text, at);
+    return lg__uia_unit_boundary(doc, unit, at) ? at : lg__uia_step_unit(doc, unit, at, -1);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_expand_unit(lg__uia_text_range *self, enum TextUnit unit) {
+    lg__uia_document doc;
+    int live;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) {
+        self->start = lg__uia_unit_start(&doc, unit, lg__uia_text_offset(&doc, self->start));
+        self->end = lg__uia_step_unit(&doc, unit, self->start, 1);
+    }
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_find_attribute(lg__uia_text_range *self, TEXTATTRIBUTEID id, VARIANT value,
+                                                              BOOL backward, ITextRangeProvider **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    (void)backward;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc)) {
+        result = S_OK;
+        if (id == UIA_IsReadOnlyAttributeId && V_VT(&value) == VT_BOOL &&
+            lg__uia_read_only(doc.node) == (V_BOOL(&value) != VARIANT_FALSE))
+            result = lg__uia_new_text_range(self->provider, lg__uia_text_offset(&doc, self->start),
+                                            lg__uia_text_offset(&doc, self->end), out);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static BSTR lg__uia_text_slice(const char *text, int bytes) {
+    int size = bytes ? MultiByteToWideChar(CP_UTF8, 0, text, bytes, NULL, 0) : 0;
+    BSTR result = lg__uia_alloc_string(NULL, (UINT)size);
+    if (result && size) MultiByteToWideChar(CP_UTF8, 0, text, bytes, result, size);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_find_text(lg__uia_text_range *self, BSTR text, BOOL backward,
+                                                         BOOL ignore_case, ITextRangeProvider **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    int size = (int)lg__uia_string_length(text);
+    *out = NULL;
+    if (!size) return E_INVALIDARG;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc)) {
+        int start = lg__uia_text_offset(&doc, self->start), end = lg__uia_text_offset(&doc, self->end);
+        BSTR haystack = lg__uia_text_slice(doc.text + start, end - start);
+        result = haystack ? S_OK : E_OUTOFMEMORY;
+        if (haystack) {
+            int last = (int)lg__uia_string_length(haystack) - size;
+            int at = backward ? last : 0, step = backward ? -1 : 1;
+            for (; at >= 0 && at <= last; at += step) {
+                if ((haystack[at] >= 0xDC00 && haystack[at] < 0xE000) ||
+                    (haystack[at + size] >= 0xDC00 && haystack[at + size] < 0xE000)) continue;
+                if (CompareStringOrdinal(haystack + at, size, text, size, ignore_case) == CSTR_EQUAL) {
+                    int first_byte = WideCharToMultiByte(CP_UTF8, 0, haystack, at, NULL, 0, NULL, NULL);
+                    int last_byte = WideCharToMultiByte(CP_UTF8, 0, haystack, at + size, NULL, 0, NULL, NULL);
+                    if (at && !first_byte) continue;
+                    result = lg__uia_new_text_range(self->provider, start + first_byte, start + last_byte, out);
+                    break;
+                }
+            }
+            lg__uia_free_string(haystack);
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_attribute(lg__uia_text_range *self, TEXTATTRIBUTEID id, VARIANT *out) {
+    lg__uia_document doc;
+    int live;
+    memset(out, 0, sizeof *out);
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live && id == UIA_IsReadOnlyAttributeId) lg__uia_bool(out, lg__uia_read_only(doc.node));
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (!live) return LG__UIA_UNAVAILABLE;
+    if (V_VT(out) == VT_EMPTY && lg__uia_unsupported_value) {
+        HRESULT result = lg__uia_unsupported_value(&V_UNKNOWN(out));
+        if (SUCCEEDED(result)) V_VT(out) = VT_UNKNOWN;
+        return result;
+    }
+    return S_OK;
+}
+
+static int lg__uia_range_rect(const lg__uia_document *doc, const lg__uia_line *line, int start, int end, double rect[4]) {
+    int a = start > line->start ? start : line->start;
+    int b = end < line->next ? end : line->next;
+    float left, right;
+    if (a >= b || line->positions < 0 || doc->tree->offscreen) return 0;
+    left = lg__max(lg__uia_text_x(doc, line, a), line->clip.x);
+    right = lg__min(lg__uia_text_x(doc, line, b), line->clip.x + line->clip.w);
+    if (right <= left) return 0;
+    rect[0] = doc->tree->origin.x + left * doc->tree->scale_x;
+    rect[1] = doc->tree->origin.y + line->clip.y * doc->tree->scale_y;
+    rect[2] = (right - left) * doc->tree->scale_x;
+    rect[3] = line->clip.h * doc->tree->scale_y;
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_rects(lg__uia_text_range *self, SAFEARRAY **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc)) {
+        const lg__uia_line *lines = lg__uia_text_lines(&doc);
+        double rect[4];
+        int i, j, count = 0;
+        int start = lg__uia_text_offset(&doc, self->start), end = lg__uia_text_offset(&doc, self->end);
+        LONG index = 0;
+        for (i = 0; i < doc.row->text_count; i++)
+            count += lg__uia_range_rect(&doc, &lines[i], start, end, rect);
+        *out = lg__uia_array(VT_R8, 0, (ULONG)count * 4);
+        result = *out ? S_OK : E_OUTOFMEMORY;
+        for (i = 0; SUCCEEDED(result) && index < count * 4 && i < doc.row->text_count; i++) {
+            if (!lg__uia_range_rect(&doc, &lines[i], start, end, rect)) continue;
+            for (j = 0; j < 4 && SUCCEEDED(result); j++, index++)
+                result = lg__uia_array_put(*out, &index, &rect[j]);
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (FAILED(result) && *out) { lg__uia_array_free(*out); *out = NULL; }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_enclosing(lg__uia_text_range *self, IRawElementProviderSimple **out) {
+    lg__uia_document doc;
+    int live;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) *out = (IRawElementProviderSimple *)lg__uia_ref(self->provider, LG__UIA_SIMPLE);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_get(lg__uia_text_range *self, int maximum, BSTR *out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    if (maximum < -1) return E_INVALIDARG;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc)) {
+        int start = lg__uia_text_offset(&doc, self->start), end = lg__uia_text_offset(&doc, self->end);
+        if (maximum >= 0) {
+            int at = start;
+            while (at < end && maximum) {
+                unsigned int cp;
+                const char *next = lg__utf8(doc.text + at, doc.text + end, &cp);
+                maximum -= cp > 0xFFFF ? 2 : 1;
+                if (maximum < 0) break;
+                at = (int)(next - doc.text);
+            }
+            end = at;
+        }
+        *out = lg__uia_text_slice(doc.text + start, end - start);
+        result = *out ? S_OK : E_OUTOFMEMORY;
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_move(lg__uia_text_range *self, enum TextUnit unit, int count, int *out) {
+    lg__uia_document doc;
+    int live;
+    *out = 0;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live && count) {
+        int at = lg__uia_text_offset(&doc, self->start);
+        int empty = at == lg__uia_text_offset(&doc, self->end);
+        int step = count < 0 ? -1 : 1;
+        if (!empty) at = lg__uia_unit_start(&doc, unit, at);
+        while (*out != count) {
+            int next = lg__uia_step_unit(&doc, unit, at, step);
+            if (next == at || (!empty && next == doc.length)) break;
+            at = next;
+            *out += step;
+        }
+        self->start = at;
+        self->end = empty ? at : lg__uia_step_unit(&doc, unit, at, 1);
+    }
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_move_endpoint(lg__uia_text_range *self, enum TextPatternRangeEndpoint which,
+    enum TextUnit unit, int count, int *out) {
+    lg__uia_document doc;
+    int live;
+    *out = 0;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) {
+        int at = lg__uia_endpoint(&doc, self, which), step = count < 0 ? -1 : 1;
+        while (*out != count) {
+            int next = lg__uia_step_unit(&doc, unit, at, step);
+            if (next == at) break;
+            at = next;
+            *out += step;
+        }
+        lg__uia_set_endpoint(self, which, at);
+    }
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_move_to_range(lg__uia_text_range *self, enum TextPatternRangeEndpoint which,
+    ITextRangeProvider *range, enum TextPatternRangeEndpoint target) {
+    const lg__uia_text_range *other = lg__uia_other_range(self, range);
+    lg__uia_document doc;
+    int live;
+    if (!other) return E_INVALIDARG;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    if (live) lg__uia_set_endpoint(self, which, lg__uia_endpoint(&doc, other, target));
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+static HRESULT lg__uia_text_request(lg__uia_text_range *self, int action, BOOL top) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    if (lg__uia_document_for(self->provider, &doc)) {
+        if (doc.node->state & LG_ACCESS_DISABLED) result = LG__UIA_DISABLED;
+        else result = lg__uia_enqueue(self->provider, action, top != FALSE, NULL,
+                                      lg__ax_chars(doc.text, lg__uia_text_offset(&doc, self->start)),
+                                      lg__ax_chars(doc.text, lg__uia_text_offset(&doc, self->end)));
+    }
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_select(lg__uia_text_range *self) {
+    return lg__uia_text_request(self, LG__AX_SELECT_TEXT, FALSE);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_multiselect(lg__uia_text_range *self) {
+    (void)self;
+    return LG__UIA_INVALID_OPERATION;       /* The editor has a single selection. */
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_scroll(lg__uia_text_range *self, BOOL top) {
+    return lg__uia_text_request(self, LG__AX_SCROLL_TEXT, top);
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_children(lg__uia_text_range *self, SAFEARRAY **out) {
+    lg__uia_document doc;
+    int live;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->provider, &doc);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (!live) return LG__UIA_UNAVAILABLE;
+    *out = lg__uia_array(VT_UNKNOWN, 0, 0);
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+#define LG__UIA_TEXT_METHOD(name, ...) HRESULT (STDMETHODCALLTYPE *name)(lg__uia_text_range *, __VA_ARGS__)
+#define LG__UIA_TEXT_NOARG(name) HRESULT (STDMETHODCALLTYPE *name)(lg__uia_text_range *)
+static const struct {
+    LG__UIA_TEXT_METHOD(query, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *ref)(lg__uia_text_range *);
+    ULONG (STDMETHODCALLTYPE *unref)(lg__uia_text_range *);
+    LG__UIA_TEXT_METHOD(clone, ITextRangeProvider **);
+    LG__UIA_TEXT_METHOD(compare, ITextRangeProvider *, BOOL *);
+    LG__UIA_TEXT_METHOD(compare_endpoints, enum TextPatternRangeEndpoint, ITextRangeProvider *, enum TextPatternRangeEndpoint, int *);
+    LG__UIA_TEXT_METHOD(expand_unit, enum TextUnit);
+    LG__UIA_TEXT_METHOD(find_attribute, TEXTATTRIBUTEID, VARIANT, BOOL, ITextRangeProvider **);
+    LG__UIA_TEXT_METHOD(find_text, BSTR, BOOL, BOOL, ITextRangeProvider **);
+    LG__UIA_TEXT_METHOD(attribute, TEXTATTRIBUTEID, VARIANT *);
+    LG__UIA_TEXT_METHOD(rects, SAFEARRAY **);
+    LG__UIA_TEXT_METHOD(enclosing, IRawElementProviderSimple **);
+    LG__UIA_TEXT_METHOD(text, int, BSTR *);
+    LG__UIA_TEXT_METHOD(move, enum TextUnit, int, int *);
+    LG__UIA_TEXT_METHOD(move_endpoint, enum TextPatternRangeEndpoint, enum TextUnit, int, int *);
+    LG__UIA_TEXT_METHOD(move_to_range, enum TextPatternRangeEndpoint, ITextRangeProvider *, enum TextPatternRangeEndpoint);
+    LG__UIA_TEXT_NOARG(select);
+    LG__UIA_TEXT_NOARG(add_to_selection);
+    LG__UIA_TEXT_NOARG(remove_from_selection);
+    LG__UIA_TEXT_METHOD(scroll, BOOL);
+    LG__UIA_TEXT_METHOD(children, SAFEARRAY **);
+} lg__uia_text_range_vtbl = {
+    lg__uia_text_range_query, lg__uia_text_range_ref, lg__uia_text_range_unref,
+    lg__uia_text_clone, lg__uia_text_compare, lg__uia_text_compare_endpoints, lg__uia_text_expand_unit,
+    lg__uia_text_find_attribute, lg__uia_text_find_text, lg__uia_text_attribute, lg__uia_text_rects,
+    lg__uia_text_enclosing, lg__uia_text_get, lg__uia_text_move, lg__uia_text_move_endpoint, lg__uia_text_move_to_range,
+    lg__uia_text_select, lg__uia_text_multiselect, lg__uia_text_multiselect, lg__uia_text_scroll, lg__uia_text_children
+};
+#undef LG__UIA_TEXT_NOARG
+#undef LG__UIA_TEXT_METHOD
+
+static HRESULT lg__uia_new_text_range(lg__uia_provider *provider, int start, int end, ITextRangeProvider **out) {
+    lg__uia_text_range *range = (lg__uia_text_range *)HeapAlloc(GetProcessHeap(), 0, sizeof *range);
+    *out = NULL;
+    if (!range) return E_OUTOFMEMORY;
+    lg__uia_ref(provider, LG__UIA_SIMPLE);
+    range->vtbl = &lg__uia_text_range_vtbl;
+    range->provider = provider;
+    range->refs = 1;
+    range->start = start;
+    range->end = end;
+    *out = (ITextRangeProvider *)range;
+    return S_OK;
+}
+
+static HRESULT lg__uia_put_text_range(SAFEARRAY *array, LONG index, lg__uia_provider *provider, int start, int end) {
+    ITextRangeProvider *range;
+    HRESULT result = lg__uia_new_text_range(provider, start, end, &range);
+    if (SUCCEEDED(result)) {
+        result = lg__uia_array_put(array, &index, range);
+        lg__uia_text_range_unref((lg__uia_text_range *)range);
+    }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_selection(lg__uia_interface *self, SAFEARRAY **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->owner, &doc)) {
+        int focused = (doc.node->state & LG_ACCESS_FOCUSED) != 0;
+        *out = lg__uia_array(VT_UNKNOWN, 0, (ULONG)focused);
+        result = *out ? S_OK : E_OUTOFMEMORY;
+        if (SUCCEEDED(result) && focused) {
+            int a = lg__ax_bytes(doc.text, doc.node->caret), b = lg__ax_bytes(doc.text, doc.node->selection);
+            result = lg__uia_put_text_range(*out, 0, self->owner, a < b ? a : b, a < b ? b : a);
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (FAILED(result) && *out) { lg__uia_array_free(*out); *out = NULL; }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_visible(lg__uia_interface *self, SAFEARRAY **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->owner, &doc)) {
+        const lg__uia_line *lines = lg__uia_text_lines(&doc);
+        int start, end, i, count = 0;
+        LONG index = 0;
+        for (i = 0; i < doc.row->text_count; i++)
+            count += lg__uia_line_range(&doc, &lines[i], &start, &end);
+        *out = lg__uia_array(VT_UNKNOWN, 0, (ULONG)count);
+        result = *out ? S_OK : E_OUTOFMEMORY;
+        for (i = 0; SUCCEEDED(result) && index < count && i < doc.row->text_count; i++) {
+            if (lg__uia_line_range(&doc, &lines[i], &start, &end))
+                result = lg__uia_put_text_range(*out, index++, self->owner, start, end);
+        }
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    if (FAILED(result) && *out) { lg__uia_array_free(*out); *out = NULL; }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_from_child(lg__uia_interface *self, IRawElementProviderSimple *child,
+                                                         ITextRangeProvider **out) {
+    (void)self; (void)child;
+    *out = NULL;
+    return E_INVALIDARG;              /* Plain text has no embedded elements. */
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_from_point(lg__uia_interface *self, struct UiaPoint point, ITextRangeProvider **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->owner, &doc)) {
+        const lg__uia_line *lines = lg__uia_text_lines(&doc);
+        double x = (point.x - doc.tree->origin.x) / doc.tree->scale_x;
+        double y = (point.y - doc.tree->origin.y) / doc.tree->scale_y;
+        const lg__uia_line *nearest = NULL;
+        int i, at = 0;
+        for (i = 0; i < doc.row->text_count; i++) {
+            if (lines[i].positions < 0) continue;
+            nearest = &lines[i];
+            if (y < nearest->clip.y + nearest->clip.h) break;
+        }
+        if (nearest) {
+            if (x < nearest->clip.x) x = nearest->clip.x;
+            if (x > nearest->clip.x + nearest->clip.w) x = nearest->clip.x + nearest->clip.w;
+            at = lg__uia_offset_at(&doc, nearest, x);
+        }
+        result = lg__uia_new_text_range(self->owner, at, at, out);
+    }
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_document(lg__uia_interface *self, ITextRangeProvider **out) {
+    lg__uia_document doc;
+    HRESULT result = LG__UIA_UNAVAILABLE;
+    *out = NULL;
+    AcquireSRWLockShared(&lg__uia_lock);
+    if (lg__uia_document_for(self->owner, &doc)) result = lg__uia_new_text_range(self->owner, 0, doc.length, out);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE lg__uia_text_selection_support(lg__uia_interface *self, enum SupportedTextSelection *out) {
+    lg__uia_document doc;
+    int live;
+    AcquireSRWLockShared(&lg__uia_lock);
+    live = lg__uia_document_for(self->owner, &doc);
+    ReleaseSRWLockShared(&lg__uia_lock);
+    *out = live ? SupportedTextSelection_Single : SupportedTextSelection_None;
+    return live ? S_OK : LG__UIA_UNAVAILABLE;
+}
+
+#define LG__UIA_METHOD(name, ...) HRESULT (STDMETHODCALLTYPE *name)(lg__uia_interface *, __VA_ARGS__)
+#define LG__UIA_NOARG(name) HRESULT (STDMETHODCALLTYPE *name)(lg__uia_interface *)
+#define LG__UIA_IUNKNOWN \
+    LG__UIA_METHOD(query, REFIID, void **); \
+    ULONG (STDMETHODCALLTYPE *add_ref)(lg__uia_interface *); \
+    ULONG (STDMETHODCALLTYPE *release)(lg__uia_interface *)
+#define LG__UIA_COM lg__uia_query, lg__uia_add_ref, lg__uia_release
+
+/* Method order and signatures follow the UI Automation provider interfaces. */
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(options, enum ProviderOptions *);
+    LG__UIA_METHOD(pattern, PATTERNID, IUnknown **);
+    LG__UIA_METHOD(property, PROPERTYID, VARIANT *);
+    LG__UIA_METHOD(host, IRawElementProviderSimple **);
+} lg__uia_simple_vtbl = {
+    LG__UIA_COM, lg__uia_options, lg__uia_pattern, lg__uia_property, lg__uia_host_provider
+};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(navigate, enum NavigateDirection, IRawElementProviderFragment **);
+    LG__UIA_METHOD(runtime_id, SAFEARRAY **);
+    LG__UIA_METHOD(bounds, struct UiaRect *);
+    LG__UIA_METHOD(embedded, SAFEARRAY **);
+    LG__UIA_NOARG(set_focus);
+    LG__UIA_METHOD(root, IRawElementProviderFragmentRoot **);
+} lg__uia_fragment_vtbl = {
+    LG__UIA_COM, lg__uia_navigate, lg__uia_runtime_id, lg__uia_bounds, lg__uia_embedded,
+    lg__uia_set_focus, lg__uia_fragment_root
+};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(from_point, double, double, IRawElementProviderFragment **);
+    LG__UIA_METHOD(get_focus, IRawElementProviderFragment **);
+} lg__uia_root_vtbl = {LG__UIA_COM, lg__uia_from_point, lg__uia_get_focus};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_NOARG(invoke);
+} lg__uia_invoke_vtbl = {LG__UIA_COM, lg__uia_invoke};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_NOARG(toggle);
+    LG__UIA_METHOD(state, enum ToggleState *);
+} lg__uia_toggle_vtbl = {LG__UIA_COM, lg__uia_toggle, lg__uia_toggle_state};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(set, double);
+    LG__UIA_METHOD(value, double *);
+    LG__UIA_METHOD(read_only, BOOL *);
+    LG__UIA_METHOD(maximum, double *);
+    LG__UIA_METHOD(minimum, double *);
+    LG__UIA_METHOD(large_change, double *);
+    LG__UIA_METHOD(small_change, double *);
+} lg__uia_range_vtbl = {
+    LG__UIA_COM, lg__uia_set_number, lg__uia_range_value, lg__uia_range_read_only,
+    lg__uia_range_maximum, lg__uia_range_minimum, lg__uia_range_large_change, lg__uia_range_small_change
+};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(set, LPCWSTR);
+    LG__UIA_METHOD(value, BSTR *);
+    LG__UIA_METHOD(read_only, BOOL *);
+} lg__uia_value_vtbl = {LG__UIA_COM, lg__uia_set_text, lg__uia_get_value, lg__uia_value_read_only};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_NOARG(expand);
+    LG__UIA_NOARG(collapse);
+    LG__UIA_METHOD(state, enum ExpandCollapseState *);
+} lg__uia_expand_vtbl = {LG__UIA_COM, lg__uia_expand, lg__uia_collapse, lg__uia_expand_state};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(get_selection, SAFEARRAY **);
+    LG__UIA_METHOD(multiple, BOOL *);
+    LG__UIA_METHOD(required, BOOL *);
+} lg__uia_selection_vtbl = {LG__UIA_COM, lg__uia_get_selection, lg__uia_multiple_selection, lg__uia_required_selection};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_NOARG(select);
+    LG__UIA_NOARG(add);
+    LG__UIA_NOARG(remove);
+    LG__UIA_METHOD(is_selected, BOOL *);
+    LG__UIA_METHOD(parent, IRawElementProviderSimple **);
+} lg__uia_select_item_vtbl = {
+    LG__UIA_COM, lg__uia_select, lg__uia_select, lg__uia_remove_selection,
+    lg__uia_is_selected, lg__uia_get_selection_parent
+};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_NOARG(scroll_item);
+} lg__uia_scroll_item_vtbl = {LG__UIA_COM, lg__uia_scroll_item};
+static const struct {
+    LG__UIA_IUNKNOWN;
+    LG__UIA_METHOD(selection, SAFEARRAY **);
+    LG__UIA_METHOD(visible, SAFEARRAY **);
+    LG__UIA_METHOD(from_child, IRawElementProviderSimple *, ITextRangeProvider **);
+    LG__UIA_METHOD(from_point, struct UiaPoint, ITextRangeProvider **);
+    LG__UIA_METHOD(document, ITextRangeProvider **);
+    LG__UIA_METHOD(selection_support, enum SupportedTextSelection *);
+} lg__uia_text_vtbl = {
+    LG__UIA_COM, lg__uia_text_selection, lg__uia_text_visible, lg__uia_text_from_child,
+    lg__uia_text_from_point, lg__uia_text_document, lg__uia_text_selection_support
+};
+#undef LG__UIA_COM
+#undef LG__UIA_IUNKNOWN
+#undef LG__UIA_NOARG
+#undef LG__UIA_METHOD
+#undef LG__UIA_IID
+
+static lg__uia_provider *lg__uia_new_provider(unsigned int id) {
+    static const void *const tables[] = {
+        &lg__uia_simple_vtbl, &lg__uia_fragment_vtbl, &lg__uia_root_vtbl, &lg__uia_invoke_vtbl,
+        &lg__uia_toggle_vtbl, &lg__uia_range_vtbl, &lg__uia_value_vtbl, &lg__uia_expand_vtbl,
+        &lg__uia_selection_vtbl, &lg__uia_select_item_vtbl, &lg__uia_scroll_item_vtbl, &lg__uia_text_vtbl
+    };
+    lg__uia_provider *provider = (lg__uia_provider *)HeapAlloc(GetProcessHeap(), 0, sizeof *provider);
+    int i;
+    if (!provider) return NULL;
+    provider->refs = 1;
+    provider->id = id;
+    for (i = 0; i < LG__UIA_INTERFACE_COUNT; i++) {
+        provider->iface[i].owner = provider;
+        provider->iface[i].vtbl = (i == LG__UIA_ROOT && id) ? NULL : tables[i];
+    }
+    return provider;
+}
+
+static void lg__uia_free_tree(lg__uia_tree *tree) {
+    int i;
+    if (!tree) return;
+    if (tree->rows) {
+        for (i = 0; i <= tree->count; i++)
+            if (tree->rows[i].provider) lg__uia_unref(tree->rows[i].provider);
+    }
+    LOGUIA_FREE(tree->rows);
+    LOGUIA_FREE(tree->nodes);
+    LOGUIA_FREE(tree->text);
+    LOGUIA_FREE(tree->map);
+    LOGUIA_FREE(tree->layout.lines);
+    LOGUIA_FREE(tree->layout.positions);
+    LOGUIA_FREE(tree);
+}
+
+static void lg__uia_geometry(lg__uia_tree *tree) {
+    RECT rect;
+    POINT origin = {0, 0};
+    POINT corner = {lg__w.w, lg__w.h};
+    HWND hwnd = tree->hwnd;
+    tree->offscreen = IsIconic(hwnd) || !IsWindowVisible(hwnd);
+    tree->scale_x = tree->scale_y = lg__w.scale;
+    if (GetWindowRect(hwnd, &rect)) {
+        POINT first = {rect.left, rect.top}, last = {rect.right, rect.bottom};
+        if (lg__uia_physical && lg__uia_physical(hwnd, &first) && lg__uia_physical(hwnd, &last))
+            SetRect(&rect, first.x, first.y, last.x, last.y);
+        tree->window = rect;
+    }
+    if (ClientToScreen(hwnd, &origin)) {
+        POINT first = origin;
+        tree->origin = origin;
+        if (lg__w.w > 0 && lg__w.h > 0 && ClientToScreen(hwnd, &corner) && lg__uia_physical &&
+            lg__uia_physical(hwnd, &first) && lg__uia_physical(hwnd, &corner) && corner.x > first.x && corner.y > first.y) {
+            tree->origin = first;
+            tree->scale_x *= (double)(corner.x - first.x) / lg__w.w;
+            tree->scale_y *= (double)(corner.y - first.y) / lg__w.h;
+        }
+    }
+}
+
+static void lg__uia_record_node(int index, int layer, lg__rect clip) {
+    if (!lg__uia_started || lg__current != lg__native_context || index != lg__uia_position_count) return;
+    if (!lg__ax_grow((void **)&lg__uia_node_positions, &lg__uia_position_capacity, index + 1,
+                     (int)sizeof *lg__uia_node_positions)) return;
+    lg__uia_node_positions[index].layer = layer;
+    lg__uia_node_positions[index].clip = clip;
+    lg__uia_position_count++;
+}
+
+static void lg__uia_attach_text(lg__uia_tree *tree) {
+    int i, next;
+    tree->layout = lg__uia_edit_layout;
+    memset(&lg__uia_edit_layout, 0, sizeof lg__uia_edit_layout);
+    for (i = 0; i < tree->layout.count; i = next) {
+        unsigned int id = tree->layout.lines[i].id;
+        int row = lg__uia_row_for_id(tree, id);
+        for (next = i + 1; next < tree->layout.count && tree->layout.lines[next].id == id &&
+             tree->layout.lines[next].start != 0; next++) {}
+        if (row > 0 && tree->rows[row].provider && !tree->rows[row].text_count) {
+            tree->rows[row].text_first = i;
+            tree->rows[row].text_count = next - i;
+        }
+    }
+}
+
+static lg__uia_tree *lg__uia_make_tree(HWND hwnd, const lg__uia_tree *old) {
+    lg__uia_tree *tree = (lg__uia_tree *)LOGUIA_MALLOC(sizeof *tree);
+    int i, count = old ? lg__c.nax : 0;
+    if (!tree) return NULL;
+    memset(tree, 0, sizeof *tree);
+    tree->hwnd = hwnd;
+    lg__uia_geometry(tree);
+    tree->count = count;
+    tree->active = GetFocus() == hwnd;
+    tree->rows = (lg__uia_row *)LOGUIA_MALLOC(((size_t)count + 1) * sizeof *tree->rows);
+    if (!tree->rows) goto fail;
+    memset(tree->rows, 0, ((size_t)count + 1) * sizeof *tree->rows);
+    if (count) {
+        tree->nodes = (lg_access_node *)LOGUIA_MALLOC((size_t)count * sizeof *tree->nodes);
+        tree->text = (char *)LOGUIA_MALLOC((size_t)lg__c.ntxt);
+        if (!tree->nodes || !tree->text) goto fail;
+        memcpy(tree->nodes, lg__c.ax, (size_t)count * sizeof *tree->nodes);
+        memcpy(tree->text, lg__c.ax_txt, (size_t)lg__c.ntxt);
+        lg__ax_index(tree->nodes, count, &tree->map, &tree->map_cap);
+        if (!tree->map_cap) goto fail;
+    }
+    for (i = 0; i <= count; i++) {
+        lg__uia_row *row = &tree->rows[i];
+        lg_access_node *node = i ? &tree->nodes[i - 1] : NULL;
+        unsigned int id = node ? node->id : 0;
+        int previous = lg__uia_row_for_id(old, id);
+        row->first = row->last = row->next = row->previous = -1;
+        row->parent = node ? node->parent + 1 : -1;
+        if (node) {
+            const int *offset = &lg__c.ax_soff[(i - 1) * 4];
+            node->name = tree->text + offset[0];
+            node->description = tree->text + offset[1];
+            node->text = tree->text + offset[2];
+            node->shortcut = tree->text + offset[3];
+            if (i <= lg__uia_position_count) row->geometry = lg__uia_node_positions[i - 1];
+            else row->geometry.clip = lg__r(0, 0, lg__c.w, lg__c.h);
+            if ((node->state & LG_ACCESS_HIDDEN) || !tree->rows[row->parent].provider ||
+                lg__uia_row_for_id(tree, id) != i) continue;
+        }
+        row->provider = previous >= 0 ? old->rows[previous].provider : NULL;
+        if (row->provider) lg__uia_ref(row->provider, LG__UIA_SIMPLE);
+        else row->provider = lg__uia_new_provider(id);
+        if (!row->provider) goto fail;
+        if (row->parent >= 0) {
+            lg__uia_row *parent = &tree->rows[row->parent];
+            row->previous = parent->last;
+            if (parent->last >= 0) tree->rows[parent->last].next = i;
+            else parent->first = i;
+            parent->last = i;
+        }
+        if (node && lg__c.ax_focus == i - 1) tree->focus = i;
+    }
+    if (old) lg__uia_attach_text(tree);
+    return tree;
+fail:
+    lg__uia_free_tree(tree);
+    return NULL;
+}
+
+static int lg__uia_children_changed(const lg__uia_tree *tree, int row, const lg__uia_tree *old, int previous) {
+    int child = tree->rows[row].first, old_child = old->rows[previous].first;
+    while (child >= 0 && old_child >= 0) {
+        if (tree->rows[child].provider != old->rows[old_child].provider) return 1;
+        child = tree->rows[child].next;
+        old_child = old->rows[old_child].next;
+    }
+    return child != old_child;
+}
+
+static int lg__uia_same_property(const VARIANT *a, const VARIANT *b) {
+    if (V_VT(a) != V_VT(b)) return 0;
+    switch (V_VT(a)) {
+    case VT_BSTR: return !wcscmp(V_BSTR(a), V_BSTR(b));
+    case VT_BOOL: return V_BOOL(a) == V_BOOL(b);
+    case VT_I4: return V_I4(a) == V_I4(b);
+    case VT_R8: return V_R8(a) == V_R8(b);
+    default: return 1;
+    }
+}
+
+static void lg__uia_emit_property(const lg__uia_tree *tree, int row, const lg__uia_tree *old, int previous, PROPERTYID id) {
+    VARIANT a, b;
+    HRESULT before = lg__uia_get_property(old, previous, id, &a);
+    HRESULT after = lg__uia_get_property(tree, row, id, &b);
+    if (SUCCEEDED(before) && SUCCEEDED(after) && !lg__uia_same_property(&a, &b))
+        lg__uia_property_event(lg__uia_simple(tree->rows[row].provider), id, a, b);
+    if (V_VT(&a) == VT_BSTR) lg__uia_free_string(V_BSTR(&a));
+    if (V_VT(&b) == VT_BSTR) lg__uia_free_string(V_BSTR(&b));
+}
+
+static void lg__uia_events(const lg__uia_tree *tree, const lg__uia_tree *old) {
+    static const struct { int changes; PROPERTYID id; } properties[] = {
+        {LG_ACCESS_NAME_CHANGED, UIA_NamePropertyId},
+        {LG_ACCESS_DESCRIPTION_CHANGED, UIA_HelpTextPropertyId},
+        {LG_ACCESS_TEXT_CHANGED, UIA_ValueValuePropertyId},
+        {LG_ACCESS_VALUE_CHANGED, UIA_RangeValueValuePropertyId},
+        {LG_ACCESS_VALUE_CHANGED, UIA_RangeValueMinimumPropertyId},
+        {LG_ACCESS_VALUE_CHANGED, UIA_RangeValueMaximumPropertyId},
+        {LG_ACCESS_STATE_CHANGED, UIA_IsEnabledPropertyId},
+        {LG_ACCESS_STATE_CHANGED, UIA_IsOffscreenPropertyId},
+        {LG_ACCESS_STATE_CHANGED, UIA_ToggleToggleStatePropertyId},
+        {LG_ACCESS_STATE_CHANGED, UIA_ExpandCollapseExpandCollapseStatePropertyId},
+        {LG_ACCESS_STATE_CHANGED, UIA_SelectionItemIsSelectedPropertyId}
+    };
+    int i, urgent;
+    const char *announcement;
+    IRawElementProviderSimple *root = lg__uia_simple(tree->rows[0].provider);
+    if (!lg__uia_listening || !lg__uia_listening()) return;
+    for (i = 0; i <= tree->count; i++) {
+        const lg_access_node *node = lg__uia_node(tree, i);
+        lg__uia_provider *provider = tree->rows[i].provider;
+        int previous, j;
+        if (!provider) continue;
+        previous = lg__uia_find(old, provider);
+        if (previous < 0) continue;
+        if (lg__uia_structure_event && lg__uia_children_changed(tree, i, old, previous))
+            lg__uia_structure_event(lg__uia_simple(provider), StructureChangeType_ChildrenInvalidated, NULL, 0);
+        if (!node) continue;
+        if (lg__uia_property_event) {
+            for (j = 0; j < (int)(sizeof properties / sizeof *properties); j++)
+                if (properties[j].changes & node->changes)
+                    lg__uia_emit_property(tree, i, old, previous, properties[j].id);
+        }
+        if (lg__uia_event && (node->state & LG_ACCESS_SELECTABLE || node->role == LG_ROLE_RADIO) &&
+            lg__uia_selected(node) && !lg__uia_selected(lg__uia_node(old, previous)))
+            lg__uia_event(lg__uia_simple(provider), UIA_SelectionItem_ElementSelectedEventId);
+        if (lg__uia_event && (lg__uia_patterns(node) & (1U << LG__UIA_TEXT))) {
+            if (node->changes & LG_ACCESS_TEXT_CHANGED)
+                lg__uia_event(lg__uia_simple(provider), UIA_Text_TextChangedEventId);
+            if (node->changes & LG_ACCESS_CARET_MOVED)
+                lg__uia_event(lg__uia_simple(provider), UIA_Text_TextSelectionChangedEventId);
+        }
+    }
+    if (lg__uia_event && tree->active &&
+        (!old->active || tree->rows[tree->focus].provider != old->rows[old->focus].provider))
+        lg__uia_event(lg__uia_simple(tree->rows[tree->focus].provider), UIA_AutomationFocusChangedEventId);
+    announcement = lg_access_announcement(&urgent);
+    if (announcement && lg__uia_notification) {
+        BSTR message = lg__uia_wide(announcement);
+        BSTR activity = lg__uia_alloc_string(L"Loguia", 6);
+        if (message && activity) lg__uia_notification(root, NotificationKind_Other,
+            urgent ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_All, message, activity);
+        lg__uia_free_string(message);
+        lg__uia_free_string(activity);
+    }
+}
+
+static void lg__uia_drop_request(lg__uia_request *request) {
+    if (request->text) HeapFree(GetProcessHeap(), 0, request->text);
+    lg__uia_unref(request->provider);
+}
+
+static void lg__uia_start(HWND hwnd) {
+    lg__uia_tree *tree;
+    if (!lg__uia_allowed || lg__uia_started || !lg__uia_load()) return;
+    tree = lg__uia_make_tree(hwnd, NULL);
+    if (!tree) return;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    lg__uia_current = tree;
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    lg__uia_started = 1;
+}
+
+static LRESULT lg__uia_get_object(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+    lg__uia_start(hwnd);
+    if (!lg__uia_started) return 0;
+    return lg__uia_return(hwnd, wparam, lparam, lg__uia_simple(lg__uia_current->rows[0].provider));
+}
+
+static void lg__uia_open(HWND hwnd) {
+    wchar_t setting[2];
+    DWORD length = GetEnvironmentVariableW(L"LOGUIA_ACCESSIBILITY", setting, 2);
+    lg__uia_allowed = length != 1 || setting[0] != L'0';
+    if (length == 1 && setting[0] == L'1') lg__uia_start(hwnd);
+}
+
+static void lg__uia_prepare(void) {
+    lg__uia_request pending[sizeof lg__uia_requests / sizeof *lg__uia_requests];
+    int i, count;
+    HWND hwnd;
+    if (!lg__uia_started) return;
+    if (!lg_access_enabled()) lg_access_enable(1);
+    lg__uia_edit_layout.count = lg__uia_edit_layout.used = 0;
+    lg__uia_position_count = 0;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    count = lg__uia_pending;
+    hwnd = lg__uia_current->hwnd;
+    memcpy(pending, lg__uia_requests, (size_t)count * sizeof *pending);
+    lg__uia_pending = 0;
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    for (i = 0; i < count; i++) {
+        lg__uia_request *request = &pending[i];
+        if (lg__uia_find(lg__uia_current, request->provider) >= 0) {
+            if (request->action == LG_ACCESS_FOCUS && GetFocus() != hwnd) SetFocus(hwnd);
+            if (request->action == LG__AX_SELECT_TEXT) {
+                if (GetFocus() != hwnd) SetFocus(hwnd);
+                lg_access_select_text(request->provider->id, request->start, request->end);
+            } else if (request->action == LG__AX_SCROLL_TEXT) {
+                lg__ax_request *scroll = lg__ax_queue(request->provider->id, LG__AX_SCROLL_TEXT);
+                if (scroll) {
+                    scroll->start = request->start;
+                    scroll->end = request->end;
+                    scroll->value = request->value;
+                }
+            } else if (request->provider->id) {
+                lg_access_do(request->provider->id, request->action, request->value, request->text);
+            }
+        }
+        lg__uia_drop_request(request);
+    }
+}
+
+static void lg__uia_frame(void) {
+    lg__uia_tree *old = lg__uia_current, *tree;
+    if (!old) return;
+    tree = lg__uia_make_tree(old->hwnd, old);
+    if (!tree) return;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    lg__uia_current = tree;
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    lg__uia_events(tree, old);
+    lg__uia_edit_layout = old->layout;
+    memset(&old->layout, 0, sizeof old->layout);
+    lg__uia_free_tree(old);
+}
+
+static void lg__uia_close(void) {
+    lg__uia_tree *old;
+    int i;
+    AcquireSRWLockExclusive(&lg__uia_lock);
+    old = lg__uia_current;
+    lg__uia_current = NULL;
+    for (i = 0; i < lg__uia_pending; i++) lg__uia_drop_request(&lg__uia_requests[i]);
+    lg__uia_pending = 0;
+    ReleaseSRWLockExclusive(&lg__uia_lock);
+    lg__uia_started = 0;
+    lg__uia_allowed = 0;
+    if (old && lg__uia_disconnect) lg__uia_disconnect(lg__uia_simple(old->rows[0].provider));
+    lg__uia_free_tree(old);
+    LOGUIA_FREE(lg__uia_edit_layout.lines);
+    LOGUIA_FREE(lg__uia_edit_layout.positions);
+    memset(&lg__uia_edit_layout, 0, sizeof lg__uia_edit_layout);
+    LOGUIA_FREE(lg__uia_node_positions);
+    lg__uia_node_positions = NULL;
+    lg__uia_position_count = lg__uia_position_capacity = 0;
+}
+#endif
 /* -------- src/window/win32.c */
 /* ---------------------------------------------------------------- Win32 */
 #include <windows.h>
@@ -9603,8 +11560,17 @@ static void lg__w32_button(HWND hwnd, int button, int down) {
     lg_input_mouse_button(button, down);
 }
 static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+#ifndef LOGUIA_NO_UIA
+    if (msg == WM_GETOBJECT && (LONG)lp == LG__UIA_ROOT_ID && hwnd == lg__w32.hwnd) {
+        if (!lg__uia_started && lg__uia_allowed) lg__w.idle = 3;
+        return lg__uia_get_object(hwnd, wp, lp);
+    }
+#endif
     lg__w.idle = 3;
     switch (msg) {
+#ifndef LOGUIA_NO_UIA
+    case LG__UIA_WAKE: return 0;
+#endif
     case WM_CLOSE: lg__w.open = 0; return 0;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) lg__w_size(LOWORD(lp), HIWORD(lp)); return 0;
     case WM_ERASEBKGND: return 1;
@@ -9712,6 +11678,9 @@ static int lg__window_open(const char *title, int width, int height) {
     }
     lg__w32.spot.x = lg__w32.spot.y = -1;
     lg__w32_dnd_open();
+#ifndef LOGUIA_NO_UIA
+    lg__uia_open(lg__w32.hwnd);
+#endif
     ShowWindow(lg__w32.hwnd, SW_SHOW);
     lg__w32.last = GetTickCount();
     return 1;
@@ -9726,6 +11695,9 @@ static int lg__window_begin_frame(void) {
         if (MsgWaitForMultipleObjects(0, 0, FALSE, 250, QS_ALLINPUT) == WAIT_TIMEOUT) lg__w.idle = 1;     /* the caret blinks */
     }
     now = GetTickCount();
+#ifndef LOGUIA_NO_UIA
+    lg__uia_prepare();
+#endif
     lg__w_begin((float)(now - lg__w32.last) / 1000.0f);
     lg__w32.last = now;
     return 1;
@@ -9740,11 +11712,21 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
     SetDIBitsToDevice(dc, 0, 0, (DWORD)lg__w.w, (DWORD)lg__w.h, 0, 0, 0, (UINT)lg__w.h, lg__w.px, &bi, DIB_RGB_COLORS);
     ReleaseDC(lg__w32.hwnd, dc);
+#ifndef LOGUIA_NO_UIA
+    lg__uia_frame();
+#endif
     lg__w32_ime();
 }
 static void lg__window_close(void) {
+#ifndef LOGUIA_NO_UIA
+    int uia_started = lg__uia_started;
+    lg__uia_close();
+#endif
     lg__w32_dnd_close();
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
+#ifndef LOGUIA_NO_UIA
+    if (uia_started) lg__uia_return(lg__w32.hwnd, 0, 0, NULL);
+#endif
     if (lg__w32.imm) FreeLibrary(lg__w32.imm);
     LOGUIA_FREE(lg__w.px); LOGUIA_FREE(lg__w.clip);
     memset(&lg__w, 0, sizeof lg__w);
