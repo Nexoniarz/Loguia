@@ -14,7 +14,7 @@ Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before incl
 
 With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
 
-[First window](#a-whole-program) · [Modules](#modules) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
+[First window](#a-whole-program) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
 
 ## Where it fits
 
@@ -60,6 +60,8 @@ cc hello.c -lgdi32                                            # Windows
 cc hello.c -framework Cocoa                                   # macOS
 ```
 
+With MSVC on Windows, run `cl /nologo hello.c user32.lib gdi32.lib` from a Developer Command Prompt.
+
 ## Modules
 
 The C99 core turns mouse and keyboard input into a list of coloured triangles. Define a module's switch alongside `LOGUIA_IMPLEMENTATION` to use it.
@@ -79,9 +81,7 @@ The C99 core turns mouse and keyboard input into a list of coloured triangles. D
 | `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
 | `LOGUIA_SHAPING` | [Shaped and right-to-left text](#shaped-text) with HarfBuzz and FriBidi |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
-| `LOGUIA_SOFTWARE` | `lg_soft_render`: drawing into an RGBA pixel buffer, no GPU needed, pictures (`lg_soft_image`) included |
-
-If you already have a window and a renderer, send input with the `lg_input_*` functions. Draw the triangles from `lg_get_draw_list()` after `lg_end_frame()`. The OpenGL module shows how to walk that list and use each command's texture and clip rectangle.
+| `LOGUIA_SOFTWARE` | [Drawing into an RGBA pixel buffer](#drawing-in-software) |
 
 ### Several interfaces in one app
 
@@ -102,29 +102,44 @@ if (tools) {
 
 Create each context once and reuse it across frames. Select the context before feeding it input, drawing or reading its output. Switch contexts on the UI thread. When two contexts use the same TrueType file, load a font object for each one so they can build their own font atlases. The built-in window API manages one native window. With GLFW, attach each window by selecting its context and calling `lg_glfw_init(window)`. Input callbacks then go to the right interface, even when another context is selected.
 
+## Drawing
+
+The [first-window example](#a-whole-program) uses `LOGUIA_WINDOW` to handle input, draw in software and present the window. If your app already has a window, feed events through `lg_input_*`, build the interface between `lg_begin_frame()` and `lg_end_frame()`, then draw that frame with a backend below. Your app owns the graphics device, render target and presentation.
+
+Use the same coordinate units for mouse input and the size passed to `lg_begin_frame()`. Give the drawing backend the target size in pixels. For example, a 400 × 300 window in layout units might have an 800 × 600 framebuffer. If you manage input and window sizing yourself, call `lg_set_pixel_scale(2)` before beginning the frame to keep text sharp. The window and GLFW modules set the scale for you.
+
+The handle passed to `lg_image` or `lg_draw_image` depends on the drawing backend. Use a tint of `0xFFFFFFFF` to keep the image's original colours.
+
+### Drawing in software
+
+Define `LOGUIA_SOFTWARE`. After `lg_end_frame()`, call `lg_soft_render(pixels, width, height)` with a tightly packed RGBA buffer of four bytes per pixel. Fill it with the background you want before drawing. For images, pass a pointer to an `lg_soft_image` with its width, height and unpremultiplied RGBA pixels.
+
 ### Drawing with OpenGL
 
-Use `LOGUIA_GL3` if your app already has an OpenGL 3.3 core or OpenGL ES 3.0 context. Give `lg_gl3_create` your window library's function loader, such as `glfwGetProcAddress`. Pass 0 for desktop OpenGL or 1 for OpenGL ES. After `lg_end_frame`, call `lg_gl3_render(renderer, framebuffer_width, framebuffer_height)` to draw into your current framebuffer. Finish with `lg_gl3_destroy(renderer)` while that same GL context is current. The older `LOGUIA_GL` module is available for OpenGL 1.1 compatibility contexts.
+Use `LOGUIA_GL3` with an OpenGL 3.3 core or OpenGL ES 3.0 context. Give `lg_gl3_create` your window library's function loader, such as `glfwGetProcAddress`. Pass 0 for desktop OpenGL or 1 for OpenGL ES. After `lg_end_frame()`, call `lg_gl3_render(renderer, width, height)` to draw into the bound framebuffer. Call `lg_gl3_destroy(renderer)` while the same GL context is current.
+
+For an OpenGL 1.1 compatibility context, define `LOGUIA_GL` and use `lg_gl_render(width, height)` and `lg_gl_shutdown()`. With either module, include `<stdint.h>` and pass a texture name cast as `(void *)(uintptr_t)texture` to draw an image. The [GLFW demo](examples/demo_glfw.c) uses the compatibility module, and the [OpenGL test](examples/gl3_test.c) draws with both core OpenGL and OpenGL ES.
 
 ### Drawing with Vulkan
 
-Define `LOGUIA_VULKAN`, use Vulkan 1.3 or newer headers, and link the Vulkan loader (`-lvulkan` on Linux). Fill in `lg_vk_info` with your physical device, logical device, and number of frames in flight. Supply a compatible render pass and subpass, or leave the render pass null and supply the attachment formats for Vulkan 1.3 dynamic rendering. Set the sample count to match your target. The pipeline draws to one color attachment.
+Define `LOGUIA_VULKAN`, use Vulkan 1.3 or newer headers, and link the Vulkan loader (`-lvulkan` on Linux). Fill in `lg_vk_info` with your physical device, logical device and number of frames in flight. Supply a compatible render pass and subpass. For dynamic rendering, enable that feature when creating the device, leave the render pass null and supply the attachment formats. Match the sample count to your target, then call `lg_vk_create`. The pipeline draws to one colour attachment.
 
-1. After `lg_end_frame()`, wait for the fence for your frame slot, then call `lg_vk_prepare(ui, slot, commands)` outside the render pass. This uploads any font pixels the slot needs and copies this frame's geometry.
-2. Begin your pass and call `lg_vk_render(ui, slot, commands, width, height)` with the same command buffer and slot. The size is in framebuffer pixels. End the pass and submit it as usual. Call `lg_vk_discard(ui, slot)` if you drop the prepared recording instead of submitting it.
-3. Wrap a sampled image view with `lg_vk_texture_create` and pass that handle to `lg_image` or `lg_draw_image`. Keep the image, its view, and any supplied sampler alive until the GPU finishes using them. Wait for the backend's GPU work to finish before destroying its textures or the renderer.
+1. After `lg_end_frame()`, wait for the GPU work from the previous use of your frame slot to finish. Record `lg_vk_prepare(ui, slot, commands)` outside the render pass on a graphics command buffer. Continue if it returns `VK_SUCCESS`.
+2. Begin your pass and call `lg_vk_render(ui, slot, commands, width, height)` with the same command buffer and slot. Use the same Loguia frame for both calls. End the pass and submit it. Call `lg_vk_discard(ui, slot)` if you drop the prepared recording.
+
+For images, wrap a sampled image view with `lg_vk_texture_create`. A null sampler uses Loguia's linear sampler. Keep the image in the layout you supplied while Loguia draws it. Wait for the relevant GPU work to finish before calling `lg_vk_texture_destroy` or `lg_vk_destroy`, or releasing the image, view or sampler they use.
 
 The [Vulkan example](examples/vulkan_test.c) runs both kinds of pass and reads back the result. Run `python3 tools/vulkan_shaders.py` with `glslc` on your path if you change the Vulkan shader source, then run `./join`.
 
 ### Drawing with Metal
 
-Define `LOGUIA_METAL` and link Foundation and Metal. Call `lg_metal_create(device, target)` with your Metal device and your pass's pixel formats and sample count. After `lg_end_frame()`, call `lg_metal_render` with your render command encoder and framebuffer size. The command buffer should retain the resources it uses, which is the default.
+Define `LOGUIA_METAL` and link Foundation and Metal. Call `lg_metal_create(device, target)` with your Metal device and your pass's pixel formats and sample count. After `lg_end_frame()`, call `lg_metal_render` with your render command encoder and framebuffer size. It returns 1 on success. Use a command buffer that retains resources, which is the default.
 
 For images, pass an `MTLTexture` to `lg_image` or `lg_draw_image`. Objective-C apps using ARC can use `(__bridge void *)` for Metal objects passed to Loguia. Call `lg_metal_destroy` when you finish with the renderer. The [Metal example](examples/metal_test.m) shows an offscreen pass from an Objective-C host with Loguia compiled as C.
 
 ### Drawing with Direct3D 11
 
-Define `LOGUIA_D3D11` and pass your `ID3D11Device` to `lg_d3d11_create`. The backend needs feature level 10.0 or above and uses the system's `d3dcompiler_47.dll` to compile its shaders. After `lg_end_frame()`, bind your render target and call `lg_d3d11_render(ui, context, width, height)` with your device context and framebuffer size. Rebind your pipeline state before drawing more with that context.
+Define `LOGUIA_D3D11` and pass your `ID3D11Device` to `lg_d3d11_create`. The backend needs feature level 10.0 or above and uses the system's `d3dcompiler_47.dll` to compile its shaders. After `lg_end_frame()`, bind your render target and call `lg_d3d11_render(ui, context, width, height)` with your device context and framebuffer size. It returns 1 on success. Rebind your pipeline state before drawing more with that context.
 
 Pass an `ID3D11ShaderResourceView *` to `lg_image` or `lg_draw_image` for images, and call `lg_d3d11_destroy` when you finish with the renderer. The [Direct3D 11 example](examples/d3d11_test.c) uses WARP to check the output without a physical GPU.
 
@@ -132,11 +147,16 @@ Pass an `ID3D11ShaderResourceView *` to `lg_image` or `lg_draw_image` for images
 
 Define `LOGUIA_D3D12`. Fill in `lg_d3d12_info` with your device, target format and number of frames in flight. Set the sample count, sample quality and depth format to match the targets you bind. Call `lg_d3d12_create` once for that target configuration. The backend compiles its shaders with the system's `d3dcompiler_47.dll`.
 
-1. After `lg_end_frame()`, wait for the fence for your frame slot. Call `lg_d3d12_prepare(ui, slot, commands)` on a direct command list before beginning any render pass.
-2. Bind your render target and call `lg_d3d12_render(ui, slot, commands, width, height)` with the same list and slot. The size is in framebuffer pixels. Rebind your descriptor heaps and pipeline state before drawing more with that list. Call `lg_d3d12_discard(ui, slot)` if you drop the recording.
-3. Use `lg_d3d12_texture_create` to wrap a sampled 2D resource from the same device, then pass the handle to `lg_image` or `lg_draw_image`. Transition the resource to a shader-readable state before drawing. Wait for the GPU work that uses a texture or renderer to finish before destroying it.
+1. After `lg_end_frame()`, wait for the GPU work from the previous use of your frame slot to finish. Call `lg_d3d12_prepare(ui, slot, commands)` on a direct command list before beginning any render pass. Continue if it returns 1.
+2. Bind your render target and call `lg_d3d12_render(ui, slot, commands, width, height)` with the same list, slot and Loguia frame. Rebind your descriptor heaps and pipeline state before drawing more with that list. Call `lg_d3d12_discard(ui, slot)` if you drop the prepared recording.
+
+For images, use `lg_d3d12_texture_create` to wrap a sampled 2D resource from the same device. The wrapper keeps a reference to the resource. Transition the resource to a pixel-shader-readable state before drawing. Wait for the relevant GPU work to finish before calling `lg_d3d12_texture_destroy` or `lg_d3d12_destroy`.
 
 The [Direct3D 12 example](examples/d3d12_test.c) uses WARP to draw offscreen and checks readback while rotating through two frame slots.
+
+### Using your own backend
+
+Call `lg_get_draw_list()` after `lg_end_frame()`, while the context that built it is still selected. Submit each command in order. A command gives you the first index, index count, clip rectangle and texture handle to use. A null texture means the font atlas from `lg_get_font()`. Consume the draw list before starting another frame on that context, or copy the data you need.
 
 ## Widgets
 
@@ -237,7 +257,7 @@ lg_set_font(cjk);
 
 For Arabic, Hebrew, ligatures and lines that mix writing directions, enable `LOGUIA_SHAPING` and link HarfBuzz and FriBidi. Load a TrueType or OpenType font that covers the characters you need, then call `lg_shaped_label(text, LG_TEXT_AUTO)`. For custom drawing, measure and paint the line with `lg_shaped_text_width` and `lg_draw_shaped_text`. Use `LG_TEXT_LTR` or `LG_TEXT_RTL` if you want to set the base direction yourself.
 
-With shaping enabled, text fields and multiline editors also handle mixed writing directions. Left and Right follow the text as it appears on screen. Home and End go to the ends of the displayed row. Shift and mouse dragging extend the selection. A selection can highlight several pieces of a line, and copying keeps the original UTF-8 text order. Password fields keep their masked display.
+With shaping enabled, text fields and multiline editors handle mixed writing directions automatically. Left and Right follow the displayed text. Home and End go to the ends of the displayed row. Hold Shift while moving the caret, or drag with the mouse, to select text. A selection can highlight several pieces of a line, and copying preserves the original UTF-8 text order. Password fields keep their masked display.
 
 ### Input methods
 
@@ -245,7 +265,7 @@ Chinese, Japanese, Korean and every other language typed through an input method
 
 ### Keyboard
 
-Tab and Shift+Tab (or Up and Down) walk through the widgets, Enter or Space presses, Left and Right move sliders and open or close tree nodes, Escape closes a popup. In text: arrows, Home, End, PageUp and PageDown move, Shift selects, Ctrl+A, C, X and V do what they always do, Ctrl+Z takes a change back and Ctrl+Y brings it again. On macOS, Command does what Ctrl does.
+Tab and Shift+Tab move focus between widgets. Enter or Space activates the focused control. Left and Right adjust sliders and open or close tree nodes. Escape closes a popup. In text fields and editors, hold Shift while moving the caret to select text. Ctrl+A selects all, Ctrl+C copies, Ctrl+X cuts and Ctrl+V pastes. Ctrl+Z undoes a change and Ctrl+Y redoes it. Use Command for these shortcuts on macOS.
 
 ### Drag and drop
 
@@ -281,8 +301,8 @@ Set `LOGUIA_ACCESSIBILITY=1` to start the bridge when the window opens, or `LOGU
 - **Names come from the labels you already wrote.** `lg_tooltip` text becomes the description; menu shortcuts are read out with their item.
 - **Your own widgets**: after drawing one, `lg_access_item(LG_ROLE_BUTTON, "Play", LG_ACCESS_FOCUSABLE)` describes it, `lg_access_value` gives a slider's numbers, `lg_access_add` describes a part at any place, and `lg_access_begin_group` / `lg_access_end_group` put parts inside one another.
 - **Saying something**: `lg_announce("Saved", 0)` is read out without moving focus; 1 interrupts.
-- **With your own window**: `lg_atspi_open`, wait on `lg_atspi_fd()` next to your window's events, call `lg_atspi_read()` and draw a frame when it returns 1, and `lg_atspi_frame()` after each `lg_end_frame`. The header's comment shows the loop.
-- **Any other system**: `lg_access_nodes()` gives the whole description and `lg_access_do()` acts on it, so a bridge to something else (or a test) is a few hundred lines.
+- **AT-SPI with your own window.** On Linux and BSD, call `lg_atspi_open` and watch `lg_atspi_fd()` alongside your window events. Call `lg_atspi_read()` when it is readable and draw a frame if it returns 1. Call `lg_atspi_frame()` after each `lg_end_frame()`.
+- **Your own bridge or test.** Enable the tree with `lg_access_enable(1)` and read it with `lg_access_nodes()` after `lg_end_frame()`. Use `lg_access_do()` to queue an action for the next frame and `lg_access_select_text()` to select a range by character offset.
 - **Seeing and moving**: `lg_style_high_contrast(dark)` is black and white with a strong accent and thick edges; `lg_set_reduced_motion(1)` turns off easing, fading and unrolling.
 
 ## Make it yours
@@ -441,7 +461,17 @@ cc -std=c99 -Wall -Wextra -pedantic -Werror -fsanitize=address,undefined headles
 ./headless out
 ```
 
-The test prints `all checks passed` on success. Add `-DLOGUIA_TEST_LUA` and link Lua 5.4 to test scripts as well. CI exercises bidirectional editing with DejaVu Sans, checks the output of the GPU backends, and runs the native Cocoa and Windows accessibility tests. The Metal pixel check needs a Metal device. On a host without one, CI still builds the integration.
+The test prints `all checks passed` on success. To test Lua and bidirectional editing from the same directory, build the headless test with the corresponding module enabled. Change the font path if DejaVu Sans is installed elsewhere.
+
+```sh
+cc -std=c99 -DLOGUIA_TEST_LUA $(pkg-config --cflags lua5.4) headless.c -o headless_lua $(pkg-config --libs lua5.4)
+./headless_lua out
+
+cc -std=c99 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $(pkg-config --libs harfbuzz fribidi)
+./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+```
+
+The platform jobs also check offscreen drawing and native accessibility. The drawing tests cover OpenGL and Vulkan on Linux, Metal on macOS, and Direct3D 11 and 12 with WARP on Windows. The Metal test builds on macOS and runs its pixel checks when a Metal device is available. The [CI workflow](.github/workflows/ci.yml) has the build and run commands for each platform.
 
 While editing, you can include `src/loguia.h` to compile the source files directly. The generated header labels each section with its source path.
 
