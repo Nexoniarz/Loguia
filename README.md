@@ -14,7 +14,7 @@ Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before incl
 
 With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
 
-[First window](#a-whole-program) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
+[First window](#a-whole-program) · [API reference](DOCS.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
 
 ## Where it fits
 
