@@ -198,18 +198,21 @@ static int lg__type(char *buf, int cap, const char *text, int n) {
 /* Undo: before a change the whole text is put aside, and Ctrl+Z brings it back. Only the field
    that is being edited has a history. */
 static void lg__snap_clear(lg__snap *s, int *n) { while (*n > 0) LOGUIA_FREE(s[--*n].text); }
-static void lg__snap_push(lg__snap *s, int *n, const char *buf) {
+static int lg__snap_push(lg__snap *s, int *n, const char *buf) {     /* 0: out of memory, nothing kept */
     size_t len = strlen(buf);
+    char *text = (char *)LOGUIA_MALLOC(len + 1);
+    if (!text) return 0;
     if (*n == LOGUIA_UNDO_LEVELS) {         /* full: the oldest one goes */
         LOGUIA_FREE(s[0].text);
         memmove(s, s + 1, (LOGUIA_UNDO_LEVELS - 1) * sizeof *s);
         --*n;
     }
-    s[*n].text = (char *)LOGUIA_MALLOC(len + 1);
-    memcpy(s[*n].text, buf, len + 1);
+    s[*n].text = text;
+    memcpy(text, buf, len + 1);
     s[*n].caret = lg__c.caret; s[*n].sel = lg__c.sel;
     s[*n].trailing = lg__c.edit_trailing; s[*n].sel_trailing = lg__c.edit_sel_trailing;
     ++*n;
+    return 1;
 }
 static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
     lg__snap *t = &s[--*n];
@@ -336,7 +339,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
                 (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
             if (secret) kind = 0;           /* no copies of a password in the history */
-            if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) { lg__snap_push(c->undo, &c->nundo, buf); pushed = 1; }
+            if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
         }
         for (i = 0; i < c->nchars && !fixed; i++) {
             char u[4];

@@ -642,7 +642,11 @@ static const char *lg__wl_get_clip(void *user) {
         ssize_t got;
         fd.fd = fds[0]; fd.events = POLLIN;
         if (poll(&fd, 1, 500) <= 0) break;
-        if (n + 4096 > cap) { cap = cap * 2 + 8192; text = (char *)LOGUIA_REALLOC(text, cap); }
+        if (n + 4096 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(text, cap * 2 + 8192);
+            if (!more) break;
+            text = more; cap = cap * 2 + 8192;
+        }
         got = read(fds[0], text + n, 4096);
         if (got <= 0) break;
         n += (size_t)got;
@@ -650,7 +654,7 @@ static const char *lg__wl_get_clip(void *user) {
     close(fds[0]);
     lg__w_keep(text ? text : "", n);
     LOGUIA_FREE(text);
-    return lg__w.clip;
+    return lg__w.clip ? lg__w.clip : "";
 }
 
 static void lg__wl_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {

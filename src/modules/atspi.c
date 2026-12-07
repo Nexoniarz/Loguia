@@ -156,7 +156,7 @@ static double lg__dr_d(lg__dr *r) {
 static const char *lg__dr_s(lg__dr *r) {        /* strings arrive with their zero: they are used where they are */
     unsigned int n = lg__dr_u(r);
     const char *s;
-    if (r->bad || n > (unsigned int)(r->n - r->at - 1) || r->p[r->at + n]) { r->bad = 1; return ""; }
+    if (r->bad || r->at >= r->n || n > (unsigned int)(r->n - r->at - 1) || r->p[r->at + n]) { r->bad = 1; return ""; }
     s = (const char *)r->p + r->at;
     r->at += (int)n + 1;
     return s;

@@ -44,7 +44,7 @@ static int lg__begin_popup(unsigned int id) {
     lg__box *b;
     int owner = c->ax_popup_owner;
     c->ax_popup_owner = -1;
-    if (d >= c->npopups || c->popups[d] != id) return 0;
+    if (!lg__popup_is_open(id)) return 0;
     if (!lg__box_slot(id)) return 0;
     c->popup_seen[d] = c->frame;
     /* as tall as the room below where it opens (a menu under a toolbar), and at least 60% of the screen */

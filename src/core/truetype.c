@@ -36,11 +36,13 @@ typedef struct lg__tt {
 #endif
 } lg__tt;
 
-static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return at + 2 <= (unsigned int)f->size ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
-static unsigned int lg__t32(const lg__tt *f, unsigned int at) { return at + 4 <= (unsigned int)f->size ? lg__t16(f, at) << 16 | lg__t16(f, at + 2) : 0; }
+static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return f->size >= 2 && at <= (unsigned int)f->size - 2 ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
+static unsigned int lg__t32(const lg__tt *f, unsigned int at) { return f->size >= 4 && at <= (unsigned int)f->size - 4 ? lg__t16(f, at) << 16 | lg__t16(f, at + 2) : 0; }
 static int lg__ts16(const lg__tt *f, unsigned int at) { return (int)(short)lg__t16(f, at); }
 static unsigned int lg__tt_table(const lg__tt *f, unsigned int font, const char *tag, unsigned int *len) {
-    unsigned int count = lg__t16(f, font + 4), i;
+    unsigned int count, i;
+    if (font > (unsigned int)f->size - 12) return 0;    /* so that the sums below cannot wrap round */
+    count = lg__t16(f, font + 4);
     for (i = 0; i < count; i++) {
         unsigned int rec = font + 12 + 16 * i, at, n;
         if (rec + 16 > (unsigned int)f->size) break;
@@ -221,7 +223,7 @@ static lg__rd lg__cff_index(lg__rd *r, int ver) {      /* an INDEX at r's place;
     int start = r->at, count = (int)lg__rdn(r, ver == 2 ? 4 : 2), size, last;
     if (count <= 0) return lg__rd_part(r, start, r->at - start);
     size = lg__rd8(r);
-    if (size < 1 || size > 4) { r->at = r->n; return lg__rd_make(r->p, 0); }
+    if (size < 1 || size > 4 || count > r->n / size) { r->at = r->n; return lg__rd_make(r->p, 0); }
     r->at += size * count;
     last = (int)lg__rdn(r, size);
     r->at += last - 1;
@@ -232,7 +234,7 @@ static lg__rd lg__cff_get(lg__rd idx, int ver, int i) {
     int cs = ver == 2 ? 4 : 2, count, size, a, b;
     idx.at = 0;
     count = (int)lg__rdn(&idx, cs); size = lg__rd8(&idx);
-    if (i < 0 || i >= count || size < 1 || size > 4) return lg__rd_make(idx.p, 0);
+    if (i < 0 || i >= count || size < 1 || size > 4 || count >= idx.n / size) return lg__rd_make(idx.p, 0);
     idx.at = cs + 1 + i * size;
     a = (int)lg__rdn(&idx, size); b = (int)lg__rdn(&idx, size);
     return lg__rd_part(&idx, cs + (count + 1) * size + a, b - a);
@@ -602,6 +604,7 @@ LGDEF lg_font *lg_font_load(const void *data, int size, float pixels) {
     lg__tt *f;
     if (!d || size < 12 || !(pixels > 0)) return 0;
     f = (lg__tt *)LOGUIA_MALLOC(sizeof *f);
+    if (!f) return 0;
     memset(f, 0, sizeof *f);
     f->data = d; f->size = size;
     if (memcmp(d, "ttcf", 4) == 0) font = lg__t32(f, 12);       /* a collection: its first font */

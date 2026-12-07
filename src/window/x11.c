@@ -204,7 +204,7 @@ static void lg__x_dnd_enter(XClientMessageEvent *m) {
         lg__x.dnd.natoms++;
     }
     lg_input_drag_enter(names, lg__x.dnd.natoms);
-    for (k = 0; k < lg__x.dnd.natoms; k++) if (names[k] != (const char *)"text/plain" && owned[k]) XFree(owned[k]);
+    for (k = 0; k < lg__x.dnd.natoms; k++) if (owned[k]) XFree(owned[k]);
     if (data) XFree(data);
 }
 static Atom lg__x_dnd_atom_of(const char *name) {
@@ -477,7 +477,7 @@ static const char *lg__x_get_clip(void *user) {
             if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 20, True, AnyPropertyType, &type, &format, &n, &left, &data) != Success || !data) return "";
             if (format == 8) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
             XFree(data);
-            return lg__w.clip;
+            return lg__w.clip ? lg__w.clip : "";
         }
         fd.fd = ConnectionNumber(lg__x.dpy); fd.events = POLLIN;
         poll(&fd, 1, 10);

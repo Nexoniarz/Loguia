@@ -141,8 +141,8 @@ typedef struct {
     int edit_menu_flags;            /* 1: the field is read-only, 2: it holds a password */
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
-    const char *edit_hint;
-    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */          /* lg_input_text_hint's hint, while its field is being made */
+    const char *edit_hint;          /* lg_input_text_hint's hint, while its field is being made */
+    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */
     lg__rect overlay;               /* around the popups and tooltips of this frame */
     int has_overlay;
 

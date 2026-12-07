@@ -587,6 +587,10 @@ static void fonts(const char *dir, int count, char **paths) {
         CHECK(lg_get_font()->source == 0);                               /* freeing it went back to the built-in font */
     }
     CHECK(lg_font_load("not a font at all", 17, 15) == 0);
+    {   /* a collection whose font offset would wrap round when added to */
+        static const unsigned char wrap[64] = {'t', 't', 'c', 'f', 0, 1, 0, 0, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFB};
+        CHECK(lg_font_load(wrap, (int)sizeof wrap, 15) == 0);
+    }
     lg_set_font(&builtin);
     frame();
 }
@@ -849,6 +853,19 @@ static void lua_sandbox(const char *dir) {
         const char loop[] = "while true do pcall(function() while true do end end) end";
         CHECK(!lg_lua_run(L, loop, sizeof loop - 1, "=protected loop", error, sizeof error));
         CHECK(strstr(error, "took too long") != 0);
+    }
+    {   /* nor does an xpcall handler that never returns: Lua runs no hooks inside a hook's own error */
+        const char *loops[] = {"xpcall(function() while true do end end, function() while true do end end)",
+                               "xpcall(error, function() while true do end end)"};
+        int k;
+        for (k = 0; k < 2; k++) {
+            CHECK(!lg_lua_run(L, loops[k], strlen(loops[k]), "=handler", error, sizeof error));
+            CHECK(strstr(error, "took too long") != 0);
+        }
+        {
+            const char *normal = "local ok, e = xpcall(error, function(m) return 'saw ' .. m end, 'x') assert(not ok and e == 'saw x')";
+            CHECK(lg_lua_run(L, normal, strlen(normal), "=handled", error, sizeof error));
+        }
     }
     CHECK(!lg_lua_run(L, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end", strlen("local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end"), "=memory", error, sizeof error));
     CHECK(lg_lua_run(L, "ok = 1", strlen("ok = 1"), "=after", error, sizeof error));

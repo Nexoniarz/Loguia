@@ -56,3 +56,7 @@ static int *lg__state(unsigned int id, int initial) {
     memset(lg__c.st_key, 0, sizeof lg__c.st_key);       /* full: forget everything and start again */
     return lg__state(id, initial);
 }
+/* is the popup `id` the one open at the depth being built now? */
+static int lg__popup_is_open(unsigned int id) {
+    return lg__c.npopups > lg__c.pdepth && lg__c.popups[lg__c.pdepth] == id;
+}

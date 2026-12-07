@@ -223,7 +223,7 @@ static int lg__l_popup(lua_State *L) {
     luaL_checktype(L, 2, LUA_TFUNCTION);
     lg__lua_ui(L, 1);
     id = lg__id(name);
-    if (lg__c.pdepth >= lg__c.npopups || lg__c.popups[lg__c.pdepth] != id) return 0;
+    if (!lg__popup_is_open(id)) return 0;
     lg__lua_box(L, id);
     lua_pushvalue(L, 2);
     if (!lg_begin_popup(name)) return 0;
@@ -386,6 +386,23 @@ static void lg__lua_protect_global(lua_State *L, const char *name) {
     lua_setglobal(L, name);
 }
 
+/* Lua runs no hooks while a hook's own error is being handled, so an xpcall message
+   handler could loop for ever there. Once the budget is gone it is not called. */
+static int lg__l_handler(lua_State *L) {
+    if (lg__lua_x(L)->steps == 0) return 1;     /* the error, unchanged */
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, 1);
+    return 1;
+}
+static int lg__l_xpcall(lua_State *L) {
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_pushvalue(L, 2);
+    lua_pushcclosure(L, lg__l_handler, 1);
+    lua_replace(L, 2);
+    return lg__l_protected(L);
+}
+
 static int lg__lua_setup(lua_State *L) {
     static const luaL_Reg draw[] = {
         {"rect", lg__l_rect}, {"rounded", lg__l_rounded}, {"outline", lg__l_outline},
@@ -414,7 +431,9 @@ static int lg__lua_setup(lua_State *L) {
     lua_setfield(L, -2, "dump");
     lua_pop(L, 1);
     lg__lua_protect_global(L, "pcall");
-    lg__lua_protect_global(L, "xpcall");
+    lua_getglobal(L, "xpcall");
+    lua_pushcclosure(L, lg__l_xpcall, 1);
+    lua_setglobal(L, "xpcall");
     luaL_newlib(L, draw);
     if (lg__lua_x(L)->app) {
         luaL_setfuncs(L, lg__lua_app_functions, 0);

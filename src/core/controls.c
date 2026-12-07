@@ -62,17 +62,13 @@ LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step)
         }
     } else if (lg__widget(id, number, &hov, NULL)) {
         /* Print the exact integer, including values that a float cannot represent. */
-        n = *value < 0;
-        if (n) c->num[0] = '-';
-        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, c->num + n);
+        n = lg__itoa_signed(*value, c->num);
         c->num_id = c->focus = id; c->num_frame = c->frame;
         c->focus_seen = c->focus_keep = 1; c->caret = n; c->sel = 0; c->edit_multi = 0; c->edit_scroll = 0;
     }
     if (!typing) {
         lg__fillr(number, lg__col(LG_COL_FRAME));
-        n = *value < 0;
-        if (n) text[0] = '-';
-        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, text + n);
+        n = lg__itoa_signed(*value, text);
         lg__push_clip(number);
         lg__text(number.x + (number.w - lg__text_w(text, text + n)) / 2, r.y + s->padding_y, text, text + n, lg__col(LG_COL_TEXT));
         lg__pop_clip();

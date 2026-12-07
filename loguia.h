@@ -2019,8 +2019,8 @@ typedef struct {
     int edit_menu_flags;            /* 1: the field is read-only, 2: it holds a password */
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
-    const char *edit_hint;
-    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */          /* lg_input_text_hint's hint, while its field is being made */
+    const char *edit_hint;          /* lg_input_text_hint's hint, while its field is being made */
+    unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */
     lg__rect overlay;               /* around the popups and tooltips of this frame */
     int has_overlay;
 
@@ -2165,6 +2165,10 @@ static int *lg__state(unsigned int id, int initial) {
     }
     memset(lg__c.st_key, 0, sizeof lg__c.st_key);       /* full: forget everything and start again */
     return lg__state(id, initial);
+}
+/* is the popup `id` the one open at the depth being built now? */
+static int lg__popup_is_open(unsigned int id) {
+    return lg__c.npopups > lg__c.pdepth && lg__c.popups[lg__c.pdepth] == id;
 }
 /* -------- src/core/style.c */
 /* ---------------------------------------------------------------- style */
@@ -2345,11 +2349,13 @@ typedef struct lg__tt {
 #endif
 } lg__tt;
 
-static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return at + 2 <= (unsigned int)f->size ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
-static unsigned int lg__t32(const lg__tt *f, unsigned int at) { return at + 4 <= (unsigned int)f->size ? lg__t16(f, at) << 16 | lg__t16(f, at + 2) : 0; }
+static unsigned int lg__t16(const lg__tt *f, unsigned int at) { return f->size >= 2 && at <= (unsigned int)f->size - 2 ? (unsigned int)(f->data[at] << 8 | f->data[at + 1]) : 0; }
+static unsigned int lg__t32(const lg__tt *f, unsigned int at) { return f->size >= 4 && at <= (unsigned int)f->size - 4 ? lg__t16(f, at) << 16 | lg__t16(f, at + 2) : 0; }
 static int lg__ts16(const lg__tt *f, unsigned int at) { return (int)(short)lg__t16(f, at); }
 static unsigned int lg__tt_table(const lg__tt *f, unsigned int font, const char *tag, unsigned int *len) {
-    unsigned int count = lg__t16(f, font + 4), i;
+    unsigned int count, i;
+    if (font > (unsigned int)f->size - 12) return 0;    /* so that the sums below cannot wrap round */
+    count = lg__t16(f, font + 4);
     for (i = 0; i < count; i++) {
         unsigned int rec = font + 12 + 16 * i, at, n;
         if (rec + 16 > (unsigned int)f->size) break;
@@ -2530,7 +2536,7 @@ static lg__rd lg__cff_index(lg__rd *r, int ver) {      /* an INDEX at r's place;
     int start = r->at, count = (int)lg__rdn(r, ver == 2 ? 4 : 2), size, last;
     if (count <= 0) return lg__rd_part(r, start, r->at - start);
     size = lg__rd8(r);
-    if (size < 1 || size > 4) { r->at = r->n; return lg__rd_make(r->p, 0); }
+    if (size < 1 || size > 4 || count > r->n / size) { r->at = r->n; return lg__rd_make(r->p, 0); }
     r->at += size * count;
     last = (int)lg__rdn(r, size);
     r->at += last - 1;
@@ -2541,7 +2547,7 @@ static lg__rd lg__cff_get(lg__rd idx, int ver, int i) {
     int cs = ver == 2 ? 4 : 2, count, size, a, b;
     idx.at = 0;
     count = (int)lg__rdn(&idx, cs); size = lg__rd8(&idx);
-    if (i < 0 || i >= count || size < 1 || size > 4) return lg__rd_make(idx.p, 0);
+    if (i < 0 || i >= count || size < 1 || size > 4 || count >= idx.n / size) return lg__rd_make(idx.p, 0);
     idx.at = cs + 1 + i * size;
     a = (int)lg__rdn(&idx, size); b = (int)lg__rdn(&idx, size);
     return lg__rd_part(&idx, cs + (count + 1) * size + a, b - a);
@@ -2911,6 +2917,7 @@ LGDEF lg_font *lg_font_load(const void *data, int size, float pixels) {
     lg__tt *f;
     if (!d || size < 12 || !(pixels > 0)) return 0;
     f = (lg__tt *)LOGUIA_MALLOC(sizeof *f);
+    if (!f) return 0;
     memset(f, 0, sizeof *f);
     f->data = d; f->size = size;
     if (memcmp(d, "ttcf", 4) == 0) font = lg__t32(f, 12);       /* a collection: its first font */
@@ -3565,7 +3572,6 @@ LGDEF int lg_wants_frame(void) { return lg__c.again; }
 LGDEF double lg_time(void) { return lg__c.time; }
 LGDEF void lg_request_frame(void) { lg__c.again = 1; }
 
-static float lg__anim_key(unsigned int key, float target, float seconds);
 LGDEF float lg_anim(const char *id, float target, float seconds) {
     return lg__anim_key(lg__hash("#anim", 5, lg__id(id)), target, seconds);
 }
@@ -4000,7 +4006,8 @@ LGDEF void lg_input_key(int key, int down) {
     if (down && lg__c.key_down[LG_KEY_SHIFT]) lg__c.key_shift[key] = 1;
 }
 LGDEF void lg_input_char(unsigned int cp) {
-    if (cp >= 32 && cp != 127 && lg__c.nchars < 32) lg__c.chars[lg__c.nchars++] = cp;
+    if (cp < 32 || cp == 127 || (cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) return;   /* not a character to type */
+    if (lg__c.nchars < 32) lg__c.chars[lg__c.nchars++] = cp;
 }
 LGDEF void lg_input_compose(const char *text, int caret) {
     lg__ctx *c = &lg__c;
@@ -5085,7 +5092,7 @@ static int lg__begin_popup(unsigned int id) {
     lg__box *b;
     int owner = c->ax_popup_owner;
     c->ax_popup_owner = -1;
-    if (d >= c->npopups || c->popups[d] != id) return 0;
+    if (!lg__popup_is_open(id)) return 0;
     if (!lg__box_slot(id)) return 0;
     c->popup_seen[d] = c->frame;
     /* as tall as the room below where it opens (a menu under a toolbar), and at least 60% of the screen */
@@ -5459,6 +5466,11 @@ static int lg__itoa(unsigned int v, char *out) {
     out[len] = 0;
     return len;
 }
+static int lg__itoa_signed(int v, char *out) {
+    int n = v < 0;
+    if (n) out[0] = '-';
+    return n + lg__itoa(v < 0 ? 0u - (unsigned int)v : (unsigned int)v, out + n);
+}
 static int lg__ftoa(float v, int decimals, char *out) {
     unsigned int scale = 1, whole, i;
     double a = v < 0 ? -(double)v : (double)v;
@@ -5703,7 +5715,7 @@ LGDEF int lg_begin_menu(const char *label) {
     const char *e = lg__label_end(label);
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
     float tw = lg__text_w(label, e);
-    int hov, clicked, open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    int hov, clicked, open = lg__popup_is_open(pid);
     lg__rect r;
     LOGUIA_ASSERT(c->box && "menus go into a menu bar or a popup");
     if (c->in_bar && !c->box->is_popup) {           /* in the bar: a word that opens the menu under it */
@@ -5720,9 +5732,9 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__ring(r);
         /* a press opens it (a press on an open one has just closed it); with a menu open, moving over the next word is enough */
         if (lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 1, 0)) {
-            if (c->npopups > c->pdepth && c->popups[c->pdepth] == pid) c->menu_pid = pid;
+            if (lg__popup_is_open(pid)) c->menu_pid = pid;
         } else if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
-                   (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
+                   (hov && !open && lg__popup_is_open(c->menu_pid))) {
             lg__open_popup(pid, r.x, r.y + r.h + 1, 0);
             c->menu_pid = pid;
         }
@@ -5734,7 +5746,7 @@ LGDEF int lg_begin_menu(const char *label) {
         if (!lg__ax_expand_popup(id, pid, open, r.x + r.w + 2, r.y - s->padding_y - 2, 0) &&
             (hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
-    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    open = lg__popup_is_open(pid);
     c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     return lg__begin_popup(pid);
@@ -5820,7 +5832,7 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg_style *s = &c->style;
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
     lg__rect r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y);
-    int hov, open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid, pressed;
+    int hov, open = lg__popup_is_open(pid), pressed;
     lg__widget(id, r, &hov, 0);
     pressed = c->item_pressed || c->item_key;
     if (!lg__paint(LG_PART_COMBO, r, lg__hot(id, hov || open), 0, c->nav_show && c->nav_id == id, 0, open ? 1.0f : 0.0f, 0)) {
@@ -5836,7 +5848,7 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     /* a press on the field of an open list has just closed it (a click outside the popup): leave it closed */
     if (!lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 2, r.w) &&
         pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
-    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    open = lg__popup_is_open(pid);
     c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     lg__ax_set_text(c->ax_popup_owner, 2, preview, 0);
@@ -6630,18 +6642,21 @@ static int lg__type(char *buf, int cap, const char *text, int n) {
 /* Undo: before a change the whole text is put aside, and Ctrl+Z brings it back. Only the field
    that is being edited has a history. */
 static void lg__snap_clear(lg__snap *s, int *n) { while (*n > 0) LOGUIA_FREE(s[--*n].text); }
-static void lg__snap_push(lg__snap *s, int *n, const char *buf) {
+static int lg__snap_push(lg__snap *s, int *n, const char *buf) {     /* 0: out of memory, nothing kept */
     size_t len = strlen(buf);
+    char *text = (char *)LOGUIA_MALLOC(len + 1);
+    if (!text) return 0;
     if (*n == LOGUIA_UNDO_LEVELS) {         /* full: the oldest one goes */
         LOGUIA_FREE(s[0].text);
         memmove(s, s + 1, (LOGUIA_UNDO_LEVELS - 1) * sizeof *s);
         --*n;
     }
-    s[*n].text = (char *)LOGUIA_MALLOC(len + 1);
-    memcpy(s[*n].text, buf, len + 1);
+    s[*n].text = text;
+    memcpy(text, buf, len + 1);
     s[*n].caret = lg__c.caret; s[*n].sel = lg__c.sel;
     s[*n].trailing = lg__c.edit_trailing; s[*n].sel_trailing = lg__c.edit_sel_trailing;
     ++*n;
+    return 1;
 }
 static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
     lg__snap *t = &s[--*n];
@@ -6768,7 +6783,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
                 (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
             if (secret) kind = 0;           /* no copies of a password in the history */
-            if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) { lg__snap_push(c->undo, &c->nundo, buf); pushed = 1; }
+            if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
         }
         for (i = 0; i < c->nchars && !fixed; i++) {
             char u[4];
@@ -7101,17 +7116,13 @@ LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step)
         }
     } else if (lg__widget(id, number, &hov, NULL)) {
         /* Print the exact integer, including values that a float cannot represent. */
-        n = *value < 0;
-        if (n) c->num[0] = '-';
-        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, c->num + n);
+        n = lg__itoa_signed(*value, c->num);
         c->num_id = c->focus = id; c->num_frame = c->frame;
         c->focus_seen = c->focus_keep = 1; c->caret = n; c->sel = 0; c->edit_multi = 0; c->edit_scroll = 0;
     }
     if (!typing) {
         lg__fillr(number, lg__col(LG_COL_FRAME));
-        n = *value < 0;
-        if (n) text[0] = '-';
-        n += lg__itoa(*value < 0 ? 0u - (unsigned int)*value : (unsigned int)*value, text + n);
+        n = lg__itoa_signed(*value, text);
         lg__push_clip(number);
         lg__text(number.x + (number.w - lg__text_w(text, text + n)) / 2, r.y + s->padding_y, text, text + n, lg__col(LG_COL_TEXT));
         lg__pop_clip();
@@ -9604,7 +9615,7 @@ static double lg__dr_d(lg__dr *r) {
 static const char *lg__dr_s(lg__dr *r) {        /* strings arrive with their zero: they are used where they are */
     unsigned int n = lg__dr_u(r);
     const char *s;
-    if (r->bad || n > (unsigned int)(r->n - r->at - 1) || r->p[r->at + n]) { r->bad = 1; return ""; }
+    if (r->bad || r->at >= r->n || n > (unsigned int)(r->n - r->at - 1) || r->p[r->at + n]) { r->bad = 1; return ""; }
     s = (const char *)r->p + r->at;
     r->at += (int)n + 1;
     return s;
@@ -14803,10 +14814,12 @@ static void lg__window_close(void) {
 #include <time.h>
 
 static void lg__w_keep(const char *text, size_t n) {
-    LOGUIA_FREE(lg__w.clip);
-    lg__w.clip = (char *)LOGUIA_MALLOC(n + 1);
-    memcpy(lg__w.clip, text, n);
-    lg__w.clip[n] = 0;
+    char *copy = (char *)LOGUIA_MALLOC(n + 1);
+    if (!copy) return;                  /* keep what was there */
+    memcpy(copy, text, n);
+    copy[n] = 0;
+    LOGUIA_FREE(lg__w.clip);            /* after the copy: text may be the old clip itself */
+    lg__w.clip = copy;
 }
 #ifdef LOGUIA_WAYLAND
 /* -------- src/window/wayland.c */
@@ -15454,7 +15467,11 @@ static const char *lg__wl_get_clip(void *user) {
         ssize_t got;
         fd.fd = fds[0]; fd.events = POLLIN;
         if (poll(&fd, 1, 500) <= 0) break;
-        if (n + 4096 > cap) { cap = cap * 2 + 8192; text = (char *)LOGUIA_REALLOC(text, cap); }
+        if (n + 4096 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(text, cap * 2 + 8192);
+            if (!more) break;
+            text = more; cap = cap * 2 + 8192;
+        }
         got = read(fds[0], text + n, 4096);
         if (got <= 0) break;
         n += (size_t)got;
@@ -15462,7 +15479,7 @@ static const char *lg__wl_get_clip(void *user) {
     close(fds[0]);
     lg__w_keep(text ? text : "", n);
     LOGUIA_FREE(text);
-    return lg__w.clip;
+    return lg__w.clip ? lg__w.clip : "";
 }
 
 static void lg__wl_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
@@ -15855,7 +15872,7 @@ static void lg__x_dnd_enter(XClientMessageEvent *m) {
         lg__x.dnd.natoms++;
     }
     lg_input_drag_enter(names, lg__x.dnd.natoms);
-    for (k = 0; k < lg__x.dnd.natoms; k++) if (names[k] != (const char *)"text/plain" && owned[k]) XFree(owned[k]);
+    for (k = 0; k < lg__x.dnd.natoms; k++) if (owned[k]) XFree(owned[k]);
     if (data) XFree(data);
 }
 static Atom lg__x_dnd_atom_of(const char *name) {
@@ -16128,7 +16145,7 @@ static const char *lg__x_get_clip(void *user) {
             if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 20, True, AnyPropertyType, &type, &format, &n, &left, &data) != Success || !data) return "";
             if (format == 8) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
             XFree(data);
-            return lg__w.clip;
+            return lg__w.clip ? lg__w.clip : "";
         }
         fd.fd = ConnectionNumber(lg__x.dpy); fd.events = POLLIN;
         poll(&fd, 1, 10);
@@ -16563,7 +16580,7 @@ static int lg__l_popup(lua_State *L) {
     luaL_checktype(L, 2, LUA_TFUNCTION);
     lg__lua_ui(L, 1);
     id = lg__id(name);
-    if (lg__c.pdepth >= lg__c.npopups || lg__c.popups[lg__c.pdepth] != id) return 0;
+    if (!lg__popup_is_open(id)) return 0;
     lg__lua_box(L, id);
     lua_pushvalue(L, 2);
     if (!lg_begin_popup(name)) return 0;
@@ -16726,6 +16743,23 @@ static void lg__lua_protect_global(lua_State *L, const char *name) {
     lua_setglobal(L, name);
 }
 
+/* Lua runs no hooks while a hook's own error is being handled, so an xpcall message
+   handler could loop for ever there. Once the budget is gone it is not called. */
+static int lg__l_handler(lua_State *L) {
+    if (lg__lua_x(L)->steps == 0) return 1;     /* the error, unchanged */
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, 1);
+    return 1;
+}
+static int lg__l_xpcall(lua_State *L) {
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_pushvalue(L, 2);
+    lua_pushcclosure(L, lg__l_handler, 1);
+    lua_replace(L, 2);
+    return lg__l_protected(L);
+}
+
 static int lg__lua_setup(lua_State *L) {
     static const luaL_Reg draw[] = {
         {"rect", lg__l_rect}, {"rounded", lg__l_rounded}, {"outline", lg__l_outline},
@@ -16754,7 +16788,9 @@ static int lg__lua_setup(lua_State *L) {
     lua_setfield(L, -2, "dump");
     lua_pop(L, 1);
     lg__lua_protect_global(L, "pcall");
-    lg__lua_protect_global(L, "xpcall");
+    lua_getglobal(L, "xpcall");
+    lua_pushcclosure(L, lg__l_xpcall, 1);
+    lua_setglobal(L, "xpcall");
     luaL_newlib(L, draw);
     if (lg__lua_x(L)->app) {
         luaL_setfuncs(L, lg__lua_app_functions, 0);

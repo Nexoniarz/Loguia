@@ -389,7 +389,7 @@ Use `loguia.h` for Lua too. Define `LOGUIA_LUA` next to `LOGUIA_IMPLEMENTATION`,
 #include "loguia.h"
 ```
 
-Use `lg_lua_open(bytes)` for a script that paints a theme, or `lg_lua_open_app(bytes)` for a script that builds and runs an interface. `lg_lua_run` loads the source. Both kinds of script have a memory limit and an instruction budget, and run in a sandbox.
+Use `lg_lua_open(bytes)` for a script that paints a theme, or `lg_lua_open_app(bytes)` for a script that builds and runs an interface. `lg_lua_run` loads the source. Both kinds of script have a memory limit and an instruction budget, and run in a sandbox. The budget counts Lua instructions, not time: one call into a library function, such as a badly backtracking `string.find` or `string.rep` of an empty string a huge number of times, can still stall the host. Do not rely on it to run hostile scripts.
 
 An application defines a global `frame(width, height, dt)`. Lua locals and tables live across frames, so use them to hold application state.
 
@@ -472,6 +472,8 @@ cc -std=c99 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headle
 ```
 
 The platform jobs also check offscreen drawing and native accessibility. The drawing tests cover OpenGL and Vulkan on Linux, Metal on macOS, and Direct3D 11 and 12 with WARP on Windows. The Metal test builds on macOS and runs its pixel checks when a Metal device is available. The [CI workflow](.github/workflows/ci.yml) has the build and run commands for each platform.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how the parts fit together.
 
 While editing, you can include `src/loguia.h` to compile the source files directly. The generated header labels each section with its source path.
 

@@ -63,6 +63,11 @@ static int lg__itoa(unsigned int v, char *out) {
     out[len] = 0;
     return len;
 }
+static int lg__itoa_signed(int v, char *out) {
+    int n = v < 0;
+    if (n) out[0] = '-';
+    return n + lg__itoa(v < 0 ? 0u - (unsigned int)v : (unsigned int)v, out + n);
+}
 static int lg__ftoa(float v, int decimals, char *out) {
     unsigned int scale = 1, whole, i;
     double a = v < 0 ? -(double)v : (double)v;
@@ -307,7 +312,7 @@ LGDEF int lg_begin_menu(const char *label) {
     const char *e = lg__label_end(label);
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
     float tw = lg__text_w(label, e);
-    int hov, clicked, open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    int hov, clicked, open = lg__popup_is_open(pid);
     lg__rect r;
     LOGUIA_ASSERT(c->box && "menus go into a menu bar or a popup");
     if (c->in_bar && !c->box->is_popup) {           /* in the bar: a word that opens the menu under it */
@@ -324,9 +329,9 @@ LGDEF int lg_begin_menu(const char *label) {
         lg__ring(r);
         /* a press opens it (a press on an open one has just closed it); with a menu open, moving over the next word is enough */
         if (lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 1, 0)) {
-            if (c->npopups > c->pdepth && c->popups[c->pdepth] == pid) c->menu_pid = pid;
+            if (lg__popup_is_open(pid)) c->menu_pid = pid;
         } else if (((c->item_pressed || c->item_key) && !open && c->popup_closed != pid) ||
-                   (hov && !open && c->npopups > c->pdepth && c->popups[c->pdepth] == c->menu_pid)) {
+                   (hov && !open && lg__popup_is_open(c->menu_pid))) {
             lg__open_popup(pid, r.x, r.y + r.h + 1, 0);
             c->menu_pid = pid;
         }
@@ -338,7 +343,7 @@ LGDEF int lg_begin_menu(const char *label) {
         if (!lg__ax_expand_popup(id, pid, open, r.x + r.w + 2, r.y - s->padding_y - 2, 0) &&
             (hov || clicked) && !open) lg__open_popup(pid, r.x + r.w + 2, r.y - s->padding_y - 2, 0);
     }
-    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    open = lg__popup_is_open(pid);
     c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     return lg__begin_popup(pid);
@@ -424,7 +429,7 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg_style *s = &c->style;
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
     lg__rect r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y);
-    int hov, open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid, pressed;
+    int hov, open = lg__popup_is_open(pid), pressed;
     lg__widget(id, r, &hov, 0);
     pressed = c->item_pressed || c->item_key;
     if (!lg__paint(LG_PART_COMBO, r, lg__hot(id, hov || open), 0, c->nav_show && c->nav_id == id, 0, open ? 1.0f : 0.0f, 0)) {
@@ -440,7 +445,7 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     /* a press on the field of an open list has just closed it (a click outside the popup): leave it closed */
     if (!lg__ax_expand_popup(id, pid, open, r.x, r.y + r.h + 2, r.w) &&
         pressed && !open && c->popup_closed != pid) lg__open_popup(pid, r.x, r.y + r.h + 2, r.w);
-    open = c->npopups > c->pdepth && c->popups[c->pdepth] == pid;
+    open = lg__popup_is_open(pid);
     c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     lg__ax_set_text(c->ax_popup_owner, 2, preview, 0);

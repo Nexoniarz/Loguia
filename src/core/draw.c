@@ -463,7 +463,6 @@ LGDEF int lg_wants_frame(void) { return lg__c.again; }
 LGDEF double lg_time(void) { return lg__c.time; }
 LGDEF void lg_request_frame(void) { lg__c.again = 1; }
 
-static float lg__anim_key(unsigned int key, float target, float seconds);
 LGDEF float lg_anim(const char *id, float target, float seconds) {
     return lg__anim_key(lg__hash("#anim", 5, lg__id(id)), target, seconds);
 }
