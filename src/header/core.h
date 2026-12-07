@@ -171,7 +171,7 @@ LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at
                                      first, settling softly). It starts at target the first time the id is
                                      seen; while it moves, lg_wants_frame() is 1 so the host keeps drawing. */
-enum { LG_EASE_LINEAR, LG_EASE_IN, LG_EASE_OUT, LG_EASE_IN_OUT };
+enum { LG_EASE_LINEAR, LG_EASE_IN, LG_EASE_OUT, LG_EASE_IN_OUT, LG_EASE_SPRING };   /* SPRING overshoots, then settles */
 typedef struct lg_animation {
     double when;
     float start, target, duration;

@@ -1,4 +1,4 @@
-/* LOGUIA_RETAINED: nodes own their labels and values. Drawing visits the visible
+/* Retained mode: nodes own their labels and values. Drawing visits the visible
    branches and runs the same layout, input and painting code as immediate mode. */
 #include <float.h>
 #include <limits.h>
@@ -9,6 +9,7 @@ struct lg_retained {
     lg__node_list roots;
     uint64_t last_draw;
     int drawing, dirty;
+    char *source;               /* the .ui text it came from */
 };
 
 struct lg_node {
@@ -16,7 +17,7 @@ struct lg_node {
     lg_node *parent, *prev, *next;
     lg__node_list children;
     lg_node_desc desc;
-    char *text;
+    char *text, *name;          /* name: its id in the .ui file */
     float value;
     unsigned int id;
     uint64_t last_draw;
@@ -80,6 +81,7 @@ static void lg__node_free(lg_node *node) {
             next = node->next ? node->next : node->parent;
             LOGUIA_FREE((void *)node->desc.label);
             LOGUIA_FREE(node->text);
+            LOGUIA_FREE(node->name);
             LOGUIA_FREE(node);
         }
         node = next;
@@ -96,6 +98,7 @@ LGDEF void lg_retained_destroy(lg_retained *tree) {
     if (!tree || tree->drawing) return;
     if (tree->roots.first) lg_request_frame();
     lg__node_free(tree->roots.first);
+    LOGUIA_FREE(tree->source);
     LOGUIA_FREE(tree);
 }
 

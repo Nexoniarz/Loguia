@@ -484,12 +484,21 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
     }
     return value;
 }
+/* a damped spring from 0 to 1: past the target by about 9%, then back */
+static float lg__spring(float t) {
+    float e = 1 + 6 * t / 64;
+    int i;
+    if (t >= 1) return 1;
+    for (i = 0; i < 6; i++) e *= e;         /* close to e^(6t), without <math.h> */
+    return 1 - (lg__cos(8 * t) + 0.75f * lg__sin(8 * t)) / e;
+}
 LGDEF float lg_ease(float progress, int curve) {
     float t = lg__clamp(progress, 0, 1), a = 1 - t;
     switch (curve) {
     case LG_EASE_IN: return t * t * t;
     case LG_EASE_OUT: return 1 - a * a * a;
     case LG_EASE_IN_OUT: return t * t * (3 - 2 * t);
+    case LG_EASE_SPRING: return lg__spring(t);
     default: return t;
     }
 }
@@ -513,7 +522,8 @@ LGDEF float lg_animate(lg_animation *a, float target, float seconds, int curve) 
         a->duration = seconds;
         a->curve = curve;
     }
-    if (value != a->target) lg_request_frame();
+    /* a spring passes its target on the way: it is done when its time is up, not when it gets there */
+    if (value != a->target || (a->duration > 0 && now - a->when < a->duration)) lg_request_frame();
     return value;
 }
 LGDEF int lg_mouse_pressed(int button) { return button >= 0 && button < 3 && lg__c.mpressed[button]; }

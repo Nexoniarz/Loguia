@@ -42,7 +42,6 @@
                                     X11 only where that is not possible (LOGUIA_NO_X11 leaves X11 out)
        LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
-       LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
        LOGUIA_SHAPING   HarfBuzz and FriBidi for shaped labels and drawing
 
    ACCESSIBILITY
@@ -205,9 +204,8 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_ATSPI
 #include "modules/atspi.c"
 #endif
-#ifdef LOGUIA_RETAINED
 #include "modules/retained.c"
-#endif
+#include "modules/ui.c"
 #ifdef LOGUIA_WINDOW
 #include "window/common.c"
 #if defined(_WIN32)

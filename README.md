@@ -14,7 +14,7 @@ Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before incl
 
 With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
 
-[First window](#a-whole-program) · [API reference](DOCS.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Tests and source](#working-on-loguia)
+[First window](#a-whole-program) · [API reference](DOC.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Tests and source](#working-on-loguia)
 
 ## Where it fits
 
@@ -77,7 +77,6 @@ The C99 core turns mouse and keyboard input into a list of coloured triangles. D
 | `LOGUIA_D3D11` | [Drawing into a Direct3D 11 render target](#drawing-with-direct3d-11) |
 | `LOGUIA_D3D12` | [Drawing with a Direct3D 12 command list](#drawing-with-direct3d-12) |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
-| `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
 | `LOGUIA_SHAPING` | [Shaped and right-to-left text](#shaped-text) with HarfBuzz and FriBidi |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
 | `LOGUIA_SOFTWARE` | [Drawing into an RGBA pixel buffer](#drawing-in-software) |
@@ -346,7 +345,7 @@ cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no wind
 
 ## Retained mode
 
-Define `LOGUIA_RETAINED` alongside `LOGUIA_IMPLEMENTATION`. Create an `lg_retained` tree, add its nodes once, and call `lg_retained_draw` each frame. Windows, panels and disclosure nodes can have children. A tree with windows at its root draws between `lg_begin_frame` and `lg_end_frame`. A tree with widgets at its root draws inside an open window or panel, alongside regular Loguia calls.
+Retained mode needs no switch. Create an `lg_retained` tree, add its nodes once, and call `lg_retained_draw` each frame. Windows, panels and disclosure nodes can have children. A tree with windows at its root draws between `lg_begin_frame` and `lg_end_frame`. A tree with widgets at its root draws inside an open window or panel, alongside regular Loguia calls.
 
 ```c
 lg_retained *ui = lg_retained_create();

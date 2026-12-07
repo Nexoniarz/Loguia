@@ -1,6 +1,6 @@
 # How Loguia is put together
 
-For people changing Loguia. To *use* it, read [README.md](README.md) and [DOCS.md](DOCS.md).
+For people changing Loguia. To *use* it, read [README.md](README.md) and [DOC.md](DOC.md).
 
 ## Editing
 
@@ -38,7 +38,7 @@ with `lg__id(label)`. The retained module can then reuse the inner one.
 
 Follow `lg__button` in `core/widgets.c`. Then:
 
-- declare it in `src/header/core.h` and document it in `DOCS.md`;
+- declare it in `src/header/core.h` and document it in `DOC.md`;
 - add it to `modules/retained.c` if it should have it;
 - add checks to `examples/headless.c`.
 

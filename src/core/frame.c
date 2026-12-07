@@ -1,9 +1,7 @@
 /* ---------------------------------------------------------------- setup, input, frames */
 
-#ifdef LOGUIA_RETAINED
 #include <stdint.h>
 static uint64_t lg__frame_serial;       /* keeps counting if lg_init starts over */
-#endif
 
 LGDEF void lg_init(void) {
     lg_shutdown();
@@ -122,9 +120,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     int i;
     LOGUIA_ASSERT(c->font.pixels && "lg_init() or lg_set_font() first");
     c->frame_open = 1;
-#ifdef LOGUIA_RETAINED
     lg__frame_serial++;
-#endif
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;

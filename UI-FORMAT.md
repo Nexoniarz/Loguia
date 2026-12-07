@@ -1,6 +1,6 @@
 # Proposal: `.ui` (JSON) layout and `.css` style
 
-**Draft. Nothing here is implemented yet.**
+**In progress.** The `.ui` half works; the `.css` half is still a plan (see Status).
 
 ## The two files
 
@@ -62,12 +62,27 @@ What transitions cannot do: loops (a spinner, a pulse), several steps, or an ent
 something first appears. `@keyframes` would cover those and can be added without changing
 files written before.
 
-## To decide
+## Decided
 
-1. Are transitions enough for version 1?
-2. Layout: stacked rows plus `row` / `column` containers (what `lg_layout_*` does now), or
-   something closer to flexbox?
-3. Reload `.ui` and `.css` while the app runs? Handy for design work.
-4. Does immediate mode (`lg_button` in C) also obey the CSS, or only `.ui` trees?
+- Transitions first, including springs; `@keyframes` later if needed.
+- Layout is rows and columns.
+- Files reload while the app runs.
+- Only `.ui` trees follow the CSS at first.
 
-My picks: yes; rows and columns; yes; only `.ui` trees at first.
+## Status
+
+**Done:** the `.ui` loader, lookup by `id`, reloading, and spring easing (`LG_EASE_SPRING`).
+
+**Not yet:** everything about `.css`, and `row` / `column` containers.
+
+### `.ui` keys
+
+`type` (required): `window`, `panel`, `tree`, `label`, `wrapped_label`, `button`, `checkbox`,
+`slider`, `input`, `editor`, `selectable`, `progress`, `separator`.
+
+Optional: `id`, `class` (kept for CSS, unused so far), `label`, `text`, `value`, `rect`, `width`,
+`height`, `min`, `max`, `capacity`, `same_line`, `visible`, `children`. Unknown keys are errors.
+
+For CSS, `transition` will take `linear`, `ease-in`, `ease-out`, `ease-in-out`, `spring` and
+`linear(...)`. The last is a list of points that describes any curve you like, for any property:
+bounces, overshoots, steps, holds or your own easing. A spring is only one example.

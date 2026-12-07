@@ -36,7 +36,6 @@ Define these optional modules in the implementation file before including the he
 | `LOGUIA_D3D11`, `LOGUIA_D3D12` | Direct3D drawing on Windows. Use the corresponding SDK headers and the system shader compiler DLL. |
 | `LOGUIA_ATSPI` | AT-SPI on Linux and BSD. Enabled by default with the native window module on those platforms. |
 | `LOGUIA_SHAPING` | Shaped labels and bidirectional editing. Link HarfBuzz and FriBidi. |
-| `LOGUIA_RETAINED` | Persistent widget trees built on the immediate-mode API. |
 
 | Build setting | Effect |
 | --- | --- |
@@ -429,7 +428,7 @@ Use `LOGUIA_ATSPI` on Linux or BSD. After opening the bridge, check its file des
 
 ## Retained widget trees
 
-Enable `LOGUIA_RETAINED` to create a tree once and draw it each frame. Windows go at the root of their own tree. Widget roots can be drawn inside an immediate-mode window or panel. Draw once per frame per tree. Apply state changes between draws and read event bits from the most recent draw.
+Retained mode is always included. Use it to create a tree once and draw it each frame. Windows go at the root of their own tree. Widget roots can be drawn inside an immediate-mode window or panel. Draw once per frame per tree. Apply state changes between draws and read event bits from the most recent draw.
 
 | Signature | What it does |
 | --- | --- |
@@ -446,6 +445,17 @@ Enable `LOGUIA_RETAINED` to create a tree once and draw it each frame. Windows g
 | `int lg_node_set_value(lg_node *node, float value)` | Sets the node's value, constrained to that node's range. Returns 0 for unsupported nodes or invalid values. |
 | `int lg_node_events(const lg_node *node)` | Returns that node's `LG_NODE_ACTIVATED`, `LG_NODE_CHANGED` and `LG_NODE_SUBMITTED` bits from the most recent draw. |
 | `int lg_retained_draw(lg_retained *tree)` | Draws the tree inside the current frame. Returns 0 if the full tree could not be drawn within the layout or nesting limits. |
+
+### `.ui` files
+
+The format is described in [UI-FORMAT.md](UI-FORMAT.md).
+
+| Function | What it does |
+| --- | --- |
+| `lg_retained *lg_ui_load(const char *json, char *error, int error_size)` | Builds a tree from `.ui` text. Returns `NULL` on a mistake and writes the line and reason to `error`. |
+| `lg_retained *lg_ui_load_file(const char *path, char *error, int error_size)` | The same from a file. Needs stdio. |
+| `lg_node *lg_ui_find(const lg_retained *tree, const char *id)` | The node with that `id`, or `NULL`. |
+| `int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, int error_size)` | Reloads a changed file, keeping values and text of nodes with the same `id` and type. Returns 1 when `*tree` was replaced (old node pointers are then invalid), 0 when unchanged, -1 on failure, leaving the tree alone. `*tree` may start as `NULL`. Needs stdio. |
 
 ## Types and constants
 

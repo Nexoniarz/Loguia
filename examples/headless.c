@@ -6,7 +6,6 @@
  */
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
-#define LOGUIA_RETAINED
 #ifdef LOGUIA_TEST_SHAPING
 #define LOGUIA_SHAPING
 #endif
@@ -1042,6 +1041,59 @@ static void retained_custom(void *user) {
     lg_button("Immediate control");
 }
 
+static void ui_files(void) {
+    const char *good = "{\"version\":1,\"root\":[{\"type\":\"window\",\"id\":\"w\",\"label\":\"U\\u0069\",\"rect\":[10,10,300,200],"
+        "\"children\":[{\"type\":\"checkbox\",\"id\":\"sound\",\"label\":\"Sound\",\"value\":true},"
+        "{\"type\":\"slider\",\"id\":\"vol\",\"max\":1e2,\"value\":40},{\"type\":\"input\",\"id\":\"name\",\"text\":\"a\\nb\"}]}]}";
+    static const char *const bad[] = {
+        "", "[]", "{\"version\":2,\"root\":[]}", "{\"version\":1,\"root\":[{\"type\":\"nope\"}]}",
+        "{\"version\":1,\"root\":[{\"type\":\"label\",\"colour\":1}]}", "{\"version\":1,\"root\":[],}",
+        "{\"version\":1,\"root\":[{\"type\":\"label\",\"id\":\"a\"},{\"type\":\"label\",\"id\":\"a\"}]}",
+        "{\"version\":1,\"root\":[{\"type\":\"button\",\"value\":1}]}"
+    };
+    char error[128];
+    lg_retained *tree = lg_ui_load(good, error, sizeof error);
+    size_t n, i;
+    CHECK(tree != 0);
+    CHECK(lg_node_value(lg_ui_find(tree, "sound")) == 1 && lg_node_value(lg_ui_find(tree, "vol")) == 40);
+    CHECK(!strcmp(lg_node_text(lg_ui_find(tree, "name")), "a\nb"));
+    CHECK(!lg_ui_find(tree, "missing"));
+    lg_begin_frame(800, 600, 0.016f);
+    CHECK(lg_retained_draw(tree));
+    lg_end_frame();
+    lg_retained_destroy(tree);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!lg_ui_load(bad[i], error, sizeof error));
+        CHECK(i == 0 || !strncmp(error, "line ", 5));
+    }
+    for (n = 0; n < strlen(good); n++) {        /* cut off anywhere: refused, nothing read past the end */
+        char *part = (char *)malloc(n + 1);
+        memcpy(part, good, n); part[n] = 0;
+        CHECK(!lg_ui_load(part, error, sizeof error));
+        free(part);
+    }
+#ifndef LOGUIA_NO_STDIO
+    {
+        const char *path = "ui_test.tmp";
+        FILE *f = fopen(path, "wb");
+        fputs(good, f); fclose(f);
+        tree = 0;
+        CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 1);
+        CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 0);
+        lg_node_set_value(lg_ui_find(tree, "vol"), 75);
+        f = fopen(path, "wb"); fputs(good, f); fputs("\n", f); fclose(f);
+        CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 1);
+        CHECK(lg_node_value(lg_ui_find(tree, "vol")) == 75);       /* what was set survives */
+        f = fopen(path, "wb"); fputs("{", f); fclose(f);
+        CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == -1 && lg_ui_find(tree, "vol"));
+        lg_retained_destroy(tree);
+        remove(path);
+    }
+#endif
+    CHECK(lg_ease(0, LG_EASE_SPRING) < 0.001f && lg_ease(0, LG_EASE_SPRING) > -0.001f);
+    CHECK(lg_ease(0.4f, LG_EASE_SPRING) > 1.05f && lg_ease(1, LG_EASE_SPRING) == 1);
+}
+
 static void retained(void) {
     lg_retained *tree = lg_retained_create(), *embedded = lg_retained_create();
     lg_node *win, *left, *right, *details, *button, *check, *slider, *input, *deep;
@@ -1699,6 +1751,7 @@ int main(int argc, char **argv) {
     drag_and_drop(dir);
     styles(dir);
     retained();
+    ui_files();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

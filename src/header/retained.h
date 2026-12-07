@@ -1,5 +1,4 @@
-/* LOGUIA_RETAINED: keep widgets in a tree and draw it with the immediate-mode core. */
-#if !defined(LOGUIA_STATIC) || defined(LOGUIA_RETAINED)
+/* Retained mode: keep widgets in a tree and draw it with the immediate-mode core. */
 typedef struct lg_retained lg_retained;
 typedef struct lg_node lg_node;
 
@@ -46,4 +45,13 @@ LGDEF int lg_node_events(const lg_node *node);                   /* LG_NODE_* ev
    window or panel. Draws what fits the core's box and nesting limits and returns 0
    if it could not draw the full tree. Change the tree outside this call. */
 LGDEF int lg_retained_draw(lg_retained *tree);
+
+/* .ui files (JSON, see UI-FORMAT.md) build a tree. NULL on a mistake, with its line in error. */
+LGDEF lg_retained *lg_ui_load(const char *json, char *error, int error_size);
+LGDEF lg_node *lg_ui_find(const lg_retained *tree, const char *id);     /* the node with that "id", or NULL */
+#ifndef LOGUIA_NO_STDIO
+LGDEF lg_retained *lg_ui_load_file(const char *path, char *error, int error_size);
+/* Call now and then to pick up edits: 1 *tree was replaced (look your nodes up again), 0 the file
+   is unchanged, -1 it could not be read or has a mistake (*tree stays as it was). */
+LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, int error_size);
 #endif
