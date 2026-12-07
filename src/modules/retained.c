@@ -5,11 +5,22 @@
 
 typedef struct { lg_node *first, *last; } lg__node_list;
 
+/* styling, in css.c */
+enum { LG__S_HOVER = 1, LG__S_ACTIVE = 2, LG__S_FOCUS = 4, LG__S_CHECKED = 8 };
+typedef struct lg__css lg__css;
+struct lg__css_node;
+static void lg__css_free(lg__css *css);
+static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
+                                  int states, float *width, float *height);
+static struct lg__css_node *lg__css_node_new(void);
+static void lg__css_inherit(const lg_style *from, unsigned int which);
+
 struct lg_retained {
     lg__node_list roots;
     uint64_t last_draw;
     int drawing, dirty;
     char *source;               /* the .ui text it came from */
+    lg__css *css;
 };
 
 struct lg_node {
@@ -18,6 +29,9 @@ struct lg_node {
     lg__node_list children;
     lg_node_desc desc;
     char *text, *name;          /* name: its id in the .ui file */
+    char *classes;
+    struct lg__css_node *fx;
+    int states;                 /* hovered, held ... when it was last drawn: what :hover and the rest look at */
     float value;
     unsigned int id;
     uint64_t last_draw;
@@ -82,6 +96,8 @@ static void lg__node_free(lg_node *node) {
             LOGUIA_FREE((void *)node->desc.label);
             LOGUIA_FREE(node->text);
             LOGUIA_FREE(node->name);
+            LOGUIA_FREE(node->classes);
+            LOGUIA_FREE(node->fx);
             LOGUIA_FREE(node);
         }
         node = next;
@@ -99,6 +115,7 @@ LGDEF void lg_retained_destroy(lg_retained *tree) {
     if (tree->roots.first) lg_request_frame();
     lg__node_free(tree->roots.first);
     LOGUIA_FREE(tree->source);
+    lg__css_free(tree->css);
     LOGUIA_FREE(tree);
 }
 
@@ -182,6 +199,16 @@ LGDEF int lg_node_set_label(lg_node *node, const char *label) {
     return 1;
 }
 
+LGDEF int lg_node_set_class(lg_node *node, const char *classes) {
+    char *copy = 0;
+    if (!node || node->tree->drawing) return 0;
+    if (classes && *classes && !(copy = lg__node_copy(classes))) return 0;
+    LOGUIA_FREE(node->classes);
+    node->classes = copy;
+    lg__node_dirty(node->tree);
+    return 1;
+}
+
 LGDEF const char *lg_node_text(const lg_node *node) { return node ? node->text : NULL; }
 
 LGDEF int lg_node_set_text(lg_node *node, const char *text) {
@@ -237,8 +264,35 @@ static int lg__node_box_room(unsigned int id) {
 
 static int lg__node_draw_list(lg_node *node);
 
+/* what :hover and the rest see; taken right after the node's own widget is made */
+static void lg__node_state(lg_node *node) {
+    lg__ctx *c = &lg__c;
+    int kind = node->desc.kind, s = 0;
+    if (c->item_hovered) s |= LG__S_HOVER;
+    if (c->active == node->id) s |= LG__S_ACTIVE;
+    if (c->focus == node->id || (c->nav_show && c->nav_id == node->id)) s |= LG__S_FOCUS;
+    if ((kind == LG_NODE_CHECKBOX || kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) && node->value != 0) s |= LG__S_CHECKED;
+    if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL || kind == LG_NODE_SEPARATOR || kind == LG_NODE_CUSTOM) s = 0;
+    if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
+}
+/* a container's children: its own box styles come off, what they inherit stays */
+static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned int inherit) {
+    lg_style own;
+    int ok;
+    if (!node->tree->css) return lg__node_draw_list(node->children.first);
+    own = lg__c.style;
+    lg__c.style = *outer;
+    lg__css_inherit(&own, inherit);
+    ok = lg__node_draw_list(node->children.first);
+    lg__c.style = own;
+    return ok;
+}
+
 static int lg__node_draw(lg_node *node) {
-    const lg_node_desc *d = &node->desc;
+    lg_node_desc shown = node->desc;
+    const lg_node_desc *d = &shown;
+    lg_style outer;
+    unsigned int inherit = 0;
     const char *label = d->label;
     unsigned int id = node->id;
     int value = node->value != 0, old = value, result = 1, input;
@@ -251,24 +305,33 @@ static int lg__node_draw(lg_node *node) {
 
     node->last_draw = node->tree->last_draw;
     node->events = 0;
+    if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
+        float w, h;
+        outer = lg__c.style;
+        inherit = lg__css_apply(node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h);
+        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
+        else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
+    }
     if (d->same_line) lg_same_line();
     switch (d->kind) {
     case LG_NODE_WINDOW:
         if (lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS))
-            result = lg__node_draw_list(node->children.first);
+            result = lg__node_draw_children(node, &outer, inherit);
         lg_end();
         break;
     case LG_NODE_PANEL:
         lg__begin_panel(id, label, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
-        result = lg__node_draw_list(node->children.first);
+        result = lg__node_draw_children(node, &outer, inherit);
         lg_end_panel();
         break;
     case LG_NODE_TREE:
-        if (lg__tree_begin(id, label, d->flags, &value)) {
-            result = lg__node_draw_list(node->children.first);
+        input = lg__tree_begin(id, label, d->flags, &value);
+        node->value = (float)value;
+        lg__node_state(node);
+        if (input) {
+            result = lg__node_draw_children(node, &outer, inherit);
             lg_tree_end();
         }
-        node->value = (float)value;
         if (value != old) node->events = LG_NODE_CHANGED;
         break;
     case LG_NODE_LABEL: lg__text_colored(id, lg__col(LG_COL_TEXT), label); break;
@@ -301,6 +364,8 @@ static int lg__node_draw(lg_node *node) {
         lg_pop_id();
         break;
     }
+    if (d->kind != LG_NODE_TREE) lg__node_state(node);
+    if (node->tree->css && node->fx) lg__c.style = outer;
     return result;
 }
 

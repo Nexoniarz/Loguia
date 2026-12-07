@@ -34,6 +34,7 @@ LGDEF int lg_node_remove(lg_node *node);                          /* frees the n
 LGDEF int lg_node_move(lg_node *node, lg_node *parent, lg_node *before);
 LGDEF int lg_node_set_visible(lg_node *node, int visible);        /* hides or shows the whole branch */
 LGDEF int lg_node_set_label(lg_node *node, const char *label);     /* keeps the same widget ID */
+LGDEF int lg_node_set_class(lg_node *node, const char *classes);  /* names for .class selectors, spaces between */
 /* The text of an input field or editor, owned by the node. Copy it to keep it after changes. */
 LGDEF const char *lg_node_text(const lg_node *node);
 LGDEF int lg_node_set_text(lg_node *node, const char *text);       /* 0 if it will not fit */
@@ -49,9 +50,14 @@ LGDEF int lg_retained_draw(lg_retained *tree);
 /* .ui files (JSON, see UI-FORMAT.md) build a tree. NULL on a mistake, with its line in error. */
 LGDEF lg_retained *lg_ui_load(const char *json, char *error, int error_size);
 LGDEF lg_node *lg_ui_find(const lg_retained *tree, const char *id);     /* the node with that "id", or NULL */
+/* Give a tree a style sheet (.css text, see UI-FORMAT.md), replacing the one before; NULL takes
+   it off. 0 on a mistake: the line is in error and the old sheet stays. */
+LGDEF int lg_ui_style(lg_retained *tree, const char *css, char *error, int error_size);
 #ifndef LOGUIA_NO_STDIO
 LGDEF lg_retained *lg_ui_load_file(const char *path, char *error, int error_size);
 /* Call now and then to pick up edits: 1 *tree was replaced (look your nodes up again), 0 the file
    is unchanged, -1 it could not be read or has a mistake (*tree stays as it was). */
 LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, int error_size);
+/* lg_ui_style from a file. Call it again whenever you like: 1 applied, 0 unchanged, -1 failed. */
+LGDEF int lg_ui_style_file(lg_retained *tree, const char *path, char *error, int error_size);
 #endif

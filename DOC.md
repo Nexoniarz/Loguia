@@ -456,6 +456,9 @@ The format is described in [UI-FORMAT.md](UI-FORMAT.md).
 | `lg_retained *lg_ui_load_file(const char *path, char *error, int error_size)` | The same from a file. Needs stdio. |
 | `lg_node *lg_ui_find(const lg_retained *tree, const char *id)` | The node with that `id`, or `NULL`. |
 | `int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, int error_size)` | Reloads a changed file, keeping values and text of nodes with the same `id` and type. Returns 1 when `*tree` was replaced (old node pointers are then invalid), 0 when unchanged, -1 on failure, leaving the tree alone. `*tree` may start as `NULL`. Needs stdio. |
+| `int lg_ui_style(lg_retained *tree, const char *css, char *error, int error_size)` | Gives the tree a style sheet, replacing the one before; `NULL` removes it. Returns 0 on a mistake and keeps the old sheet. |
+| `int lg_ui_style_file(lg_retained *tree, const char *path, char *error, int error_size)` | The same from a file. Returns 1 when applied, 0 when unchanged, -1 on failure. Needs stdio. |
+| `int lg_node_set_class(lg_node *node, const char *classes)` | Sets the names `.class` selectors match, separated by spaces. |
 
 ## Types and constants
 

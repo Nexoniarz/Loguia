@@ -1,6 +1,6 @@
-# Proposal: `.ui` (JSON) layout and `.css` style
+# `.ui` layout and `.css` style
 
-**In progress.** The `.ui` half works; the `.css` half is still a plan (see Status).
+`.ui` files (JSON) say what is on screen, `.css` files say how it looks. Both are for retained trees.
 
 ## The two files
 
@@ -24,65 +24,76 @@
 
 ```css
 window          { background: #0e1116; border-radius: 8px; padding: 10px; }
+checkbox        { accent-color: #ff7ab6; }
 button          { background: #2a3140; transition: background 120ms ease-out; }
 button:hover    { background: #394357; }
 button.primary  { background: #3b82f6; }
 #save:active    { background: #2563eb; }
 ```
 
-Behaviour stays in C: load the files, find a node by `id`, read its events.
+Behaviour stays in C:
 
-## How it fits
+```c
+char error[128];
+lg_retained *ui = lg_ui_load_file("settings.ui", error, sizeof error);
+if (!ui || lg_ui_style_file(ui, "settings.css", error, sizeof error) < 0) puts(error);
+/* in the frame */
+lg_retained_draw(ui);
+if (lg_node_events(lg_ui_find(ui, "save")) & LG_NODE_ACTIVATED) save();
+```
 
-- The `.ui` loader builds a tree with the existing retained module (`lg_node_add`). Its node
-  types are the `type` values. New: a lookup by `id`.
-- The CSS side is the real work. Today there is one global `lg_style`; selectors need a style
-  per node.
-- Both parsers are small and our own, so there are still no dependencies.
+To pick up edits while the app runs, call `lg_ui_reload_file` and `lg_ui_style_file` now and
+then (once a second is plenty).
 
-## CSS: a small, fixed subset
-
-- Selectors: type, `.class`, `#id`, `:hover`, `:active`, `:focus`, `:checked`. No descendant
-  or child selectors at first.
-- Properties: `color`, `background`, `border-color`, `border-width`, `border-radius`,
-  `padding`, `gap`, `width`, `height`, `box-shadow`, `transition`.
-- Anything else is reported as an error with its line number, not silently ignored.
-
-It looks like CSS but is not a browser. No flexbox, cascade layers or units besides `px`.
-
-## Animation
-
-**Suggestion: CSS transitions first, `@keyframes` later only if needed.**
-
-Transitions cover what an interface mostly needs: hover, press, focus, colour and size changes.
-The library already has the engine (`lg_animate`) with `linear`, `ease-in`, `ease-out` and
-`ease-in-out`, and it honours reduced motion.
-
-What transitions cannot do: loops (a spinner, a pulse), several steps, or an entrance when
-something first appears. `@keyframes` would cover those and can be added without changing
-files written before.
-
-## Decided
-
-- Transitions first, including springs; `@keyframes` later if needed.
-- Layout is rows and columns.
-- Files reload while the app runs.
-- Only `.ui` trees follow the CSS at first.
-
-## Status
-
-**Done:** the `.ui` loader, lookup by `id`, reloading, and spring easing (`LG_EASE_SPRING`).
-
-**Not yet:** everything about `.css`, and `row` / `column` containers.
-
-### `.ui` keys
+## `.ui` keys
 
 `type` (required): `window`, `panel`, `tree`, `label`, `wrapped_label`, `button`, `checkbox`,
 `slider`, `input`, `editor`, `selectable`, `progress`, `separator`.
 
-Optional: `id`, `class` (kept for CSS, unused so far), `label`, `text`, `value`, `rect`, `width`,
-`height`, `min`, `max`, `capacity`, `same_line`, `visible`, `children`. Unknown keys are errors.
+Optional: `id`, `class` (one or more names, spaces between), `label`, `text`, `value`,
+`rect` (`[x, y, width, height]`), `width`, `height`, `min`, `max`, `capacity`, `same_line`,
+`visible`, `children`. Unknown keys are errors.
 
-For CSS, `transition` will take `linear`, `ease-in`, `ease-out`, `ease-in-out`, `spring` and
+## CSS: a small, fixed subset
+
+It looks like CSS but is not a browser. Anything unsupported is an error with its line number.
+
+**Selectors:** a type, `*`, `.class`, `#id` and the states `:hover`, `:active`, `:focus`,
+`:checked`, combined (`button.primary:hover`) or listed (`input, slider`). One class per
+selector. No descendant or child selectors. `#id` beats `.class` and states, which beat a type;
+between equals the later rule wins.
+
+| Property | Value | Notes |
+| --- | --- | --- |
+| `color` | colour | text; inherited by children |
+| `accent-color` | colour | check marks, slider handles, focus; inherited |
+| `gap` | length | space between widgets; inherited |
+| `background`, `background-color` | colour | on `selectable` and `tree`, the highlight of a hovered or selected row |
+| `title-background` | colour | a window's title bar |
+| `border-color`, `border-width` | colour, length | |
+| `border-radius` | length | |
+| `padding` | one or two lengths | up-and-down, then left-and-right; windows and panels use one |
+| `width`, `height` | length | not on windows: use `rect` |
+| `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |
+| `transition` | see below | |
+
+Colours: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `white`, `black`,
+`transparent`. Lengths are in `px`.
+
+## Animation
+
+```css
+button { transition: background 150ms ease-out, width 400ms spring; }
+panel  { transition: all 0.6s linear(0, 1.2 40%, 0.9 70%, 1); }
+```
+
+Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out` (the default), `spring` and
 `linear(...)`. The last is a list of points that describes any curve you like, for any property:
-bounces, overshoots, steps, holds or your own easing. A spring is only one example.
+bounces, overshoots, steps, holds or your own easing. Reduced motion turns transitions off.
+
+## Not there yet
+
+- `row` and `column` containers; use `same_line` and `panel` for now.
+- `@keyframes`: no loops or entrance animations.
+- Font size and family.
+- Immediate-mode widgets do not read CSS.

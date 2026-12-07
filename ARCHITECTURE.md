@@ -39,7 +39,7 @@ with `lg__id(label)`. The retained module can then reuse the inner one.
 Follow `lg__button` in `core/widgets.c`. Then:
 
 - declare it in `src/header/core.h` and document it in `DOC.md`;
-- add it to `modules/retained.c` if it should have it;
+- add it to `modules/retained.c`, and to `modules/ui.c` and `modules/css.c`, if it should have it;
 - add checks to `examples/headless.c`.
 
 ## Names

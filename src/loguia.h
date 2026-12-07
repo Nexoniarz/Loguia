@@ -206,6 +206,7 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #endif
 #include "modules/retained.c"
 #include "modules/ui.c"
+#include "modules/css.c"
 #ifdef LOGUIA_WINDOW
 #include "window/common.c"
 #if defined(_WIN32)

@@ -203,6 +203,8 @@ static int lg__ui_node(lg__jp *j, lg_retained *tree, lg_node *parent, const lg__
         if (!*v->str || lg_ui_find(tree, v->str)) return lg__ui_fail(j, v->line, "ids must be unique and not empty: ", v->str);
         if (!(node->name = lg__node_copy(v->str))) return lg__ui_fail(j, v->line, "out of memory", 0);
     }
+    if ((v = lg__js_get(o, "class")) && !lg_node_set_class(node, v->str))
+        return lg__ui_fail(j, v->line, "out of memory", 0);
     if ((v = lg__js_get(o, "value")) && !lg_node_set_value(node, (float)v->num))
         return lg__ui_fail(j, v->line, "this node takes no value", 0);
     if ((v = lg__js_get(o, "text")) && !lg_node_set_text(node, v->str))
@@ -297,6 +299,7 @@ LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, i
         if (n->text) lg_node_set_text(n, old->text);
         else if (n->desc.kind != LG_NODE_PROGRESS) lg_node_set_value(n, old->value);
     }
+    if (*tree) { fresh->css = (*tree)->css; (*tree)->css = 0; }     /* the style sheet stays */
     lg_retained_destroy(*tree);
     *tree = fresh;
     return 1;

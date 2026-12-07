@@ -1094,6 +1094,95 @@ static void ui_files(void) {
     CHECK(lg_ease(0.4f, LG_EASE_SPRING) > 1.05f && lg_ease(1, LG_EASE_SPRING) == 1);
 }
 
+static unsigned int css_seen;      /* the button colour while a custom node draws */
+static float css_pad, css_width, css_height;   /* css_width: of the widget before the custom node */
+static void css_probe(void *user) { (void)user; css_seen = lg_get_style()->colors[LG_COL_TEXT]; css_pad = lg_get_style()->padding_x; lg_item_rect(0, 0, &css_width, &css_height); }
+static int has_color(unsigned int rgba) {
+    const lg_draw_list *d = lg_get_draw_list();
+    int i;
+    for (i = 0; i < d->vertex_count; i++) {
+        const lg_vertex *v = &d->vertices[i];
+        if ((unsigned int)((unsigned int)v->r << 24 | v->g << 16 | v->b << 8 | v->a) == rgba) return 1;
+    }
+    return 0;
+}
+static void css_frame(lg_retained *tree, float dt) {
+    lg_begin_frame(800, 600, dt);
+    CHECK(lg_retained_draw(tree));
+    lg_end_frame();
+}
+static void css_files(void) {
+    static const char *const bad[] = {
+        "button {", "buton { }", "button { colour: red }", "button { color: red }", "button { width: 5 }", "window button { }",
+        "button:hovr { }", "button { transition: color 1 }", "button { transition: color 1s linear(1) }", "/* open", "{ }",
+        "button { color: #12 }", "button { padding: -1px }"
+    };
+    const char *sheet =
+        "/* test */ window { color: #112233; padding: 4px; title-background: #445566 }\n"
+        "button { background: #000000; transition: background 1s linear; }\n"
+        "button:hover { background: #ff0000 }\n"
+        ".primary, #nothing { border-radius: 0px }\n"
+        "#go.primary { width: 150px; height: 40px }";
+    lg_retained *tree = lg_retained_create();
+    lg_node_desc d;
+    lg_node *window, *button, *probe;
+    lg_style before;
+    char error[128];
+    size_t i, n;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "CSS"; d.w = 300; d.h = 200;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_BUTTON; d.label = "Go"; d.w = d.h = 0;
+    button = lg_node_add(tree, window, &d);
+    d.kind = LG_NODE_CUSTOM; d.draw = css_probe;
+    probe = lg_node_add(tree, window, &d);
+    CHECK(probe && lg_node_set_class(button, "big primary"));
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+        CHECK(!strncmp(error, "line ", 5));
+    }
+    for (n = 0; n < strlen(sheet); n++) {       /* cut off anywhere: never read past the end */
+        char *part = (char *)malloc(n + 1);
+        memcpy(part, sheet, n); part[n] = 0;
+        lg_ui_style(tree, part, error, sizeof error);
+        free(part);
+    }
+    CHECK(lg_ui_style(tree, sheet, error, sizeof error));
+    lg_init();
+    before = *lg_get_style();
+    lg_input_mouse_pos(700, 500);
+    css_frame(tree, 0.1f);
+    CHECK(!memcmp(&before, lg_get_style(), sizeof before));     /* nothing leaks out */
+    CHECK(css_seen == 0x112233FF);                              /* color is inherited, */
+    CHECK(css_pad == before.padding_x);                         /* padding is not */
+    CHECK(has_color(0x000000FF) && !has_color(0xFF0000FF) && has_color(0x445566FF));
+    lg_input_mouse_pos(20, 40);                                 /* over the button */
+    css_frame(tree, 0.1f);                                      /* it is seen to be hovered */
+    css_frame(tree, 0.1f);                                      /* the transition starts */
+    css_frame(tree, 0.5f);
+    CHECK(lg_wants_frame() && has_color(0x800000FF));           /* half way */
+    css_frame(tree, 0.6f);
+    CHECK(has_color(0xFF0000FF));
+    CHECK(lg_ui_style(tree, ".primary.x { }", error, sizeof error) == 0);
+    CHECK(lg_ui_style(tree, "button { width: 100px; height: 40px }", error, sizeof error));
+    css_frame(tree, 0.1f);
+    CHECK(css_width == 100 && css_height == 40);
+    /* linear(...) is any curve: this one is at 1.5 half way through */
+    CHECK(lg_ui_style(tree, "button { width: 100px; transition: width 1s linear(0, 1.5 50%, 1) } button:hover { width: 200px }", error, sizeof error));
+    lg_input_mouse_pos(700, 500);
+    css_frame(tree, 0.1f); css_frame(tree, 2); css_frame(tree, 0.1f);
+    CHECK(css_width == 100);
+    lg_input_mouse_pos(20, 40);
+    css_frame(tree, 0.1f); css_frame(tree, 0.1f); css_frame(tree, 0.5f);
+    CHECK(css_width > 245 && css_width < 255);
+    css_frame(tree, 0.6f);
+    CHECK(css_width == 200);
+    CHECK(lg_ui_style(tree, NULL, error, sizeof error));
+    css_frame(tree, 0.1f);
+    CHECK(css_width < 100);
+    lg_retained_destroy(tree);
+}
+
 static void retained(void) {
     lg_retained *tree = lg_retained_create(), *embedded = lg_retained_create();
     lg_node *win, *left, *right, *details, *button, *check, *slider, *input, *deep;
@@ -1752,6 +1841,7 @@ int main(int argc, char **argv) {
     styles(dir);
     retained();
     ui_files();
+    css_files();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

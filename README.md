@@ -15,7 +15,7 @@ Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before incl
 Loguia has two ways to build an interface. Both are always available, so pick whichever suits the job, or mix them:
 
 - **Immediate mode:** you describe the interface in C every frame. `lg_button` tells you right there whether it was clicked.
-- **Retained mode:** you build the interface once, from a [`.ui` file](UI-FORMAT.md) or from C, and update it as things change. See [retained mode](#retained-mode).
+- **Retained mode:** you build the interface once, from a [`.ui` file styled with `.css`](UI-FORMAT.md) or from C, and update it as things change. See [retained mode](#retained-mode).
 
 [First window](#a-whole-program) · [API reference](DOC.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Tests and source](#working-on-loguia)
 
