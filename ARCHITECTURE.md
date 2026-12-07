@@ -34,12 +34,12 @@ widget, popups and animations are all found by ID.
 ## Adding a widget
 
 Write an `lg__name(id, ...)` that does the work and a public `lg_name(label, ...)` that calls it
-with `lg__id(label)`. The retained and Lua modules can then reuse the inner one.
+with `lg__id(label)`. The retained module can then reuse the inner one.
 
 Follow `lg__button` in `core/widgets.c`. Then:
 
 - declare it in `src/header/core.h` and document it in `DOCS.md`;
-- add it to `modules/retained.c` and `modules/lua.c` if they should have it;
+- add it to `modules/retained.c` if it should have it;
 - add checks to `examples/headless.c`.
 
 ## Names
@@ -61,6 +61,5 @@ Known rough edges, worth knowing before you touch them:
 - `lg__edit` (`core/edit.c`) is one very long function: input, undo, layout, drawing and
   accessibility together, with `#ifdef` branches for shaping and Windows.
 - The Windows accessibility bridge is called from inside the core (`lg__uia_record_*`).
-- Modules reach into core internals: Lua and retained read `lg__c` directly.
-- The Lua tables of key and colour names repeat the order of the C enums. Change both together.
+- Modules reach into core internals: retained reads `lg__c` directly.
 - Many allocations in the core are not checked for failure.

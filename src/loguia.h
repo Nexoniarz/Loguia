@@ -42,7 +42,6 @@
                                     X11 only where that is not possible (LOGUIA_NO_X11 leaves X11 out)
        LOGUIA_ATSPI     lg_atspi_*  screen readers on Linux and BSD (AT-SPI, what Orca uses). On by
                                     itself with LOGUIA_WINDOW there; LOGUIA_NO_ATSPI leaves it out
-       LOGUIA_LUA       lg_lua_*    Lua 5.4 scripts for painters and applications
        LOGUIA_RETAINED  lg_retained_* and lg_node_* keep a widget tree between frames
        LOGUIA_SHAPING   HarfBuzz and FriBidi for shaped labels and drawing
 
@@ -131,11 +130,6 @@ extern "C" {
 #endif /* LOGUIA_H */
 
 #include "header/gpu.h"
-
-#if (!defined(LOGUIA_STATIC) || defined(LOGUIA_LUA)) && !defined(LOGUIA_LUA_DECLARED)
-#define LOGUIA_LUA_DECLARED
-#include "header/lua.h"
-#endif
 
 /* ======================================================================================
    IMPLEMENTATION
@@ -237,9 +231,5 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #include "window/unix_open.c"
 #endif
 #endif /* LOGUIA_WINDOW */
-
-#ifdef LOGUIA_LUA
-#include "modules/lua.c"
-#endif
 
 #endif /* LOGUIA_IMPLEMENTATION */

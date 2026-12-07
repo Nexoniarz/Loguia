@@ -1,6 +1,6 @@
 # Loguia API reference
 
-This reference covers the public C API in `loguia.h`, the two style packs and the functions available to Lua scripts. For an introduction and a complete first program, start with the [README](README.md).
+This reference covers the public C API in `loguia.h` and the two style packs. For an introduction and a complete first program, start with the [README](README.md).
 
 - [Setup and build options](#setup-and-build-options)
 - [Contexts, frames and animation](#contexts-frames-and-animation)
@@ -15,7 +15,6 @@ This reference covers the public C API in `loguia.h`, the two style packs and th
 - [Drag and drop](#drag-and-drop)
 - [Accessibility](#accessibility)
 - [Retained widget trees](#retained-widget-trees)
-- [Lua](#lua)
 - [Types and constants](#types-and-constants)
 
 ## Setup and build options
@@ -38,7 +37,6 @@ Define these optional modules in the implementation file before including the he
 | `LOGUIA_ATSPI` | AT-SPI on Linux and BSD. Enabled by default with the native window module on those platforms. |
 | `LOGUIA_SHAPING` | Shaped labels and bidirectional editing. Link HarfBuzz and FriBidi. |
 | `LOGUIA_RETAINED` | Persistent widget trees built on the immediate-mode API. |
-| `LOGUIA_LUA` | Lua painters and applications. Compile against Lua 5.4 and link its library. |
 
 | Build setting | Effect |
 | --- | --- |
@@ -60,7 +58,6 @@ Define these optional modules in the implementation file before including the he
 | `LOGUIA_MAX_DOCKS` | Dock layout nodes. Default 32. |
 | `LOGUIA_DRAG_TYPES` | Number of types a drag can offer. Default 8. |
 | `LOGUIA_UNDO_LEVELS` | Text undo history limit. Default 64. |
-| `LOGUIA_LUA_STEPS` | Lua instruction budget for protected execution. Default 2,000,000. |
 
 ## Contexts, frames and animation
 
@@ -449,93 +446,6 @@ Enable `LOGUIA_RETAINED` to create a tree once and draw it each frame. Windows g
 | `int lg_node_set_value(lg_node *node, float value)` | Sets the node's value, constrained to that node's range. Returns 0 for unsupported nodes or invalid values. |
 | `int lg_node_events(const lg_node *node)` | Returns that node's `LG_NODE_ACTIVATED`, `LG_NODE_CHANGED` and `LG_NODE_SUBMITTED` bits from the most recent draw. |
 | `int lg_retained_draw(lg_retained *tree)` | Draws the tree inside the current frame. Returns 0 if the full tree could not be drawn within the layout or nesting limits. |
-
-## Lua
-
-Enable `LOGUIA_LUA` and link Lua 5.4. Painters use a global table named `parts`. An app script defines `frame(width, height, dt)`. Script state lives across frames. The host owns the frame, input and drawing. Close the frame normally even if a script reports an error.
-
-### C host functions
-
-| Signature | What it does |
-| --- | --- |
-| `struct lua_State *lg_lua_open(size_t memory_limit)` | Creates a Lua state with drawing, colour and animation helpers. Pass a memory limit in bytes. Returns `NULL` if setup fails. |
-| `struct lua_State *lg_lua_open_app(size_t memory_limit)` | Creates a Lua state that also exposes window, layout, widget and input functions, with the supplied memory limit. |
-| `void lg_lua_close(struct lua_State *L)` | Closes the state and detaches it from any Loguia contexts that use it as their painter. |
-| `int lg_lua_run(struct lua_State *L, const char *text, size_t length, const char *name, char *error, int error_size)` | Loads and runs a source chunk of `length` bytes. Returns 1 on success. On failure it writes the error to the supplied buffer if present. |
-| `int lg_lua_frame(struct lua_State *L)` | Calls the app's global `frame(width, height, dt)`. Call inside an open Loguia frame with no Loguia window scope active. Returns 1 on success. |
-| `int lg_lua_call(struct lua_State *L, const char *name, int with_table)` | Calls a named global. Set `with_table` when an argument table is on the Lua stack. Returns the result's truth value, or 0 on error or when the function is absent. |
-| `int lg_lua_pcall(struct lua_State *L, int args, int results)` | Calls a function on the Lua stack with `args` arguments and `results` requested values under the step budget. Returns 1 on success. |
-| `const char *lg_lua_last_error(struct lua_State *L)` | Returns the state's stored error string. Copy it if it must outlive the state or subsequent errors. |
-| `int lg_lua_painter(void *L, const lg_part_state *part)` | Adapts the Lua `parts` table to `lg_set_painter`. Supply the Lua state as the painter's user pointer. |
-
-### Lua drawing, colour and timing
-
-Use the `lg` table. Shape arguments and colours follow the corresponding C calls. A painter receives `x`, `y`, `w`, `h`, `hover`, `open`, `value`, `held`, `focused` and `checked`. The available part names are `button`, `checkbox`, `slider`, `slider_knob`, `progress`, `progress_fill`, `combo`, `field`, `popup` and `tooltip`.
-
-| Lua function | What it does or returns |
-| --- | --- |
-| `lg.rect(x, y, w, h, rgba)` | Draws a filled rectangle. |
-| `lg.rounded(x, y, w, h, radius, rgba)` | Draws a filled rounded rectangle. |
-| `lg.outline(x, y, w, h, thickness, rgba)` | Draws a rectangular border. |
-| `lg.rounded_outline(x, y, w, h, radius, thickness, rgba)` | Draws a rounded border. |
-| `lg.gradient(x, y, w, h, top, bottom)` | Draws a vertical gradient. |
-| `lg.rounded_gradient(x, y, w, h, radius, top, bottom)` | Draws a vertical gradient with rounded corners. |
-| `lg.shadow(x, y, w, h, radius, size, rgba)` | Draws a soft shadow. |
-| `lg.line(x0, y0, x1, y1, thickness, rgba)` | Draws a line. |
-| `lg.triangle(x0, y0, x1, y1, x2, y2, rgba)` | Draws a filled triangle. |
-| `lg.circle(cx, cy, radius, rgba)` | Draws a filled circle. |
-| `lg.arc(cx, cy, radius, from, to, thickness, rgba)` | Draws an arc in degrees, with a sweep limited to one turn. |
-| `lg.text(x, y, text, rgba)` | Draws text at an explicit position. |
-| `lg.text_width(text)` | Returns the text width. |
-| `lg.push_clip(x, y, w, h)` | Intersects the current clip with a rectangle. |
-| `lg.pop_clip()` | Restores a clip pushed by the current script scope. |
-| `lg.rgba(r, g, b, a)` | Packs four channels. Omitted RGB channels default to 0 and alpha to 255. |
-| `lg.mix(a, b, amount)` | Returns a colour between `a` and `b`. |
-| `lg.fade(rgba, factor)` | Returns the colour with its alpha multiplied by `factor`. |
-| `lg.color(name)` | Returns a style colour by lower-case name, for example `"button_hover"` for `LG_COL_BUTTON_HOVER`. |
-| `lg.anim(id, target, seconds)` | Returns an eased value for an ID. |
-| `lg.time()` | Returns elapsed frame time in seconds. |
-| `lg.mouse()` | Returns mouse x and y. |
-| `lg.again()` | Requests another frame. |
-
-### Lua application functions
-
-These functions are added by `lg_lua_open_app`. Draw windows from the frame callback and widgets inside a window or another suitable container. Lua callback bodies close their scopes automatically. Window and tree flags match their C counterparts without the `LG_` prefix, such as `lg.WINDOW_FILL` or `lg.TREE_DEFAULT_OPEN`.
-
-| Lua function | What it does or returns |
-| --- | --- |
-| `lg.window(title, x, y, w, h, flags, body)` | Runs `body` when the window is visible and returns whether it ran. Use 0 for no flags. |
-| `lg.panel(name, w, h, flags, body)` | Runs `body` inside a scrolling panel. |
-| `lg.open_popup(name)` | Requests a popup at the pointer. |
-| `lg.popup(name, body)` | Runs `body` while the named popup is open. |
-| `lg.with_id(id, body)` | Runs `body` under a distinct widget ID scope. |
-| `lg.tree(label, flags, body)` | Draws a tree row and runs `body` while it is open. |
-| `lg.label(text)` | Adds a label to the layout. |
-| `lg.label_wrapped(text)` | Adds a label that wraps to the available width. |
-| `lg.separator()` | Adds a divider. |
-| `lg.same_line()` | Places the next widget on the current row. |
-| `lg.next_width(w)` | Sets the next widget's width. |
-| `lg.next_height(h)` | Sets the next widget's height. |
-| `lg.spacing(h)` | Adds vertical space. |
-| `lg.focus_next()` | Moves keyboard focus to the next widget. |
-| `lg.button(label)` | Returns whether the button was activated. |
-| `lg.checkbox(label, value)` | Returns the updated boolean and whether it changed. |
-| `lg.slider(label, value, min, max)` | Returns the updated number and whether it changed. |
-| `lg.input_text(label, value, capacity, hint)` | Returns the text, changed boolean and Enter boolean. Capacity includes the terminator and defaults to 4096. Hint is optional. |
-| `lg.selectable(label, selected)` | Returns whether the row was activated. |
-| `lg.progress(fraction, text)` | Draws a progress bar with optional text. |
-| `lg.tooltip(text)` | Attaches a tooltip to the previous widget. |
-| `lg.item_hovered()` | Reports whether the previous widget is under the pointer. |
-| `lg.item_focused()` | Reports whether the previous widget has text input focus. |
-| `lg.item_rect()` | Returns the previous widget's x, y, width and height. |
-| `lg.mouse_pressed(button)` | Reports a press this frame. Button defaults to 0. |
-| `lg.mouse_released(button)` | Reports a release this frame. Button defaults to 0. |
-| `lg.mouse_down(button)` | Reports a held button. Button defaults to 0. |
-| `lg.mouse_wheel()` | Returns vertical wheel movement still available this frame. |
-| `lg.key_pressed(name)` | Reports a key press this frame. |
-| `lg.key_down(name)` | Reports whether a key is held. |
-
-Key names are `none`, `left`, `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`, `enter`, `tab`, `escape`, `ctrl`, `shift`, `a`, `c`, `v`, `x`, `space`, `page_up`, `page_down`, `z` and `y`. Mouse buttons are numbered 0, 1 and 2 as in the C API.
 
 ## Types and constants
 

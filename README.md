@@ -14,7 +14,7 @@ Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before incl
 
 With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
 
-[First window](#a-whole-program) · [API reference](DOCS.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Lua](#lua) · [Tests and source](#working-on-loguia)
+[First window](#a-whole-program) · [API reference](DOCS.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Tests and source](#working-on-loguia)
 
 ## Where it fits
 
@@ -77,7 +77,6 @@ The C99 core turns mouse and keyboard input into a list of coloured triangles. D
 | `LOGUIA_D3D11` | [Drawing into a Direct3D 11 render target](#drawing-with-direct3d-11) |
 | `LOGUIA_D3D12` | [Drawing with a Direct3D 12 command list](#drawing-with-direct3d-12) |
 | `LOGUIA_ATSPI` | `lg_atspi_*`: screen readers on Linux and BSD over AT-SPI. Comes by itself with `LOGUIA_WINDOW` there (`LOGUIA_NO_ATSPI` leaves it out); with your own window, see [Accessibility](#accessibility) |
-| `LOGUIA_LUA` | `lg_lua_*` for [Lua 5.4 painters and applications](#lua) |
 | `LOGUIA_RETAINED` | `lg_retained_*` and `lg_node_*` for a [persistent widget tree](#retained-mode) |
 | `LOGUIA_SHAPING` | [Shaped and right-to-left text](#shaped-text) with HarfBuzz and FriBidi |
 | `LOGUIA_GLFW` | `lg_glfw_*`: input, clipboard and timing from a GLFW window |
@@ -379,62 +378,6 @@ Nodes own their labels and editable text. Use `lg_node_set_label`, `lg_node_set_
 
 The tree uses the same layout, theme, input and accessibility code as immediate mode. The built-in nodes include panels, disclosure trees, labels, buttons, checkboxes, sliders, text fields, editors, selectable rows, progress bars and separators. A custom node calls your immediate-mode drawing function for widgets you want to add yourself. Drawing follows the core's window, panel and nesting limits. `lg_retained_draw` returns zero if any visible branch exceeds those limits.
 
-## Lua
-
-Use `loguia.h` for Lua too. Define `LOGUIA_LUA` next to `LOGUIA_IMPLEMENTATION`, and build with Lua 5.4's headers and library. If you're updating a project that used `loguia_lua.h`, replace that include and `LOGUIA_LUA_IMPLEMENTATION` with this setup.
-
-```c
-#define LOGUIA_IMPLEMENTATION
-#define LOGUIA_LUA
-#include "loguia.h"
-```
-
-Use `lg_lua_open(bytes)` for a script that paints a theme, or `lg_lua_open_app(bytes)` for a script that builds and runs an interface. `lg_lua_run` loads the source. Both kinds of script have a memory limit and an instruction budget, and run in a sandbox. The budget counts Lua instructions, not time: one call into a library function, such as a badly backtracking `string.find` or `string.rep` of an empty string a huge number of times, can still stall the host. Do not rely on it to run hostile scripts.
-
-An application defines a global `frame(width, height, dt)`. Lua locals and tables live across frames, so use them to hold application state.
-
-```lua
-local count = 0
-local enabled = true
-local name = ""
-
-function frame(width, height, dt)
-    lg.window("Counter", 20, 20, 320, 220, 0, function()
-        name = lg.input_text("Name", name, 256, "Your name")
-        enabled = lg.checkbox("Count clicks", enabled)
-        if lg.button("Add one") and enabled then
-            count = count + 1
-        end
-        lg.label("Total: " .. count)
-    end)
-end
-```
-
-In the host, load the source with `lg_lua_run(L, source, length, "app.lua", error, sizeof error)`. Call `lg_lua_frame(L)` after `lg_begin_frame` and before `lg_end_frame` (or between the corresponding `lg_window_*` calls). On failure it returns zero and `lg_lua_last_error(L)` gives the message. Call the end-of-frame function even after a Lua error. The host opens the native window, feeds input and renders as usual. Close the Lua state with `lg_lua_close(L)` when finished.
-
-| Lua app functions | Arguments and results |
-| --- | --- |
-| `window`, `panel` | `window(title, x, y, w, h, flags, body)` returns whether the body was visible. `panel(name, w, h, flags, body)` makes a scrolling area. Use `0` or combine `lg.WINDOW_*` flags with `\|`. |
-| `tree`, `with_id` | `tree(label, flags, body)` calls the body when the node is open. The `lg.TREE_*` flags match the C API. `with_id(id, body)` scopes repeated labels. |
-| `open_popup`, `popup` | `open_popup(name)` opens at the mouse. `popup(name, body)` calls the body while open. |
-| `label`, `label_wrapped`, `button`, `selectable`, `progress` | `button(label)` and `selectable(label, selected)` return a click event. `progress(fraction, text)` takes optional text. |
-| `checkbox`, `slider`, `input_text` | `checkbox(label, value)` and `slider(label, value, min, max)` return the updated value and a changed boolean. `input_text(label, value, capacity, hint)` returns the updated text, changed and Enter booleans. Capacity counts bytes including the terminator and defaults to 4096. Hint is optional. |
-| Layout and last item | `same_line()`, `next_width(w)`, `next_height(h)`, `spacing(h)`, `separator()`, `focus_next()`, `tooltip(text)`, `item_hovered()`, `item_focused()`, `item_rect()` (x, y, w, h). |
-| Input | `mouse_pressed(button)`, `mouse_released(button)` and `mouse_down(button)` default to button 0 (left). `mouse_wheel()` gives vertical movement. `key_pressed(name)` and `key_down(name)` take names such as `"left"`, `"enter"` and `"page_down"`. |
-
-Painters define a global `parts` table. Install it with `lg_set_painter(lg_lua_painter, L)`. Each part receives `x`, `y`, `w`, `h`, `hover`, `open`, `value`, `held`, `focused` and `checked`. Return true to keep the scripted drawing. Part names match the lower-case `LG_PART_*` names.
-
-```lua
-parts = {}
-function parts.button(p)
-    lg.rounded(p.x, p.y, p.w, p.h, p.h / 2,
-               lg.mix(lg.color("button"), lg.color("accent"), p.hover))
-    return true
-end
-```
-
-The drawing API includes `rect`, `rounded`, `outline`, `rounded_outline`, `gradient`, `rounded_gradient`, `shadow`, `line`, `triangle`, `circle`, `arc`, `text`, `text_width`, `push_clip` and `pop_clip`. The arguments follow the C drawing functions. Colours use `0xRRGGBBAA`. Use `rgba`, `mix`, `fade`, and `color(name)` for style colours. `anim`, `time`, `mouse` and `again` expose animation, time, mouse position and repaint requests.
-
 ## Working on Loguia
 
 Edit files in `src/` and let the join tool rebuild `loguia.h`.
@@ -444,7 +387,7 @@ Edit files in `src/` and let the join tool rebuild `loguia.h`.
 | `src/header/` | The public C API |
 | `src/core/` | Draw lists, layout, widgets, input and accessibility data |
 | `src/drawing/` | Drawing backends for software, OpenGL, Vulkan, Metal and Direct3D |
-| `src/modules/` | Optional features such as Lua and shaped text |
+| `src/modules/` | Optional features such as the retained tree and shaped text |
 | `src/window/` | Native window code for each platform |
 | `src/loguia.h` | The order in which the source files are joined |
 
@@ -461,12 +404,9 @@ cc -std=c99 -Wall -Wextra -pedantic -Werror -fsanitize=address,undefined headles
 ./headless out
 ```
 
-The test prints `all checks passed` on success. To test Lua and bidirectional editing from the same directory, build the headless test with the corresponding module enabled. Change the font path if DejaVu Sans is installed elsewhere.
+The test prints `all checks passed` on success. To test bidirectional editing from the same directory, build the headless test with shaping enabled. Change the font path if DejaVu Sans is installed elsewhere.
 
 ```sh
-cc -std=c99 -DLOGUIA_TEST_LUA $(pkg-config --cflags lua5.4) headless.c -o headless_lua $(pkg-config --libs lua5.4)
-./headless_lua out
-
 cc -std=c99 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $(pkg-config --libs harfbuzz fribidi)
 ./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 ```

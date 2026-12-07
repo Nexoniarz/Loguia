@@ -3,14 +3,10 @@
  * It doubles as Loguia's self-test: it exits with an error when a widget misbehaves.
  *
  *   cc -std=c99 -Wall -Wextra -I.. headless.c -o headless && ./headless out_dir
- * With -DLOGUIA_TEST_LUA, -I to Lua 5.4's headers and Lua's library, it tests LOGUIA_LUA too.
  */
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_SOFTWARE
 #define LOGUIA_RETAINED
-#ifdef LOGUIA_TEST_LUA
-#define LOGUIA_LUA
-#endif
 #ifdef LOGUIA_TEST_SHAPING
 #define LOGUIA_SHAPING
 #endif
@@ -784,198 +780,6 @@ static void styles(const char *dir) {
     lg_style_dark();
 }
 
-#ifdef LOGUIA_TEST_LUA
-/* A painter script: flat parts with a thick accent edge when hot, its own popup and knob. */
-static const char lua_theme[] =
-    "painted = 0\n"
-    "parts = {}\n"
-    "local function face(p, fill)\n"
-    "  painted = painted + 1\n"
-    "  lg.rect(p.x, p.y, p.w, p.h, fill)\n"
-    "  lg.outline(p.x, p.y, p.w, p.h, 1 + 2 * p.hover, lg.mix(lg.color('border'), lg.color('accent'), p.hover))\n"
-    "  return true\n"
-    "end\n"
-    "function parts.button(p) return face(p, p.held and lg.color('button_active') or 0x3A2A55FF) end\n"
-    "function parts.field(p) return face(p, 0x101018FF) end\n"
-    "function parts.combo(p) return face(p, 0x101018FF) end\n"
-    "function parts.checkbox(p)\n"
-    "  face(p, 0x101018FF)\n"
-    "  if p.checked then lg.circle(p.x + p.w / 2, p.y + p.h / 2, p.h / 4, lg.color('accent')) end\n"
-    "  return true\n"
-    "end\n"
-    "function parts.slider_knob(p) lg.circle(p.x + p.w / 2, p.y + p.h / 2, p.h / 2, 0xF0C040FF) return true end\n"
-    "function parts.popup(p)\n"
-    "  lg.rect(p.x, p.y, p.w, p.h, lg.fade(0x20182EFF, 0.5 + p.open / 2))\n"
-    "  lg.rect(p.x, p.y, 4, p.h, lg.color('accent'))\n"
-    "  return true\n"
-    "end\n";
-
-static void lua_sandbox(const char *dir) {
-    char error[256];
-    int i;
-    lua_State *L = lg_lua_open(4 << 20);
-    CHECK(lg_lua_open(4096) == NULL);              /* opening the libraries can run out of memory */
-    CHECK(L != 0);
-    if (!L) return;
-    CHECK(lg_lua_run(L, lua_theme, sizeof lua_theme - 1, "=theme", error, sizeof error));
-    /* the parts are painted by the script */
-    lg_set_painter(lg_lua_painter, L);
-    lg_style_dark();
-    lg_close_popups();
-    sty_menu_open = 1;
-    for (i = 0; i < 10; i++) sty_ui(20);
-    lua_getglobal(L, "painted");
-    CHECK(lua_tointeger(L, -1) > 10);
-    lua_pop(L, 1);
-    CHECK(lua_gettop(L) == 0);                      /* painting leaves nothing behind */
-    shot(dir, "20-lua-painter");
-    lg_set_painter(0, 0);
-    lg_close_popups();
-    /* the sandbox: nothing outside drawing is there */
-    {
-        static const char *const outside[] = {
-            "io.open('/etc/passwd')", "os.execute('true')", "require('io')", "dofile('/etc/passwd')",
-            "loadfile('/etc/passwd')", "package.loadlib('x', 'y')", "debug.getinfo(1)", "string.dump(print)",
-            "load(string.char(27) .. 'Lua')()", "getmetatable('').__index.dump(print)", "collectgarbage('stop')"};
-        for (i = 0; i < (int)(sizeof outside / sizeof outside[0]); i++) {
-            int ran = lg_lua_run(L, outside[i], strlen(outside[i]), "=escape", error, sizeof error);
-            if (ran) printf("sandbox let through: %s\n", outside[i]);
-            CHECK(!ran);
-        }
-    }
-    /* text through load still works, in the sandbox */
-    CHECK(lg_lua_run(L, "assert(load('return 1 + 1')() == 2)", strlen("assert(load('return 1 + 1')() == 2)"), "=load", error, sizeof error));
-    CHECK(lg_lua_run(L, "assert(lg.window == nil and lg.button == nil)", strlen("assert(lg.window == nil and lg.button == nil)"), "=theme", error, sizeof error));
-    /* a script that never stops is stopped; one that eats memory gets no more; the script lives on */
-    CHECK(!lg_lua_run(L, "while true do end", strlen("while true do end"), "=loop", error, sizeof error));
-    CHECK(strstr(error, "took too long") != 0);
-    {
-        const char loop[] = "while true do pcall(function() while true do end end) end";
-        CHECK(!lg_lua_run(L, loop, sizeof loop - 1, "=protected loop", error, sizeof error));
-        CHECK(strstr(error, "took too long") != 0);
-    }
-    {   /* nor does an xpcall handler that never returns: Lua runs no hooks inside a hook's own error */
-        const char *loops[] = {"xpcall(function() while true do end end, function() while true do end end)",
-                               "xpcall(error, function() while true do end end)"};
-        int k;
-        for (k = 0; k < 2; k++) {
-            CHECK(!lg_lua_run(L, loops[k], strlen(loops[k]), "=handler", error, sizeof error));
-            CHECK(strstr(error, "took too long") != 0);
-        }
-        {
-            const char *normal = "local ok, e = xpcall(error, function(m) return 'saw ' .. m end, 'x') assert(not ok and e == 'saw x')";
-            CHECK(lg_lua_run(L, normal, strlen(normal), "=handled", error, sizeof error));
-        }
-    }
-    CHECK(!lg_lua_run(L, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end", strlen("local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(1000) .. i end"), "=memory", error, sizeof error));
-    CHECK(lg_lua_run(L, "ok = 1", strlen("ok = 1"), "=after", error, sizeof error));
-    /* a broken painter falls back to the style's own drawing */
-    CHECK(lg_lua_run(L, "function parts.button() error('broken') end", strlen("function parts.button() error('broken') end"), "=broken", error, sizeof error));
-    lg_set_painter(lg_lua_painter, L);
-    for (i = 0; i < 3; i++) sty_ui(20);
-    CHECK(strstr(lg_lua_last_error(L), "broken") != 0);
-    CHECK(lua_gettop(L) == 0);
-    lg_set_painter(0, 0);
-    lg_close_popups();
-    lg_lua_close(L);
-}
-
-static void lua_eval(lua_State *L, const char *code) {
-    char error[256];
-    int ok = lg_lua_run(L, code, strlen(code), "=test", error, sizeof error);
-    if (!ok) printf("%s\n", error);
-    CHECK(ok);
-}
-
-static void lua_app_frame(lua_State *L, int expected) {
-    int ok;
-    lg_begin_frame(W, H, 1.0f / 60);
-    ok = lg_lua_frame(L);
-    if (expected && !ok) printf("%s\n", lg_lua_last_error(L));
-    CHECK(ok == expected);
-    CHECK(!lg__c.box && !lg__c.nclips && !lg__c.nids);
-    CHECK(lua_gettop(L) == 0);
-    lg_end_frame();
-}
-
-static void lua_app(void) {
-    static const char code[] =
-        "local count, enabled, name = 0, false, 'Loguia'\n"
-        "function verify()\n"
-        "  assert(count == 1, 'click count: ' .. count)\n"
-        "  assert(enabled, 'checkbox did not change')\n"
-        "  assert(name == 'Loguia!', 'text input: ' .. name)\n"
-        "  return true\n"
-        "end\n"
-        "function with_table(t) return t.value end\n"
-        "function frame(w, h, dt)\n"
-        "  assert(w == 1100 and h == 680 and dt > 0)\n"
-        "  lg.window('Lua app', 320, 110, 340, 300, 0, function()\n"
-        "    if lg.button('Count') then count = count + 1 end\n"
-        "    bx, by = lg.item_rect()\n"
-        "    enabled = lg.checkbox('Enabled', enabled)\n"
-        "    cx, cy = lg.item_rect()\n"
-        "    if focus then lg.focus_next(); focus = false end\n"
-        "    local changed, enter\n"
-        "    name, changed, enter = lg.input_text('Name', name, 32, 'Enter a name')\n"
-        "    if lg.key_pressed('end') then saw_key = true end\n"
-        "    if lg.mouse_released() then saw_release = true end\n"
-        "  end)\n"
-        "end\n";
-    lua_State *L = lg_lua_open_app(4 << 20);
-    const lg_draw_list *draw;
-    int i;
-    static const char *const x[] = {"bx", "cx"}, *const y[] = {"by", "cy"};
-    CHECK(L != NULL);
-    if (!L) return;
-    lg_shutdown();
-    lg_init();
-    lua_eval(L, code);
-    CHECK(!lg_lua_frame(L));
-    lg_input_mouse_pos(0, 0);
-    lua_app_frame(L, 1);
-    draw = lg_get_draw_list();
-    CHECK(draw->vertex_count > 0 && draw->index_count > 0);
-    for (i = 0; i < 2; i++) {
-        float px, py;
-        lua_getglobal(L, x[i]); px = (float)lua_tonumber(L, -1);
-        lua_getglobal(L, y[i]); py = (float)lua_tonumber(L, -1);
-        lua_pop(L, 2);
-        lg_input_mouse_pos(px + 3, py + 3);
-        lua_app_frame(L, 1);
-        lg_input_mouse_button(0, 1);
-        lua_app_frame(L, 1);
-        lg_input_mouse_button(0, 0);
-        lua_app_frame(L, 1);
-    }
-    lua_eval(L, "focus = true");
-    lua_app_frame(L, 1);
-    lg_input_key(LG_KEY_END, 1);
-    lua_app_frame(L, 1);
-    lg_input_key(LG_KEY_END, 0);
-    lg_input_char('!');
-    lua_app_frame(L, 1);
-    lua_eval(L, "assert(verify())");
-    CHECK(lg_lua_call(L, "verify", 0));
-    lua_eval(L, "assert(saw_key and saw_release)");
-    lua_newtable(L);
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "value");
-    CHECK(lg_lua_call(L, "with_table", 1) && lua_gettop(L) == 0);
-
-    lua_eval(L, "function frame() lg.window('Broken', 10, 10, 200, 200, 0, function() "
-                "lg.panel('Panel', 100, 100, 0, function() "
-                "lg.push_clip(0, 0, 1, 1); error('broken panel') end) end) end");
-    lua_app_frame(L, 0);
-    CHECK(strstr(lg_lua_last_error(L), "broken panel") != NULL);
-    lua_eval(L, "function frame() lg.button('Outside') end");
-    lua_app_frame(L, 0);
-    CHECK(strstr(lg_lua_last_error(L), "needs a window") != NULL);
-    lua_eval(L, code);
-    lua_app_frame(L, 1);
-    lg_lua_close(L);
-}
-#endif
 
 
 /* ---- accessibility: what a screen reader sees, and what it can do ---- */
@@ -1894,10 +1698,6 @@ int main(int argc, char **argv) {
     accessibility(dir);
     drag_and_drop(dir);
     styles(dir);
-#ifdef LOGUIA_TEST_LUA
-    lua_sandbox(dir);
-    lua_app();
-#endif
     retained();
     contexts();
     new_controls();
