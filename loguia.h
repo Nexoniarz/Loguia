@@ -6633,6 +6633,171 @@ static void lg__snap_pop(lg__snap *s, int *n, char *buf, int cap) {
 
 #define LG__EDIT_MULTI 0x100
 
+/* Typing, moving, deleting, the clipboard and undo for the focused field. Returns LG_INPUT_*. */
+static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float wrap, int page, int by_key) {
+    lg__ctx *c = &lg__c;
+    int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
+    int len = (int)strlen(buf), result = 0, i, a, e, kind = 0, pushed = 0;
+    const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
+
+    c->focus_seen = 1;
+    if (c->caret > len) c->caret = len;
+    if (c->sel > len) c->sel = len;
+    if (c->undo_id != id) {             /* another field: its history starts empty */
+        lg__snap_clear(c->undo, &c->nundo); lg__snap_clear(c->redo, &c->nredo);
+        c->undo_id = id; c->undo_kind = 0;
+    }
+    /* what is about to change the text? typing joins into one step, anything else is a step of its own */
+    if (!fixed) {
+        if (c->nchars) kind = 1;
+        if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
+            (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
+        if (secret) kind = 0;           /* no copies of a password in the history */
+        if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
+    }
+    for (i = 0; i < c->nchars && !fixed; i++) {
+        char u[4];
+        result |= lg__type(buf, cap, u, lg__utf8_put(c->chars[i], u));
+    }
+    if (multi && !by_key && !fixed) {
+        for (i = c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
+        for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
+    }
+    len = (int)strlen(buf);
+    for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--)
+        lg__edit_horizontal(buf, len, wrap, -1, sh[LG_KEY_LEFT]);
+    for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--)
+        lg__edit_horizontal(buf, len, wrap, 1, sh[LG_KEY_RIGHT]);
+    if (multi) {        /* up and down keep the caret at the same distance from the left */
+        int direction;
+        for (direction = -1; direction <= 1; direction += 2) {
+            int arrow = direction < 0 ? LG_KEY_UP : LG_KEY_DOWN;
+            int page_key = direction < 0 ? LG_KEY_PAGE_UP : LG_KEY_PAGE_DOWN;
+            for (i = c->key_pressed[arrow] + page * c->key_pressed[page_key]; i > 0; i--) {
+                int row = lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+                float x = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
+                if (direction < 0 ? row == 0 : e >= len) {
+                    c->caret = direction < 0 ? 0 : len;
+                    c->edit_trailing = direction > 0;
+                } else {
+                    lg__row_at(buf, len, wrap, row + direction, &a, &e);
+                    c->caret = lg__edit_hit(buf, len, wrap, a, e, x, &c->edit_trailing);
+                }
+                if (!sh[arrow] && !sh[page_key]) lg__edit_anchor();
+            }
+        }
+    }
+    if (c->key_pressed[LG_KEY_HOME] || c->key_pressed[LG_KEY_END]) {
+        int end = c->key_pressed[LG_KEY_END] != 0, key = end ? LG_KEY_END : LG_KEY_HOME;
+        lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
+        if (ctrl[key]) { c->caret = end ? len : 0; c->edit_trailing = end; }
+        else c->caret = lg__edit_hit(buf, len, wrap, a, e, end ? 1e30f : -1e30f, &c->edit_trailing);
+        if (!sh[key]) lg__edit_anchor();
+    }
+    for (i = c->key_pressed[LG_KEY_BACKSPACE]; i > 0 && !fixed; i--) {
+        if (c->sel == c->caret) c->sel = lg__prev_char(buf, c->caret);
+        result |= lg__delete_selection(buf, (int)strlen(buf));
+    }
+    for (i = c->key_pressed[LG_KEY_DELETE]; i > 0 && !fixed; i--) {
+        if (c->sel == c->caret) c->sel = lg__next_char(buf, c->caret, (int)strlen(buf));
+        result |= lg__delete_selection(buf, (int)strlen(buf));
+    }
+    len = (int)strlen(buf);
+    if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; c->edit_sel_trailing = 0; c->edit_trailing = 1; }
+    if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret && !secret) {
+        char keep;
+        a = c->caret < c->sel ? c->caret : c->sel; e = c->caret < c->sel ? c->sel : c->caret;
+        keep = buf[e];
+        buf[e] = 0;
+        c->clip_set(c->clip_user, buf + a);
+        buf[e] = keep;
+        if (ctrl[LG_KEY_X] && !fixed) result |= lg__delete_selection(buf, len);
+    }
+    if (ctrl[LG_KEY_V] && c->clip_get && !fixed) {
+        const char *t = c->clip_get(c->clip_user);
+        if (t && *t) {
+            result |= lg__delete_selection(buf, (int)strlen(buf));
+            for (;;) {          /* line ends from Windows lose their '\r'; a one-line field takes the first line only */
+                int n = 0;
+                while (t[n] && t[n] != '\r' && (multi || t[n] != '\n')) n++;
+                result |= lg__insert(buf, cap, t, n);
+                if (!multi || t[n] != '\r') break;
+                t += n + 1;
+            }
+        }
+    }
+    if (kind && result) { c->undo_kind = kind; c->undo_time = c->time; lg__snap_clear(c->redo, &c->nredo); }
+    else if (pushed) LOGUIA_FREE(c->undo[--c->nundo].text);         /* nothing changed after all */
+    /* Ctrl+Z takes a step back, Ctrl+Y or Ctrl+Shift+Z forward again */
+    if (!fixed && ctrl[LG_KEY_Z] && !sh[LG_KEY_Z] && c->nundo) {
+        lg__snap_push(c->redo, &c->nredo, buf);
+        lg__snap_pop(c->undo, &c->nundo, buf, cap);
+        c->undo_kind = 0; result |= LG_INPUT_CHANGED;
+    } else if (!fixed && (ctrl[LG_KEY_Y] || (ctrl[LG_KEY_Z] && sh[LG_KEY_Z])) && c->nredo) {
+        lg__snap_push(c->undo, &c->nundo, buf);
+        lg__snap_pop(c->redo, &c->nredo, buf, cap);
+        c->undo_kind = 0; result |= LG_INPUT_CHANGED;
+    }
+    len = (int)strlen(buf);
+    if (!multi && !by_key && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) { result |= LG_INPUT_ENTER; if (!(flags & LG_EDIT_KEEP_FOCUS)) c->focus = 0; }
+    if (c->key_pressed[LG_KEY_ESCAPE]) c->focus = 0;
+    return result;
+}
+
+/* line numbers: one for every line, not for the folded pieces of a line */
+static void lg__edit_gutter(const lg__box *b, const char *buf, int len, float wrap, lg__rect in, float gutter, lg__rect cl, int focused) {
+    lg__ctx *c = &lg__c;
+    lg_style *s = &c->style;
+    float lh = lg__line_h(), y = in.y, gx = b->lay.x0 + gutter - s->padding_x;
+    int a, e, next, line = 0;
+    for (a = 0;; a = next, y += lh) {
+        e = lg__trow(buf, a, len, wrap, &next);
+        if (a == 0 || buf[a - 1] == '\n') {
+            line++;
+            if (y + lh > cl.y && y < cl.y + cl.h) {
+                char num[12];
+                int n = lg__itoa((unsigned int)line, num), here = focused && c->caret >= a && c->caret <= lg__line_end(buf, a, len);
+                lg__text(gx - s->padding_x - lg__text_w(num, num + n), y, num, num + n, lg__col(here ? LG_COL_TEXT : LG_COL_TEXT_DIM));
+            }
+        }
+        if (e >= len) break;
+    }
+    lg__fill(lg__r(gx, b->inner.y, 1, b->inner.h), lg__col(LG_COL_SEPARATOR));
+}
+
+/* the word an input method is composing, at the caret */
+static void lg__edit_composing(void) {
+    lg__ctx *c = &lg__c;
+    const char *t = c->compose, *te = t + strlen(t);
+    int layer = c->layer;
+    float lh = lg__line_h(), tw = lg__text_w(t, te);
+    lg__rect box = lg__r(c->ime.x - 2, c->ime.y - 1, tw + 4, lh + 2);
+    c->layer = 0x7FFFFFE8;
+    lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
+    lg__fill(box, lg__col(LG_COL_FRAME_HOVER));
+    lg__text(c->ime.x, c->ime.y, t, te, lg__col(LG_COL_TEXT));
+    lg__fill(lg__r(c->ime.x, c->ime.y + lh - 1, tw, 1), lg__col(LG_COL_ACCENT));     /* underlined, as composing text is */
+    if (((int)(c->time * 2) & 1) == 0) lg__fill(lg__r(c->ime.x + lg__text_w(t, t + c->compose_caret), c->ime.y, 1, lh), lg__col(LG_COL_TEXT));
+    lg__pop_clip();
+    c->layer = layer;
+}
+
+/* the field, as screen readers see it */
+static void lg__edit_describe(unsigned int id, const char *label, const char *buf, int flags, lg__rect r) {
+    lg__ctx *c = &lg__c;
+    int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
+    const char *le = lg__label_end(label);
+    int role = multi ? LG_ROLE_TEXT_EDITOR : secret ? LG_ROLE_PASSWORD_FIELD : LG_ROLE_TEXT_FIELD;
+    int i;
+    if (lg__ax_add(role, id, r, le > label ? label : c->edit_hint, le > label ? le : 0,
+                   LG_ACCESS_FOCUSABLE | (fixed ? LG_ACCESS_READ_ONLY : LG_ACCESS_EDITABLE) | (multi ? LG_ACCESS_MULTILINE : 0)) < 0) return;
+    i = c->ax_last;
+    if (secret) c->ax_soff[i * 4 + 2] = lg__ax_dots(buf);       /* how long it is, never what it is */
+    else lg__ax_set_text(i, 2, buf, 0);
+    if (le > label && c->edit_hint) lg__ax_set_text(i, 1, c->edit_hint, 0);
+    if (c->focus == id) { c->ax[i].caret = lg__ax_chars(buf, c->caret); c->ax[i].selection = lg__ax_chars(buf, c->sel); }
+}
+
 /* One-line fields and many-line editors are the same thing; the editor sits in a scrolling panel.
    at: a one-line field exactly there, taking no room in the layout (a slider being typed into). */
 static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int flags, float pw, float ph, const lg__rect *at) {
@@ -6642,11 +6807,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     lg__rect r, in, cl;
     int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), hov, held, result = 0, focused, i, a, e, next, sa, sb, rows = 1, caret0, by_key, page = 1;
-    int kind = 0, pushed = 0, lines = 1, line, caret_row;
+    int lines = 1, caret_row;
     int selection_requested = 0;
     lg__ax_request request;
     int shift = c->key_down[LG_KEY_SHIFT];
-    const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
     float lh = lg__line_h(), scroll, max_w = 0, view = 0, y, wrap = -1, gutter = 0;
 
     if (multi) {
@@ -6731,107 +6895,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     caret0 = c->caret;
 
     if (focused) {
-        c->focus_seen = 1;
-        if (c->caret > len) c->caret = len;
-        if (c->sel > len) c->sel = len;
-        if (c->undo_id != id) {             /* another field: its history starts empty */
-            lg__snap_clear(c->undo, &c->nundo); lg__snap_clear(c->redo, &c->nredo);
-            c->undo_id = id; c->undo_kind = 0;
-        }
-        /* what is about to change the text? typing joins into one step, anything else is a step of its own */
-        if (!fixed) {
-            if (c->nchars) kind = 1;
-            if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
-                (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
-            if (secret) kind = 0;           /* no copies of a password in the history */
-            if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
-        }
-        for (i = 0; i < c->nchars && !fixed; i++) {
-            char u[4];
-            result |= lg__type(buf, cap, u, lg__utf8_put(c->chars[i], u));
-        }
-        if (multi && !by_key && !fixed) {
-            for (i = c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
-            for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
-        }
+        result |= lg__edit_keys(id, buf, cap, flags, wrap, page, by_key);
         len = (int)strlen(buf);
-        for (i = c->key_pressed[LG_KEY_LEFT]; i > 0; i--)
-            lg__edit_horizontal(buf, len, wrap, -1, sh[LG_KEY_LEFT]);
-        for (i = c->key_pressed[LG_KEY_RIGHT]; i > 0; i--)
-            lg__edit_horizontal(buf, len, wrap, 1, sh[LG_KEY_RIGHT]);
-        if (multi) {        /* up and down keep the caret at the same distance from the left */
-            int direction;
-            for (direction = -1; direction <= 1; direction += 2) {
-                int arrow = direction < 0 ? LG_KEY_UP : LG_KEY_DOWN;
-                int page_key = direction < 0 ? LG_KEY_PAGE_UP : LG_KEY_PAGE_DOWN;
-                for (i = c->key_pressed[arrow] + page * c->key_pressed[page_key]; i > 0; i--) {
-                    int row = lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
-                    float x = lg__edit_x(buf, len, wrap, a, e, c->caret, c->edit_trailing);
-                    if (direction < 0 ? row == 0 : e >= len) {
-                        c->caret = direction < 0 ? 0 : len;
-                        c->edit_trailing = direction > 0;
-                    } else {
-                        lg__row_at(buf, len, wrap, row + direction, &a, &e);
-                        c->caret = lg__edit_hit(buf, len, wrap, a, e, x, &c->edit_trailing);
-                    }
-                    if (!sh[arrow] && !sh[page_key]) lg__edit_anchor();
-                }
-            }
-        }
-        if (c->key_pressed[LG_KEY_HOME] || c->key_pressed[LG_KEY_END]) {
-            int end = c->key_pressed[LG_KEY_END] != 0, key = end ? LG_KEY_END : LG_KEY_HOME;
-            lg__cursor_row(buf, len, wrap, c->caret, c->edit_trailing, &a, &e);
-            if (ctrl[key]) { c->caret = end ? len : 0; c->edit_trailing = end; }
-            else c->caret = lg__edit_hit(buf, len, wrap, a, e, end ? 1e30f : -1e30f, &c->edit_trailing);
-            if (!sh[key]) lg__edit_anchor();
-        }
-        for (i = c->key_pressed[LG_KEY_BACKSPACE]; i > 0 && !fixed; i--) {
-            if (c->sel == c->caret) c->sel = lg__prev_char(buf, c->caret);
-            result |= lg__delete_selection(buf, (int)strlen(buf));
-        }
-        for (i = c->key_pressed[LG_KEY_DELETE]; i > 0 && !fixed; i--) {
-            if (c->sel == c->caret) c->sel = lg__next_char(buf, c->caret, (int)strlen(buf));
-            result |= lg__delete_selection(buf, (int)strlen(buf));
-        }
-        len = (int)strlen(buf);
-        if (ctrl[LG_KEY_A]) { c->sel = 0; c->caret = len; c->edit_sel_trailing = 0; c->edit_trailing = 1; }
-        if ((ctrl[LG_KEY_C] || ctrl[LG_KEY_X]) && c->clip_set && c->sel != c->caret && !secret) {
-            char keep;
-            a = c->caret < c->sel ? c->caret : c->sel; e = c->caret < c->sel ? c->sel : c->caret;
-            keep = buf[e];
-            buf[e] = 0;
-            c->clip_set(c->clip_user, buf + a);
-            buf[e] = keep;
-            if (ctrl[LG_KEY_X] && !fixed) result |= lg__delete_selection(buf, len);
-        }
-        if (ctrl[LG_KEY_V] && c->clip_get && !fixed) {
-            const char *t = c->clip_get(c->clip_user);
-            if (t && *t) {
-                result |= lg__delete_selection(buf, (int)strlen(buf));
-                for (;;) {          /* line ends from Windows lose their '\r'; a one-line field takes the first line only */
-                    int n = 0;
-                    while (t[n] && t[n] != '\r' && (multi || t[n] != '\n')) n++;
-                    result |= lg__insert(buf, cap, t, n);
-                    if (!multi || t[n] != '\r') break;
-                    t += n + 1;
-                }
-            }
-        }
-        if (kind && result) { c->undo_kind = kind; c->undo_time = c->time; lg__snap_clear(c->redo, &c->nredo); }
-        else if (pushed) LOGUIA_FREE(c->undo[--c->nundo].text);         /* nothing changed after all */
-        /* Ctrl+Z takes a step back, Ctrl+Y or Ctrl+Shift+Z forward again */
-        if (!fixed && ctrl[LG_KEY_Z] && !sh[LG_KEY_Z] && c->nundo) {
-            lg__snap_push(c->redo, &c->nredo, buf);
-            lg__snap_pop(c->undo, &c->nundo, buf, cap);
-            c->undo_kind = 0; result |= LG_INPUT_CHANGED;
-        } else if (!fixed && (ctrl[LG_KEY_Y] || (ctrl[LG_KEY_Z] && sh[LG_KEY_Z])) && c->nredo) {
-            lg__snap_push(c->undo, &c->nundo, buf);
-            lg__snap_pop(c->redo, &c->nredo, buf, cap);
-            c->undo_kind = 0; result |= LG_INPUT_CHANGED;
-        }
-        len = (int)strlen(buf);
-        if (!multi && !by_key && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) { result |= LG_INPUT_ENTER; if (!(flags & LG_EDIT_KEEP_FOCUS)) c->focus = 0; }
-        if (c->key_pressed[LG_KEY_ESCAPE]) c->focus = 0;
     }
 
     /* how big the text is */
@@ -6877,22 +6942,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         }
     }
     cl = lg__clip();
-    if (gutter > 0) {       /* line numbers: one for every line, not for the folded pieces of a line */
-        float gx = b->lay.x0 + gutter - s->padding_x;
-        for (a = 0, y = in.y, line = 0, i = 0;; a = next, y += lh, i++) {
-            e = lg__trow(buf, a, len, wrap, &next);
-            if (a == 0 || buf[a - 1] == '\n') {
-                line++;
-                if (y + lh > cl.y && y < cl.y + cl.h) {
-                    char num[12];
-                    int n = lg__itoa((unsigned int)line, num), here = focused && c->caret >= a && c->caret <= lg__line_end(buf, a, len);
-                    lg__text(gx - s->padding_x - lg__text_w(num, num + n), y, num, num + n, lg__col(here ? LG_COL_TEXT : LG_COL_TEXT_DIM));
-                }
-            }
-            if (e >= len) break;
-        }
-        lg__fill(lg__r(gx, b->inner.y, 1, b->inner.h), lg__col(LG_COL_SEPARATOR));
-    }
+    if (gutter > 0) lg__edit_gutter(b, buf, len, wrap, in, gutter, cl, focused);
     lg__push_clip(lg__r(in.x, r.y, in.w, r.h));
     cl = lg__clip();
     if (!multi && !len && c->edit_hint && !(focused && c->compose[0])) {
@@ -6951,20 +7001,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     lg__pop_clip();
     c->mask_cp = 0;
-    if (focused && c->compose[0] && c->ime_frame == c->frame) {      /* the word an input method is composing, at the caret */
-        const char *t = c->compose, *te = t + strlen(t);
-        int layer = c->layer;
-        float tw = lg__text_w(t, te);
-        lg__rect box = lg__r(c->ime.x - 2, c->ime.y - 1, tw + 4, lh + 2);
-        c->layer = 0x7FFFFFE8;
-        lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
-        lg__fill(box, lg__col(LG_COL_FRAME_HOVER));
-        lg__text(c->ime.x, c->ime.y, t, te, lg__col(LG_COL_TEXT));
-        lg__fill(lg__r(c->ime.x, c->ime.y + lh - 1, tw, 1), lg__col(LG_COL_ACCENT));     /* underlined, as composing text is */
-        if (((int)(c->time * 2) & 1) == 0) lg__fill(lg__r(c->ime.x + lg__text_w(t, t + c->compose_caret), c->ime.y, 1, lh), lg__col(LG_COL_TEXT));
-        lg__pop_clip();
-        c->layer = layer;
-    }
+    if (focused && c->compose[0] && c->ime_frame == c->frame) lg__edit_composing();
     if (multi) {
         lg__end_panel();
         c->item_rect = b->rect;
@@ -6973,18 +7010,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         lg__label_after(r, label);
     }
     c->item_id = id;
-    {
-        const char *le = lg__label_end(label);
-        int role = multi ? LG_ROLE_TEXT_EDITOR : secret ? LG_ROLE_PASSWORD_FIELD : LG_ROLE_TEXT_FIELD;
-        if (lg__ax_add(role, id, multi ? b->rect : r, le > label ? label : c->edit_hint, le > label ? le : 0,
-                       LG_ACCESS_FOCUSABLE | (fixed ? LG_ACCESS_READ_ONLY : LG_ACCESS_EDITABLE) | (multi ? LG_ACCESS_MULTILINE : 0)) >= 0) {
-            int i = c->ax_last;
-            if (secret) c->ax_soff[i * 4 + 2] = lg__ax_dots(buf);       /* how long it is, never what it is */
-            else lg__ax_set_text(i, 2, buf, 0);
-            if (le > label && c->edit_hint) lg__ax_set_text(i, 1, c->edit_hint, 0);
-            if (c->focus == id) { c->ax[i].caret = lg__ax_chars(buf, c->caret); c->ax[i].selection = lg__ax_chars(buf, c->sel); }
-        }
-    }
+    lg__edit_describe(id, label, buf, flags, multi ? b->rect : r);
     lg__ring(multi ? b->rect : r);
     if (c->edit_menu == id) {   /* its menu is drawn when its window ends (lg__edit_menu), in the window's own style */
         c->edit_menu_box = c->win;

@@ -58,8 +58,8 @@ compare with `diff -r`.
 Known rough edges, worth knowing before you touch them:
 
 - `lg__ctx` holds the state of every feature in one struct.
-- `lg__edit` (`core/edit.c`) is one very long function: input, undo, layout, drawing and
-  accessibility together, with `#ifdef` branches for shaping and Windows.
+- `lg__edit` (`core/edit.c`) is still long: focus, mouse, layout and row drawing, with `#ifdef`
+  branches for shaping and Windows.
 - The Windows accessibility bridge is called from inside the core (`lg__uia_record_*`).
 - Modules reach into core internals: retained reads `lg__c` directly.
 - Many allocations in the core are not checked for failure.
