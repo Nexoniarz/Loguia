@@ -12,7 +12,10 @@ Make a native window, add a few controls, or draw an interface inside an app you
 
 Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before including it in exactly one C or C++ file. Include `loguia.h` normally everywhere else. The core comes with a font and needs no extra libraries.
 
-With the immediate-mode API, you describe the interface each frame. `lg_button` tells you right there whether it was clicked. If you prefer to build the interface once and update it as things change, use the [retained widget tree](#retained-mode).
+Loguia has two ways to build an interface. Both are always available, so pick whichever suits the job, or mix them:
+
+- **Immediate mode:** you describe the interface in C every frame. `lg_button` tells you right there whether it was clicked.
+- **Retained mode:** you build the interface once, from a [`.ui` file](UI-FORMAT.md) or from C, and update it as things change. See [retained mode](#retained-mode).
 
 [First window](#a-whole-program) · [API reference](DOC.md) · [Modules](#modules) · [Drawing](#drawing) · [Widgets](#widgets) · [Tests and source](#working-on-loguia)
 
@@ -30,6 +33,8 @@ Use Loguia for a tool inside a game, a small desktop app, or a program with its 
 
 ## A whole program
 
+The same window both ways. Immediate mode:
+
 ```c
 #define LOGUIA_IMPLEMENTATION
 #define LOGUIA_WINDOW
@@ -46,6 +51,44 @@ int main(void) {
         lg_end();
         lg_window_end_frame(0x0E1116FF);
     }
+    lg_window_close();
+    return 0;
+}
+```
+
+Retained mode, with the layout in a `hello.ui` file next to the program:
+
+```json
+{ "version": 1, "root": [
+  { "type": "window", "label": "Hello", "rect": [20, 20, 300, 200], "children": [
+    { "type": "button", "id": "press", "label": "Press me" },
+    { "type": "label",  "id": "count", "label": "Clicks: 0" }
+  ] }
+] }
+```
+
+```c
+#define LOGUIA_IMPLEMENTATION
+#define LOGUIA_WINDOW
+#include "loguia.h"
+#include <stdio.h>
+
+int main(void) {
+    int clicks = 0;
+    char error[128], text[32];
+    lg_retained *ui;
+    if (!lg_window_open("Hello", 400, 300)) return 1;
+    ui = lg_ui_load_file("hello.ui", error, sizeof error);
+    if (!ui) { puts(error); lg_window_close(); return 1; }
+    while (lg_window_begin_frame()) {
+        lg_retained_draw(ui);
+        if (lg_node_events(lg_ui_find(ui, "press")) & LG_NODE_ACTIVATED) {
+            snprintf(text, sizeof text, "Clicks: %d", ++clicks);
+            lg_node_set_label(lg_ui_find(ui, "count"), text);
+        }
+        lg_window_end_frame(0x0E1116FF);
+    }
+    lg_retained_destroy(ui);
     lg_window_close();
     return 0;
 }
