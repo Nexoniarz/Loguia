@@ -237,13 +237,14 @@ static int lg__clockwise(float *p, int n) {
 }
 /* a line through n points, not closed, with soft long edges. Thinner than a pixel, it fades
    instead of getting thinner */
-static void lg__strip(const float *p, int n, float t, unsigned int col) {
-    float aa = 0.5f / lg__c.pixel_scale, h = t * 0.5f, off[4], wu = lg__wu(), wv = lg__wv();
+static void lg__strip_ex(const float *p, int n, float t, unsigned int col, const unsigned int *cols) {
+    float aa = 0.5f / lg__c.pixel_scale, h = t * 0.5f, off[4], wu = lg__wu(), wv = lg__wv(), thin = 1;
     unsigned int *idx, base, clear;
     lg_vertex *v;
     int i, k;
-    if (n < 2 || t <= 0 || !(col & 255)) return;
+    if (n < 2 || t <= 0 || (!cols && !(col & 255))) return;
     if (h < aa) {
+        thin = h / aa;
         float al = (float)(col & 255) * h / aa;
         col = (col & 0xFFFFFF00u) | (unsigned int)(al < 1 ? 1 : al);
         h = aa;
@@ -265,6 +266,10 @@ static void lg__strip(const float *p, int n, float t, unsigned int col) {
         if (i > 0 && i < n - 1) { nx *= 0.5f; ny *= 0.5f; }
         d2 = nx * nx + ny * ny;
         if (d2 > 0.000001f) { float inv = 1 / d2; if (inv > 4) inv = 4; nx *= inv; ny *= inv; }
+        if (cols) {
+            col = (cols[i] & 0xFFFFFF00u) | (unsigned int)((float)(cols[i] & 255) * thin + 0.5f);
+            clear = col & 0xFFFFFF00u;
+        }
         for (k = 0; k < 4; k++)
             lg__vert(v + 4 * i + k, p[2 * i] + nx * off[k], p[2 * i + 1] + ny * off[k], wu, wv, k == 0 || k == 3 ? clear : col);
     }
@@ -273,6 +278,7 @@ static void lg__strip(const float *p, int n, float t, unsigned int col) {
         for (k = 0; k < 3; k++, a++, b++) { *idx++ = a; *idx++ = b; *idx++ = b + 1; *idx++ = a; *idx++ = b + 1; *idx++ = a + 1; }
     }
 }
+static void lg__strip(const float *p, int n, float t, unsigned int col) { lg__strip_ex(p, n, t, col, 0); }
 /* a line of thickness t along the inside of the path */
 static void lg__poly_line(const float *p, int n, float t, unsigned int col) {
     float o[2 * LG__PATH_MAX], off[4], aa = 0.5f / lg__c.pixel_scale, wu = lg__wu(), wv = lg__wv();
@@ -383,6 +389,9 @@ LGDEF void lg_draw_line(float x0, float y0, float x1, float y1, float t, unsigne
 }
 LGDEF void lg_draw_polyline(const float *points, int count, float t, unsigned int rgba) {
     if (points) lg__strip(points, count, t, rgba);
+}
+LGDEF void lg_draw_polyline_colors(const float *points, const unsigned int *rgba, int count, float t) {
+    if (points && rgba) lg__strip_ex(points, count, t, 0xFFFFFFFFu, rgba);
 }
 LGDEF void lg_draw_gradient(float x, float y, float w, float h, unsigned int top, unsigned int bottom) {
     lg_vertex *v;
@@ -587,6 +596,51 @@ static float lg__anim_key(unsigned int key, float target, float seconds) {
         memcpy(slot, &value, sizeof value);
     }
     return value;
+}
+static float *lg__state_float(unsigned int key, float initial) {
+    int bits;
+    memcpy(&bits, &initial, sizeof bits);
+    return (float *)(void *)lg__state(key, bits);
+}
+LGDEF float lg_spring(const char *id, float from, float target, float seconds, float damping) {
+    unsigned int key = lg__hash("#spring", 7, lg__id(id));
+    float value, speed, left, w;
+    float *v = lg__state_float(key, from), *s;
+    memcpy(&value, v, sizeof value);
+    s = lg__state_float(lg__hash("v", 1, key), 0);
+    memcpy(&speed, s, sizeof speed);
+    if (!(seconds > 0) || lg__c.reduced_motion) { value = target; speed = 0; }
+    else if (value != target || speed != 0) {
+        w = 11.0f / seconds;
+        for (left = lg__min(lg__c.dt, 0.05f); left > 0; left -= 0.004f) {      /* small steps, so it never blows up */
+            float step = lg__min(left, 0.004f);
+            speed += (w * w * (target - value) - 2 * lg__clamp(damping, 0.05f, 2) * w * speed) * step;
+            value += speed * step;
+        }
+        if (lg__absf(target - value) < 0.001f && lg__absf(speed) < 0.02f) { value = target; speed = 0; }
+        else lg__c.again = 1;
+    }
+    v = lg__state_float(key, from);      /* the second look-up may have emptied a full table */
+    memcpy(v, &value, sizeof value);
+    memcpy(s, &speed, sizeof speed);
+    return value;
+}
+LGDEF void lg_effect_begin(void) {
+    if (lg__c.neffects < 8) lg__c.effect_start[lg__c.neffects] = lg__c.nv;
+    lg__c.neffects++;
+}
+LGDEF void lg_effect_end(float x, float y, float scale_x, float scale_y, float opacity) {
+    int i;
+    LOGUIA_ASSERT(lg__c.neffects > 0 && "lg_effect_end without lg_effect_begin");
+    if (--lg__c.neffects >= 8) return;
+    x += lg__c.move_x; y += lg__c.move_y;
+    opacity = lg__clamp(opacity, 0, 1);
+    for (i = lg__c.effect_start[lg__c.neffects]; i < lg__c.nv; i++) {
+        lg_vertex *v = &lg__c.v[i];
+        v->x = x + (v->x - x) * scale_x;
+        v->y = y + (v->y - y) * scale_y;
+        v->a = (unsigned char)((float)v->a * opacity + 0.5f);
+    }
 }
 /* a damped spring from 0 to 1: past the target by about 9%, then back */
 static float lg__spring(float t) {

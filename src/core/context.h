@@ -74,6 +74,7 @@ typedef struct {
     unsigned char *own_pixels, *own_pixels2;
     float pixel_scale;
     float move_x, move_y, fade;         /* set by a styled node around its drawing: see css.c */
+    int neffects, effect_start[8];      /* lg_effect_begin */
     struct lg_stylesheet *sheet;        /* see lg_set_stylesheet */
     char next_class[96];
     float w, h, dt;
@@ -198,7 +199,8 @@ typedef struct {
     int ax_on, ax_focus, ax_last, reduced_motion;
     int prefers_light;                  /* see lg_set_prefers_dark */
     int disabled, ndisabled;            /* lg_begin_disabled: whether it is, and how deep */
-    struct { int on; float fade; } disabled_stack[32];
+    struct { int on; int neffects, effect_start[8];
+    float fade; } disabled_stack[32];
     float next_margin[4], next_min[2];  /* from .css, for the next widget placed: top, right, bottom, left */
     float over_x, over_y, over_fade;    /* the popup or tooltip about to open: its own .css movement */
     struct { int v0, v1, c0, c1; } overlays[16];   /* what a .css transform leaves alone */

@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.10.2"
+#define LOGUIA_VERSION "0.11.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -186,6 +186,16 @@ LGDEF void lg_init(void);
 LGDEF void lg_shutdown(void);
 LGDEF void lg_begin_frame(float width, float height, float dt);
 LGDEF void lg_end_frame(void);
+/* A value on a damped spring: it speeds up, goes past target and settles, and keeps its speed
+   when the target changes on the way. `from` is where it is the first time id is seen. `seconds`
+   is about how long it takes to come to rest. `damping` 1 never passes the target; lower bounces
+   more (0.6 passes it by about 9 %). With reduced motion it is at target at once. */
+LGDEF float lg_spring(const char *id, float from, float target, float seconds, float damping);
+/* Scales and fades everything drawn between the two calls, like CSS `scale` and `opacity` with
+   `transform-origin` at (x, y). Only the picture changes: widgets are still clicked where they
+   were laid out, and the clipping stays. Up to 8 may be inside one another. */
+LGDEF void lg_effect_begin(void);
+LGDEF void lg_effect_end(float x, float y, float scale_x, float scale_y, float opacity);
 LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at
                                      first, settling softly). It starts at target the first time the id is
@@ -478,6 +488,8 @@ LGDEF void lg_draw_circle(float cx, float cy, float radius, unsigned int rgba); 
 /* A line through count points (x, y, x, y, ...), not closed. Lines, arcs, circles and
    triangles all have soft edges, so slanted and round shapes do not look like stairs. */
 LGDEF void lg_draw_polyline(const float *points, int count, float thickness, unsigned int rgba);
+/* The same with a colour at every point, blended along the line. */
+LGDEF void lg_draw_polyline_colors(const float *points, const unsigned int *rgba, int count, float thickness);
 /* A box whose colour goes from top to bottom, square or with round corners. */
 LGDEF void lg_draw_gradient(float x, float y, float w, float h, unsigned int top, unsigned int bottom);
 LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float radius, unsigned int top, unsigned int bottom);
