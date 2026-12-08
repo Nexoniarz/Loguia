@@ -348,6 +348,7 @@ The native window module opens one platform window. Its frame calls handle event
 | Signature | What it does |
 | --- | --- |
 | `void lg_window_fixed_size(int fixed)` | Chooses whether the next native window can be resized. Set it before opening the window. |
+| `const char *lg_window_renderer(void)` | `"opengl"` or `"software"`: what the window draws with. OpenGL needs `LOGUIA_GL3` defined with `LOGUIA_WINDOW`. |
 | `int lg_window_open(const char *title, int width, int height)` | Opens a native window and initializes Loguia. Returns 1 on success. |
 | `int lg_window_begin_frame(void)` | Processes events and starts the next frame. It can wait while idle and returns 0 when the window closes. |
 | `void lg_window_end_frame(unsigned int background_rgba)` | Ends the frame, draws over the specified background colour and presents it. |
