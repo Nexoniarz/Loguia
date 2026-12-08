@@ -1756,6 +1756,128 @@ static void more_features(void) {
     lg_retained_destroy(tree);
 }
 
+static float rw_[3];
+static int theme_;
+static void review_frame(void) {
+    float x, y;
+    int on = 0, open = 0;
+    lg_begin_frame(800, 600, 0.1f);
+    if (lg_begin("V", 0, 0, 400, 500, 0)) {
+        lg_checkbox("c", &on); lg_item_rect(&x, &y, &rw_[0], 0);
+        lg_button("after"); lg_item_rect(&x, &y, &rw_[1], 0);
+        if (theme_) lg_get_style()->rounding = 11;
+        lg_set_next_class("closed");
+        if (lg_begin_popup("never")) lg_end_popup();
+        lg_button("ok"); lg_item_rect(&x, &y, &rw_[2], 0);
+        (void)open;
+    }
+    lg_end();
+    lg_end_frame();
+}
+static void review_fixes(void) {
+    lg_stylesheet *sheet;
+    char error[128];
+    float plain;
+    int i, hit;
+    lg_init();
+    for (i = 0; i < 3; i++) review_frame();
+    plain = rw_[1];
+    sheet = lg_stylesheet_load("checkbox { width: 300px } .closed { width: 333px } window { border-radius: 3px }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_set_stylesheet(sheet);
+    theme_ = 1;
+    for (i = 0; i < 3; i++) review_frame();
+    CHECK(rw_[0] == 300 && rw_[1] == plain && rw_[2] < 100);
+    CHECK(lg_get_style()->rounding == 11);              /* the app's own change outlives the window */
+    theme_ = 0;
+    lg_stylesheet_free(sheet);
+
+    sheet = lg_stylesheet_load("window { translate: 0 100px } button:hover { width: 222px }", error, sizeof error);
+    lg_set_stylesheet(sheet);
+    lg_input_mouse_pos(30, 60);                         /* where the button was placed, above where it is drawn */
+    for (i = 0, hit = 0; i < 40; i++) {
+        lg_input_mouse_pos(30, 30 + (float)i * 2);
+        review_frame(); review_frame();
+        if (rw_[1] == 222) hit = 1;
+    }
+    CHECK(hit);
+    lg_stylesheet_free(sheet);
+}
+
+static float tree_y, menu_x;
+static void overlay_frame(void) {
+    float x;
+    lg_begin_frame(800, 600, 0.1f);
+    if (lg_begin("O", 0, 0, 400, 500, 0)) {
+        if (lg_tree_begin("node", 0)) { lg_text("in"); lg_tree_end(); }
+        lg_item_rect(0, &tree_y, 0, 0);
+        lg_begin_table("t", 2, 0, LG_TABLE_STRIPES);
+        lg_table_next(); lg_text("a"); lg_table_next(); lg_text("b");
+        lg_end_table();
+        lg_begin_panel("p", 300, 200, 0);
+        lg_open_popup("pop");
+        if (lg_begin_popup("pop")) { lg_button("inside"); lg_item_rect(&x, 0, 0, 0); menu_x = x; lg_end_popup(); }
+        lg_end_panel();
+    }
+    lg_end();
+    lg_end_frame();
+}
+/* how far down and right the vertices of a colour reach */
+static void reach(unsigned int rgb, float *right, float *top, float *bottom) {
+    const lg_draw_list *d = lg_get_draw_list();
+    int i;
+    *right = -1; *top = 1e9f; *bottom = -1;
+    for (i = 0; i < d->vertex_count; i++) {
+        const lg_vertex *v = &d->vertices[i];
+        if (((unsigned int)v->r << 16 | (unsigned int)v->g << 8 | v->b) != rgb) continue;
+        if (v->x > *right) *right = v->x;
+        if (v->y < *top) *top = v->y;
+        if (v->y > *bottom) *bottom = v->y;
+    }
+}
+static void overlay_fixes(void) {
+    lg_stylesheet *sheet;
+    char error[128];
+    float right, top, bottom, top2, bottom2, right2;
+    int i;
+    sheet = lg_stylesheet_load("tr { background: #212223 } popup button { background: #313233 }", error, sizeof error);
+    lg_init();
+    lg_set_stylesheet(sheet);
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 4; i++) overlay_frame();
+    reach(0x212223, &right, &top, &bottom);
+    reach(0x313233, &right2, &top2, &bottom2);
+    lg_stylesheet_free(sheet);
+    sheet = lg_stylesheet_load("tr { background: #212223 } popup button { background: #313233 }"
+        " window { translate: 0 40px } panel { translate: 100px 0; rotate: 10deg }", error, sizeof error);
+    lg_init();
+    lg_set_stylesheet(sheet);
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 4; i++) overlay_frame();
+    {
+        float r, t, b;
+        reach(0x212223, &r, &t, &b);
+        CHECK(t == top + 40 && b == bottom + 40);           /* the row's background moves whole */
+        reach(0x313233, &r, &t, &b);
+        CHECK(r == right2 && t == top2 && b == bottom2);    /* a popup is neither moved nor turned */
+    }
+    lg_stylesheet_free(sheet);
+
+    sheet = lg_stylesheet_load("tree:hover { color: #414243 }", error, sizeof error);
+    lg_init();
+    lg_set_stylesheet(sheet);
+    for (i = 0; i < 2; i++) overlay_frame();
+    lg_input_mouse_pos(20, 35);
+    for (i = 0; i < 3; i++) overlay_frame();
+    lg_input_mouse_button(0, 1); overlay_frame();
+    lg_input_mouse_button(0, 0); overlay_frame();
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 3; i++) overlay_frame();
+    reach(0x414243, &right, &top, &bottom);
+    CHECK(bottom < 0);                                      /* open, and no longer hovered */
+    lg_stylesheet_free(sheet);
+}
+
 static float cell[4][4];
 static int ncell;
 static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
@@ -2491,6 +2613,8 @@ int main(int argc, char **argv) {
     descendants();
     last_features();
     more_features();
+    review_fixes();
+    overlay_fixes();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

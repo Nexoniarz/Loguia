@@ -59,6 +59,18 @@ static lg_vertex *lg__prim(int nv, int ni, void *tex, unsigned int **idx, unsign
 }
 /* Scales, then turns, everything drawn since there were first_vertex vertices and first_cmd
    commands, around the middle of it. Clips made inside `outer` follow, as upright boxes. */
+static void lg__overlay_done(int vertex0, int cmd0) {
+    lg__ctx *c = &lg__c;
+    if (c->noverlays >= 16) return;
+    c->overlays[c->noverlays].v0 = vertex0; c->overlays[c->noverlays].v1 = c->nv;
+    c->overlays[c->noverlays].c0 = cmd0; c->overlays[c->noverlays++].c1 = c->ncmd;
+}
+static int lg__in_overlay(int i, int cmd) {
+    int k;
+    for (k = 0; k < lg__c.noverlays; k++)
+        if (cmd ? i >= lg__c.overlays[k].c0 && i < lg__c.overlays[k].c1 : i >= lg__c.overlays[k].v0 && i < lg__c.overlays[k].v1) return 1;
+    return 0;
+}
 static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float sx, float sy, float degrees) {
     lg__ctx *c = &lg__c;
     float x0, y0, x1, y1, mx, my, sn, cs;
@@ -66,6 +78,7 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     if (first_vertex >= c->nv) return;
     x0 = x1 = c->v[first_vertex].x; y0 = y1 = c->v[first_vertex].y;
     for (i = first_vertex; i < c->nv; i++) {
+        if (lg__in_overlay(i, 0)) continue;
         x0 = lg__min(x0, c->v[i].x); x1 = lg__max(x1, c->v[i].x);
         y0 = lg__min(y0, c->v[i].y); y1 = lg__max(y1, c->v[i].y);
     }
@@ -73,12 +86,16 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     degrees -= 360 * lg__floor(degrees / 360);
     sn = lg__sin(degrees * LG__PI / 180); cs = lg__cos(degrees * LG__PI / 180);
     for (i = first_vertex; i < c->nv; i++) {
+        if (lg__in_overlay(i, 0)) continue;
+        {
         float x = (c->v[i].x - mx) * sx, y = (c->v[i].y - my) * sy;
         c->v[i].x = mx + x * cs - y * sn; c->v[i].y = my + x * sn + y * cs;
+        }
     }
     for (i = first_cmd; i < c->ncmd; i++) {
         lg_cmd *m = &c->cmds[i];
         float ax = 0, ay = 0, bx = 0, by = 0;
+        if (lg__in_overlay(i, 1)) continue;
         if (m->clip_x == outer.x && m->clip_y == outer.y && m->clip_w == outer.w && m->clip_h == outer.h) continue;
         if (m->clip_x < outer.x || m->clip_y < outer.y || m->clip_x + m->clip_w > outer.x + outer.w ||
             m->clip_y + m->clip_h > outer.y + outer.h) continue;       /* a popup: not inside anything */

@@ -199,10 +199,10 @@ LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, f
     int lo, hi;
     if (!c->box || !name || count < 0 || !(row_height >= 1 && row_height <= 1e6f) ||
         (double)count * row_height > 1e9 || c->nids >= LOGUIA_ID_STACK || c->nclips > LOGUIA_CLIP_STACK - 2 ||
-        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
+        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) { c->next_class[0] = 0; return 0; }
     id = lg__id(name);
     b = lg__box_slot(id);
-    if (!b || (b->id == id && b->last_frame == c->frame)) return 0;
+    if (!b || (b->id == id && b->last_frame == c->frame)) { c->next_class[0] = 0; return 0; }
     total = row_height * (float)count;
     if (b->id == id) b->content_h = total;
     lg__im_begin(LG__CSS_LIST, id, name, &w, &h);
@@ -214,7 +214,7 @@ LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, f
     scroll = lg__clamp(b->scroll, 0, lg__max(0, total - view));
     b->lay.cy += b->scroll - scroll;
     b->scroll = scroll;
-    clip = lg__clip();
+    clip = lg__seen();
     top = b->inner.y + b->pad;
     lo = (int)(lg__min(total, scroll + lg__clamp(clip.y - top, 0, view)) / row_height);
     bottom = lg__min(total, scroll + lg__clamp(clip.y + clip.h - top, 0, view)) / row_height;

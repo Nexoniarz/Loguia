@@ -1929,6 +1929,8 @@ typedef struct {                    /* what a popup interrupts */
     int layer, nids, nclips, item_hovered, item_pressed, item_key, ax_last;
     unsigned int item_id;
     lg__rect item_rect;
+    float move_x, move_y, fade;
+    int vertex0, cmd0;
 } lg__saved;
 
 typedef struct {
@@ -2079,6 +2081,9 @@ typedef struct {
     int disabled, ndisabled;            /* lg_begin_disabled: whether it is, and how deep */
     struct { int on; float fade; } disabled_stack[32];
     float next_margin[4], next_min[2];  /* from .css, for the next widget placed: top, right, bottom, left */
+    float over_x, over_y, over_fade;    /* the popup or tooltip about to open: its own .css movement */
+    struct { int v0, v1, c0, c1; } overlays[16];   /* what a .css transform leaves alone */
+    int noverlays;
     lg__rect *place_rect;               /* where to note down where that widget went */
     lg_access_node *ax, *ax_old;
     int nax, capax, nax_old, capax_old;
@@ -2129,6 +2134,8 @@ static void lg__im_end(int checked);           /* a widget is done */
 static void lg__im_mark(const void *key);      /* it holds others, until ... */
 static void lg__im_close(const void *key);     /* ... this */
 static void lg__im_frame(void);
+static void lg__im_over(void);              /* a popup or tooltip is about to open under the .css just begun */
+static void lg__overlay_done(int vertex0, int cmd0);
 static void lg__im_hover(const void *key, lg__rect r);
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
@@ -3187,6 +3194,12 @@ static const lg_glyph *lg__find_glyph(unsigned int cp) {
 }
 static const lg_glyph *lg__glyph(unsigned int cp) {
     const lg_glyph *g = lg__find_glyph(cp == '\t' ? ' ' : cp);
+    if (!g && (lg__c.style.font_face || lg__c.style.font_style)) {      /* a face without it: the font itself may have it */
+        int face = lg__c.style.font_face, style = lg__c.style.font_style;
+        lg__c.style.font_face = lg__c.style.font_style = 0;
+        g = lg__find_glyph(cp == '\t' ? ' ' : cp);
+        lg__c.style.font_face = face; lg__c.style.font_style = style;
+    }
     return g ? g : lg__find_glyph('?');
 }
 /* how far a character moves the pen, in font pixels; a tab counts as four spaces */
@@ -3295,6 +3308,18 @@ static lg_vertex *lg__prim(int nv, int ni, void *tex, unsigned int **idx, unsign
 }
 /* Scales, then turns, everything drawn since there were first_vertex vertices and first_cmd
    commands, around the middle of it. Clips made inside `outer` follow, as upright boxes. */
+static void lg__overlay_done(int vertex0, int cmd0) {
+    lg__ctx *c = &lg__c;
+    if (c->noverlays >= 16) return;
+    c->overlays[c->noverlays].v0 = vertex0; c->overlays[c->noverlays].v1 = c->nv;
+    c->overlays[c->noverlays].c0 = cmd0; c->overlays[c->noverlays++].c1 = c->ncmd;
+}
+static int lg__in_overlay(int i, int cmd) {
+    int k;
+    for (k = 0; k < lg__c.noverlays; k++)
+        if (cmd ? i >= lg__c.overlays[k].c0 && i < lg__c.overlays[k].c1 : i >= lg__c.overlays[k].v0 && i < lg__c.overlays[k].v1) return 1;
+    return 0;
+}
 static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float sx, float sy, float degrees) {
     lg__ctx *c = &lg__c;
     float x0, y0, x1, y1, mx, my, sn, cs;
@@ -3302,6 +3327,7 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     if (first_vertex >= c->nv) return;
     x0 = x1 = c->v[first_vertex].x; y0 = y1 = c->v[first_vertex].y;
     for (i = first_vertex; i < c->nv; i++) {
+        if (lg__in_overlay(i, 0)) continue;
         x0 = lg__min(x0, c->v[i].x); x1 = lg__max(x1, c->v[i].x);
         y0 = lg__min(y0, c->v[i].y); y1 = lg__max(y1, c->v[i].y);
     }
@@ -3309,12 +3335,16 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     degrees -= 360 * lg__floor(degrees / 360);
     sn = lg__sin(degrees * LG__PI / 180); cs = lg__cos(degrees * LG__PI / 180);
     for (i = first_vertex; i < c->nv; i++) {
+        if (lg__in_overlay(i, 0)) continue;
+        {
         float x = (c->v[i].x - mx) * sx, y = (c->v[i].y - my) * sy;
         c->v[i].x = mx + x * cs - y * sn; c->v[i].y = my + x * sn + y * cs;
+        }
     }
     for (i = first_cmd; i < c->ncmd; i++) {
         lg_cmd *m = &c->cmds[i];
         float ax = 0, ay = 0, bx = 0, by = 0;
+        if (lg__in_overlay(i, 1)) continue;
         if (m->clip_x == outer.x && m->clip_y == outer.y && m->clip_w == outer.w && m->clip_h == outer.h) continue;
         if (m->clip_x < outer.x || m->clip_y < outer.y || m->clip_x + m->clip_w > outer.x + outer.w ||
             m->clip_y + m->clip_h > outer.y + outer.h) continue;       /* a popup: not inside anything */
@@ -4246,6 +4276,8 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->disabled = c->ndisabled = 0;
     c->next_margin[0] = c->next_margin[1] = c->next_margin[2] = c->next_margin[3] = c->next_min[0] = c->next_min[1] = 0;
     c->place_rect = 0;
+    c->over_x = c->over_y = c->over_fade = 0;
+    c->noverlays = 0;
     lg__im_frame();
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;
@@ -4672,7 +4704,7 @@ LGDEF int lg_reduced_motion(void) { return lg__c.reduced_motion; }
 /* ---------------------------------------------------------------- interaction */
 
 static int lg__hover(lg__rect r) {
-    return lg__c.win && lg__c.win == lg__c.hover_win && lg__in(lg__clip(), lg__c.mx, lg__c.my) && lg__in(r, lg__c.mx, lg__c.my);
+    return lg__c.win && lg__c.win == lg__c.hover_win && lg__in(lg__seen(), lg__c.mx, lg__c.my) && lg__in(r, lg__c.mx, lg__c.my);
 }
 LGDEF void lg_begin_disabled(int disabled) {
     lg__ctx *c = &lg__c;
@@ -5370,6 +5402,10 @@ static int lg__begin_popup(unsigned int id) {
     b->z = 0x40000000 + d;
     sv = &c->saved[d];
     sv->box = c->box; sv->win = c->win; sv->layer = c->layer; sv->nids = c->nids; sv->nclips = c->nclips;
+    sv->move_x = c->move_x; sv->move_y = c->move_y; sv->fade = c->fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->over_x = c->over_y = c->over_fade = 0;
+    sv->vertex0 = c->nv; sv->cmd0 = c->ncmd;
     sv->item_id = c->item_id; sv->item_rect = c->item_rect;     /* lg_item_* go on describing the widget before the popup */
     sv->item_hovered = c->item_hovered; sv->item_pressed = c->item_pressed; sv->item_key = c->item_key;
     c->win = b;
@@ -5403,8 +5439,12 @@ LGDEF void lg_open_popup_at(const char *name, float x, float y) { lg__open_popup
 /* a popup with its `popup` rules on, until lg_end_popup */
 static int lg__styled_popup(unsigned int id, const char *name) {
     int open;
-    if (!lg__c.sheet || !lg__popup_is_open(id)) return lg__begin_popup(id);
+    if (!lg__c.sheet || !lg__popup_is_open(id)) {
+        lg__c.next_class[0] = 0;        /* it was meant for this popup, not for what follows */
+        return lg__begin_popup(id);
+    }
     lg__im_begin(LG__CSS_POPUP, id, name, 0, 0);
+    lg__im_over();
     open = lg__begin_popup(id);
     if (open) lg__im_mark(lg__c.box);
     else lg__im_end(0);
@@ -5424,6 +5464,8 @@ LGDEF void lg_end_popup(void) {
     c->box = sv->box; c->win = sv->win; c->layer = sv->layer; c->nids = sv->nids; c->nclips = sv->nclips;
     c->item_id = sv->item_id; c->item_rect = sv->item_rect;
     c->item_hovered = sv->item_hovered; c->item_pressed = sv->item_pressed; c->item_key = sv->item_key;
+    c->move_x = sv->move_x; c->move_y = sv->move_y; c->fade = sv->fade;
+    lg__overlay_done(sv->vertex0, sv->cmd0);
     lg__im_close(b);
 }
 LGDEF void lg_close_popup(void) { if (lg__c.pdepth > 0) lg__close_popups(lg__c.pdepth - 1); }
@@ -5434,7 +5476,8 @@ static void lg__tooltip(const char *text) {
     lg_style *s = &c->style;
     const char *p, *e;
     float w = 0, h = 0, lh = lg__line_h(), x, y;
-    int layer = c->layer;
+    int layer = c->layer, vertex0, cmd0;
+    float move_x = c->move_x, move_y = c->move_y, fade = c->fade;
     /* for screen readers: the description, or the name when the widget shows no words (an icon) */
     if (c->ax_on && c->ax_last >= 0) lg__ax_set_text(c->ax_last, c->ax_soff[c->ax_last * 4] ? 1 : 0, text, 0);
     if (!c->item_hovered || c->active) return;
@@ -5450,6 +5493,9 @@ static void lg__tooltip(const char *text) {
     x = lg__floor(lg__clamp(c->mx + 14, 0, lg__max(0, c->w - w)));
     y = lg__floor(c->my + 20 + h > c->h ? c->my - h - 6 : c->my + 20);
     c->layer = 0x7FFFFFF0;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->over_x = c->over_y = c->over_fade = 0;
+    vertex0 = c->nv; cmd0 = c->ncmd;
     lg__add_overlay(lg__r(x, y, w, h));
     lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
     if (s->shadow > 0) {
@@ -5470,10 +5516,13 @@ static void lg__tooltip(const char *text) {
     }
     lg__pop_clip();
     c->layer = layer;
+    c->move_x = move_x; c->move_y = move_y; c->fade = fade;
+    lg__overlay_done(vertex0, cmd0);
 }
 LGDEF void lg_tooltip(const char *text) {
-    if (!lg__c.sheet || !lg__c.item_hovered) { lg__tooltip(text); return; }    /* nothing will show */
+    if (!lg__c.sheet || !lg__c.item_hovered) { lg__c.next_class[0] = 0; lg__tooltip(text); return; }    /* nothing will show */
     lg__im_begin(LG__CSS_TOOLTIP, 0, 0, 0, 0);
+    lg__im_over();
     lg__tooltip(text);
     lg__im_end(0);
 }
@@ -5484,9 +5533,9 @@ static void lg__table_row_end(void) {
     lg__ctx *c = &lg__c;
     lg__table *t = &c->table;
     t->bottom = lg__max(t->row_y + lg__line_h() + 2 * c->style.padding_y, c->box->lay.max_y + c->style.padding_y);
-    if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom;      /* the row's background: now its height is known */
+    if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom + c->v[t->bg].y - t->row_y;      /* the row's background: now its height is known */
     t->bg = -1;
-    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom; }
+    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom + c->v[k].y - t->row_y; }
     if (t->row == 0 && (t->flags & LG_TABLE_HEADER) && (t->flags & LG_TABLE_SORT)) {       /* headings that sort */
         unsigned int key = lg__hash("#sort", 5, t->id);
         int *sort = lg__state(key, 0), i, hov;
@@ -7313,6 +7362,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
     if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
+        if (c->disabled) LOGUIA_FREE(request.text);
+        else {
         c->focus = c->nav_id = id;
         if (c->nav_arrived == id) c->nav_arrived = 0;
         c->edit_multi = multi;
@@ -7321,6 +7372,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->edit_sel_trailing = 0; c->edit_trailing = request.end > request.start;
         selection_requested = 1;
         LOGUIA_FREE(request.text);
+        }
     }
     focused = c->focus == id;
     caret0 = c->caret;
@@ -7372,10 +7424,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             lg__field_edge(r, rad, focused ? lg__col(LG_COL_ACCENT) : lg_mix(lg__col(LG_COL_BORDER), lg__col(LG_COL_ACCENT), hot * 0.4f));
         }
     }
-    cl = lg__clip();
+    cl = lg__seen();
     if (gutter > 0) lg__edit_gutter(b, buf, len, wrap, in, gutter, cl, focused);
     lg__push_clip(lg__r(in.x, r.y, in.w, r.h));
-    cl = lg__clip();
+    cl = lg__seen();
     if (!multi && !len && c->edit_hint && !(focused && c->compose[0])) {
         unsigned int mask = c->mask_cp;
         c->mask_cp = 0;             /* the hint itself is no secret */
@@ -7679,10 +7731,10 @@ LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, f
     int lo, hi;
     if (!c->box || !name || count < 0 || !(row_height >= 1 && row_height <= 1e6f) ||
         (double)count * row_height > 1e9 || c->nids >= LOGUIA_ID_STACK || c->nclips > LOGUIA_CLIP_STACK - 2 ||
-        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
+        !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) { c->next_class[0] = 0; return 0; }
     id = lg__id(name);
     b = lg__box_slot(id);
-    if (!b || (b->id == id && b->last_frame == c->frame)) return 0;
+    if (!b || (b->id == id && b->last_frame == c->frame)) { c->next_class[0] = 0; return 0; }
     total = row_height * (float)count;
     if (b->id == id) b->content_h = total;
     lg__im_begin(LG__CSS_LIST, id, name, &w, &h);
@@ -7694,7 +7746,7 @@ LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, f
     scroll = lg__clamp(b->scroll, 0, lg__max(0, total - view));
     b->lay.cy += b->scroll - scroll;
     b->scroll = scroll;
-    clip = lg__clip();
+    clip = lg__seen();
     top = b->inner.y + b->pad;
     lo = (int)(lg__min(total, scroll + lg__clamp(clip.y - top, 0, view)) / row_height);
     bottom = lg__min(total, scroll + lg__clamp(clip.y + clip.h - top, 0, view)) / row_height;
@@ -11202,6 +11254,8 @@ typedef struct {
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
                           const char *classes, int states, const lg__css_who *self, float *width, float *height);
 static void lg__css_leave(lg__css_scope *s);
+static int lg__css_size(int kind, float width, float height);
+static void lg__style_back(const lg_style *put, const lg_style *back);
 static struct lg__css_node *lg__css_node_new(void);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
 
@@ -11478,16 +11532,25 @@ static void lg__node_state(lg_node *node) {
     else if (kind == LG_NODE_SEPARATOR || kind >= LG_NODE_CUSTOM) s = 0;
     if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
 }
+/* Undoes a change to lg_style: each value still as it was `put` goes `back`; one that the app
+   changed in between stays. */
+static void lg__style_back(const lg_style *put, const lg_style *back) {
+    unsigned char *now = (unsigned char *)&lg__c.style;
+    size_t i;
+    for (i = 0; i + 4 <= sizeof(lg_style); i += 4)
+        if (!memcmp(now + i, (const unsigned char *)put + i, 4)) memcpy(now + i, (const unsigned char *)back + i, 4);
+}
 /* a container's children: its own box styles come off, what they inherit stays */
 static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned int inherit) {
-    lg_style own;
+    lg_style own, inside;
     int ok;
     if (!node->tree->css) return lg__node_draw_list(node->children.first);
     own = lg__c.style;
     lg__c.style = *outer;
     lg__css_inherit(&own, inherit);
+    inside = lg__c.style;
     ok = lg__node_draw_list(node->children.first);
-    lg__c.style = own;
+    lg__style_back(&inside, &own);
     return ok;
 }
 
@@ -11631,7 +11694,7 @@ static int lg__node_draw(lg_node *node) {
     lg_node_desc shown = node->desc;
     const lg_node_desc *d = &shown;
     lg__css_scope scope;
-    int styled = 0;
+    int styled = 0, sized = 0;
     const char *label = d->label;
     unsigned int id = node->id;
     int value = node->value != 0, old = value, result = 1, input;
@@ -11653,8 +11716,9 @@ static int lg__node_draw(lg_node *node) {
         lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->who.states, &node->who, &w, &h);
         styled = 1;
         node->justify = (int)(scope.effect[6] + 0.5f); node->align = (int)(scope.effect[7] + 0.5f); node->wrap = scope.effect[8] > 0.5f;
-        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
-        else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
+        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind >= LG_NODE_ROW) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
+        else if (d->kind == LG_NODE_CUSTOM) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
+        else sized = lg__css_size(d->kind, w, h);
     } else { scope.prior = scope.own = lg__c.style; scope.inherit = 0; }
     if (d->same_line) lg_same_line();
     /* a window or panel can still be moved and scrolled: only what is in it is disabled */
@@ -11679,6 +11743,8 @@ static int lg__node_draw(lg_node *node) {
         break;
     case LG_NODE_TREE:
         input = lg__tree_begin(id, label, d->flags, &value);
+        if (sized & 2) lg__c.next_h = 0;
+        sized = 0;
         node->value = (float)value;
         lg__node_state(node);
         if (input) {
@@ -11725,7 +11791,9 @@ static int lg__node_draw(lg_node *node) {
     }
     if (d->kind != LG_NODE_TREE) lg__node_state(node);
     if (d->kind != LG_NODE_WINDOW && d->kind != LG_NODE_PANEL) lg_end_disabled();
-    if (styled) { lg__css_leave(&scope); lg__c.style = scope.prior; }
+    if (sized & 1) lg__c.next_w = 0;
+    if (sized & 2) lg__c.next_h = 0;
+    if (styled) { lg__css_leave(&scope); lg__style_back(&scope.own, &scope.prior); }
     return result;
 }
 
@@ -13347,6 +13415,27 @@ static void lg__css_inherit(const lg_style *from, unsigned int which) {
     if (which >> LG__P_GAP & 1) { s->spacing_x = from->spacing_x; s->spacing_y = from->spacing_y; }
 }
 
+/* Hands a .css width and height to the widget about to be drawn. Returns what was set, as bits 1
+   and 2, to take back afterwards in case it was not used. */
+static int lg__css_size(int kind, float width, float height) {
+    int set = 0;
+    switch (kind) {
+    case LG_NODE_BUTTON: case LG_NODE_SLIDER: case LG_NODE_INPUT: case LG_NODE_PROGRESS: case LG_NODE_SEPARATOR:
+    case LG__CSS_SPIN: case LG__CSS_COMBO: case LG__CSS_IMAGE: case LG__CSS_HEADER:
+        if (width > 0) { lg_set_next_width(width); set |= 1; }
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    case LG_NODE_LABEL: case LG_NODE_WRAPPED_LABEL: case LG_NODE_CHECKBOX: case LG_NODE_SELECTABLE:
+    case LG__CSS_RADIO: case LG__CSS_TOGGLE:              /* as wide as their words: a width can only widen them */
+        if (width > lg__c.next_min[0]) lg__c.next_min[0] = width;
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    case LG_NODE_TREE: case LG__CSS_MENUITEM: case LG__CSS_TAB:
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    }
+    return set;
+}
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
                           const char *classes, int states, const lg__css_who *self, float *width, float *height) {
     lg__ctx *c = &lg__c;
@@ -13361,7 +13450,8 @@ static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_n
     s->rect = lg__r(0, 0, 0, 0);
     /* widgets, panels, rows and columns have room around them; windows and bars do not */
     if (kind != LG_NODE_WINDOW && kind != LG__CSS_MENUBAR && kind != LG__CSS_TABLE && kind != LG__CSS_TABS &&
-        !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP) {
+        !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP &&
+        kind != LG__CSS_TOOLBAR && kind != LG__CSS_SPLITTER) {
         memcpy(c->next_margin, s->effect + 9, sizeof c->next_margin);
         c->next_min[0] = s->effect[13]; c->next_min[1] = s->effect[14];
         c->place_rect = s->effect[15] > 0 ? &s->rect : 0;
@@ -13400,6 +13490,7 @@ typedef struct {
     unsigned int item;
     int kind;
     const void *holds;                  /* a container: what ends it. NULL: a single widget */
+    int sized;                          /* LG__SIZED_*: what to take back if the widget did not use it */
     lg__css_who *who;                   /* this one, and ... */
     const lg__css_who *last;            /* ... the latest inside it */
 } lg__im_level;
@@ -13448,6 +13539,11 @@ static void lg__im_strip(const lg__css_scope *parent) {
     for (i = 0; i + 4 <= sizeof(lg_style); i += 4)
         if (memcmp(now + i, own + i, 4) == 0 && memcmp(own + i, prior + i, 4) != 0) memcpy(now + i, prior + i, 4);
     lg__css_inherit(&parent->own, parent->inherit);
+}
+static void lg__im_unsize(lg__im_level *level) {
+    if (level->sized & 1) lg__c.next_w = 0;
+    if (level->sized & 2) lg__c.next_h = 0;
+    level->sized = 0;
 }
 static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h) {
     lg_stylesheet *s = lg__c.sheet;
@@ -13501,13 +13597,11 @@ static void lg__im_begin(int kind, unsigned int id, const char *label, float *w,
     }
     lg__c.next_class[0] = 0;
     s->depth++;
-    if (kind == LG_NODE_PANEL || kind == LG_NODE_EDITOR) {
+    level->sized = 0;
+    if (kind == LG_NODE_PANEL || kind == LG_NODE_EDITOR || kind == LG__CSS_LIST) {
         if (w && width > 0) *w = width;
         if (h && height > 0) *h = height;
-    } else if (kind != LG_NODE_WINDOW) {
-        if (width > 0) lg_set_next_width(width);
-        if (height > 0) lg_set_next_height(height);
-    }
+    } else level->sized = lg__css_size(kind, width, height);
 }
 /* takes the top level off; `checked` is what :checked looks at next time */
 static void lg__im_pop(lg_stylesheet *s, int checked) {
@@ -13523,8 +13617,9 @@ static void lg__im_pop(lg_stylesheet *s, int checked) {
         if (checked) states |= LG__S_CHECKED;
         if (states != item->states) { item->states = states; lg_request_frame(); }
     }
+    lg__im_unsize(level);
     lg__css_leave(&level->scope);
-    lg__c.style = level->saved;
+    lg__style_back(&level->scope.own, &level->saved);
 }
 static void lg__im_end(int checked) {
     lg_stylesheet *s = lg__c.sheet;
@@ -13532,13 +13627,33 @@ static void lg__im_end(int checked) {
     if (s->over) s->over--;
     else if (s->depth && !s->levels[s->depth - 1].holds) lg__im_pop(s, checked);
 }
+/* a tree's row has states like a widget, though it goes on to hold others */
+static void lg__im_row(lg_stylesheet *s, const lg__im_level *level) {
+    lg__ctx *c = &lg__c;
+    lg__im_item *item = lg__im_find(s, level->item);
+    int states = LG__S_CHECKED;         /* marked as a container only when open */
+    if (c->item_hovered) states |= LG__S_HOVER;
+    if (c->item_id && c->active == c->item_id) states |= LG__S_ACTIVE;
+    if (c->item_id && c->nav_show && c->nav_id == c->item_id) states |= LG__S_FOCUS | LG__S_VISIBLE;
+    if (item && states != item->states) { item->states = states; lg_request_frame(); }
+}
+static void lg__im_over(void) {
+    lg_stylesheet *s = lg__c.sheet;
+    const lg__css_scope *scope;
+    if (!s || !s->depth || s->over) return;
+    scope = &s->levels[s->depth - 1].scope;
+    lg__c.over_x = lg__c.move_x - scope->move_x; lg__c.over_y = lg__c.move_y - scope->move_y;
+    lg__c.over_fade = 1 - scope->effect[0];
+}
 static void lg__im_mark(const void *key) {
     lg_stylesheet *s = lg__c.sheet;
     if (!s) return;
     if (s->over) s->over--;
     else if (s->depth) {
         lg__im_level *level = &s->levels[s->depth - 1];
+        lg__im_unsize(level);            /* what is inside does not take the container's size */
         level->holds = key;
+        if (level->kind == LG_NODE_TREE) lg__im_row(s, level);
         if (level->kind == LG_NODE_WINDOW || level->kind == LG_NODE_PANEL || level->kind == LG__CSS_LIST || level->kind == LG__CSS_POPUP) {
             lg__im_item *item = lg__im_find(s, level->item);
             int states = lg__box_hovered() ? LG__S_HOVER : 0;

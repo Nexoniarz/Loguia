@@ -1276,6 +1276,27 @@ static void lg__css_inherit(const lg_style *from, unsigned int which) {
     if (which >> LG__P_GAP & 1) { s->spacing_x = from->spacing_x; s->spacing_y = from->spacing_y; }
 }
 
+/* Hands a .css width and height to the widget about to be drawn. Returns what was set, as bits 1
+   and 2, to take back afterwards in case it was not used. */
+static int lg__css_size(int kind, float width, float height) {
+    int set = 0;
+    switch (kind) {
+    case LG_NODE_BUTTON: case LG_NODE_SLIDER: case LG_NODE_INPUT: case LG_NODE_PROGRESS: case LG_NODE_SEPARATOR:
+    case LG__CSS_SPIN: case LG__CSS_COMBO: case LG__CSS_IMAGE: case LG__CSS_HEADER:
+        if (width > 0) { lg_set_next_width(width); set |= 1; }
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    case LG_NODE_LABEL: case LG_NODE_WRAPPED_LABEL: case LG_NODE_CHECKBOX: case LG_NODE_SELECTABLE:
+    case LG__CSS_RADIO: case LG__CSS_TOGGLE:              /* as wide as their words: a width can only widen them */
+        if (width > lg__c.next_min[0]) lg__c.next_min[0] = width;
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    case LG_NODE_TREE: case LG__CSS_MENUITEM: case LG__CSS_TAB:
+        if (height > 0) { lg_set_next_height(height); set |= 2; }
+        break;
+    }
+    return set;
+}
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
                           const char *classes, int states, const lg__css_who *self, float *width, float *height) {
     lg__ctx *c = &lg__c;
@@ -1290,7 +1311,8 @@ static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_n
     s->rect = lg__r(0, 0, 0, 0);
     /* widgets, panels, rows and columns have room around them; windows and bars do not */
     if (kind != LG_NODE_WINDOW && kind != LG__CSS_MENUBAR && kind != LG__CSS_TABLE && kind != LG__CSS_TABS &&
-        !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP) {
+        !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP &&
+        kind != LG__CSS_TOOLBAR && kind != LG__CSS_SPLITTER) {
         memcpy(c->next_margin, s->effect + 9, sizeof c->next_margin);
         c->next_min[0] = s->effect[13]; c->next_min[1] = s->effect[14];
         c->place_rect = s->effect[15] > 0 ? &s->rect : 0;
@@ -1329,6 +1351,7 @@ typedef struct {
     unsigned int item;
     int kind;
     const void *holds;                  /* a container: what ends it. NULL: a single widget */
+    int sized;                          /* LG__SIZED_*: what to take back if the widget did not use it */
     lg__css_who *who;                   /* this one, and ... */
     const lg__css_who *last;            /* ... the latest inside it */
 } lg__im_level;
@@ -1377,6 +1400,11 @@ static void lg__im_strip(const lg__css_scope *parent) {
     for (i = 0; i + 4 <= sizeof(lg_style); i += 4)
         if (memcmp(now + i, own + i, 4) == 0 && memcmp(own + i, prior + i, 4) != 0) memcpy(now + i, prior + i, 4);
     lg__css_inherit(&parent->own, parent->inherit);
+}
+static void lg__im_unsize(lg__im_level *level) {
+    if (level->sized & 1) lg__c.next_w = 0;
+    if (level->sized & 2) lg__c.next_h = 0;
+    level->sized = 0;
 }
 static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h) {
     lg_stylesheet *s = lg__c.sheet;
@@ -1430,13 +1458,11 @@ static void lg__im_begin(int kind, unsigned int id, const char *label, float *w,
     }
     lg__c.next_class[0] = 0;
     s->depth++;
-    if (kind == LG_NODE_PANEL || kind == LG_NODE_EDITOR) {
+    level->sized = 0;
+    if (kind == LG_NODE_PANEL || kind == LG_NODE_EDITOR || kind == LG__CSS_LIST) {
         if (w && width > 0) *w = width;
         if (h && height > 0) *h = height;
-    } else if (kind != LG_NODE_WINDOW) {
-        if (width > 0) lg_set_next_width(width);
-        if (height > 0) lg_set_next_height(height);
-    }
+    } else level->sized = lg__css_size(kind, width, height);
 }
 /* takes the top level off; `checked` is what :checked looks at next time */
 static void lg__im_pop(lg_stylesheet *s, int checked) {
@@ -1452,8 +1478,9 @@ static void lg__im_pop(lg_stylesheet *s, int checked) {
         if (checked) states |= LG__S_CHECKED;
         if (states != item->states) { item->states = states; lg_request_frame(); }
     }
+    lg__im_unsize(level);
     lg__css_leave(&level->scope);
-    lg__c.style = level->saved;
+    lg__style_back(&level->scope.own, &level->saved);
 }
 static void lg__im_end(int checked) {
     lg_stylesheet *s = lg__c.sheet;
@@ -1461,13 +1488,33 @@ static void lg__im_end(int checked) {
     if (s->over) s->over--;
     else if (s->depth && !s->levels[s->depth - 1].holds) lg__im_pop(s, checked);
 }
+/* a tree's row has states like a widget, though it goes on to hold others */
+static void lg__im_row(lg_stylesheet *s, const lg__im_level *level) {
+    lg__ctx *c = &lg__c;
+    lg__im_item *item = lg__im_find(s, level->item);
+    int states = LG__S_CHECKED;         /* marked as a container only when open */
+    if (c->item_hovered) states |= LG__S_HOVER;
+    if (c->item_id && c->active == c->item_id) states |= LG__S_ACTIVE;
+    if (c->item_id && c->nav_show && c->nav_id == c->item_id) states |= LG__S_FOCUS | LG__S_VISIBLE;
+    if (item && states != item->states) { item->states = states; lg_request_frame(); }
+}
+static void lg__im_over(void) {
+    lg_stylesheet *s = lg__c.sheet;
+    const lg__css_scope *scope;
+    if (!s || !s->depth || s->over) return;
+    scope = &s->levels[s->depth - 1].scope;
+    lg__c.over_x = lg__c.move_x - scope->move_x; lg__c.over_y = lg__c.move_y - scope->move_y;
+    lg__c.over_fade = 1 - scope->effect[0];
+}
 static void lg__im_mark(const void *key) {
     lg_stylesheet *s = lg__c.sheet;
     if (!s) return;
     if (s->over) s->over--;
     else if (s->depth) {
         lg__im_level *level = &s->levels[s->depth - 1];
+        lg__im_unsize(level);            /* what is inside does not take the container's size */
         level->holds = key;
+        if (level->kind == LG_NODE_TREE) lg__im_row(s, level);
         if (level->kind == LG_NODE_WINDOW || level->kind == LG_NODE_PANEL || level->kind == LG__CSS_LIST || level->kind == LG__CSS_POPUP) {
             lg__im_item *item = lg__im_find(s, level->item);
             int states = lg__box_hovered() ? LG__S_HOVER : 0;

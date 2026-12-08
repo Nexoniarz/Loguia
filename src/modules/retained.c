@@ -31,6 +31,8 @@ typedef struct {
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
                           const char *classes, int states, const lg__css_who *self, float *width, float *height);
 static void lg__css_leave(lg__css_scope *s);
+static int lg__css_size(int kind, float width, float height);
+static void lg__style_back(const lg_style *put, const lg_style *back);
 static struct lg__css_node *lg__css_node_new(void);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
 
@@ -307,16 +309,25 @@ static void lg__node_state(lg_node *node) {
     else if (kind == LG_NODE_SEPARATOR || kind >= LG_NODE_CUSTOM) s = 0;
     if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
 }
+/* Undoes a change to lg_style: each value still as it was `put` goes `back`; one that the app
+   changed in between stays. */
+static void lg__style_back(const lg_style *put, const lg_style *back) {
+    unsigned char *now = (unsigned char *)&lg__c.style;
+    size_t i;
+    for (i = 0; i + 4 <= sizeof(lg_style); i += 4)
+        if (!memcmp(now + i, (const unsigned char *)put + i, 4)) memcpy(now + i, (const unsigned char *)back + i, 4);
+}
 /* a container's children: its own box styles come off, what they inherit stays */
 static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned int inherit) {
-    lg_style own;
+    lg_style own, inside;
     int ok;
     if (!node->tree->css) return lg__node_draw_list(node->children.first);
     own = lg__c.style;
     lg__c.style = *outer;
     lg__css_inherit(&own, inherit);
+    inside = lg__c.style;
     ok = lg__node_draw_list(node->children.first);
-    lg__c.style = own;
+    lg__style_back(&inside, &own);
     return ok;
 }
 
@@ -460,7 +471,7 @@ static int lg__node_draw(lg_node *node) {
     lg_node_desc shown = node->desc;
     const lg_node_desc *d = &shown;
     lg__css_scope scope;
-    int styled = 0;
+    int styled = 0, sized = 0;
     const char *label = d->label;
     unsigned int id = node->id;
     int value = node->value != 0, old = value, result = 1, input;
@@ -482,8 +493,9 @@ static int lg__node_draw(lg_node *node) {
         lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->who.states, &node->who, &w, &h);
         styled = 1;
         node->justify = (int)(scope.effect[6] + 0.5f); node->align = (int)(scope.effect[7] + 0.5f); node->wrap = scope.effect[8] > 0.5f;
-        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
-        else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
+        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind >= LG_NODE_ROW) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
+        else if (d->kind == LG_NODE_CUSTOM) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
+        else sized = lg__css_size(d->kind, w, h);
     } else { scope.prior = scope.own = lg__c.style; scope.inherit = 0; }
     if (d->same_line) lg_same_line();
     /* a window or panel can still be moved and scrolled: only what is in it is disabled */
@@ -508,6 +520,8 @@ static int lg__node_draw(lg_node *node) {
         break;
     case LG_NODE_TREE:
         input = lg__tree_begin(id, label, d->flags, &value);
+        if (sized & 2) lg__c.next_h = 0;
+        sized = 0;
         node->value = (float)value;
         lg__node_state(node);
         if (input) {
@@ -554,7 +568,9 @@ static int lg__node_draw(lg_node *node) {
     }
     if (d->kind != LG_NODE_TREE) lg__node_state(node);
     if (d->kind != LG_NODE_WINDOW && d->kind != LG_NODE_PANEL) lg_end_disabled();
-    if (styled) { lg__css_leave(&scope); lg__c.style = scope.prior; }
+    if (sized & 1) lg__c.next_w = 0;
+    if (sized & 2) lg__c.next_h = 0;
+    if (styled) { lg__css_leave(&scope); lg__style_back(&scope.own, &scope.prior); }
     return result;
 }
 

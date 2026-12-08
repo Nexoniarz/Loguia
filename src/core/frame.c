@@ -130,6 +130,8 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->disabled = c->ndisabled = 0;
     c->next_margin[0] = c->next_margin[1] = c->next_margin[2] = c->next_margin[3] = c->next_min[0] = c->next_min[1] = 0;
     c->place_rect = 0;
+    c->over_x = c->over_y = c->over_fade = 0;
+    c->noverlays = 0;
     lg__im_frame();
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;

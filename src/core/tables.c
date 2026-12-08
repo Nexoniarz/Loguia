@@ -4,9 +4,9 @@ static void lg__table_row_end(void) {
     lg__ctx *c = &lg__c;
     lg__table *t = &c->table;
     t->bottom = lg__max(t->row_y + lg__line_h() + 2 * c->style.padding_y, c->box->lay.max_y + c->style.padding_y);
-    if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom;      /* the row's background: now its height is known */
+    if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom + c->v[t->bg].y - t->row_y;      /* the row's background: now its height is known */
     t->bg = -1;
-    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom; }
+    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom + c->v[k].y - t->row_y; }
     if (t->row == 0 && (t->flags & LG_TABLE_HEADER) && (t->flags & LG_TABLE_SORT)) {       /* headings that sort */
         unsigned int key = lg__hash("#sort", 5, t->id);
         int *sort = lg__state(key, 0), i, hov;

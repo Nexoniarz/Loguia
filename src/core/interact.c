@@ -1,7 +1,7 @@
 /* ---------------------------------------------------------------- interaction */
 
 static int lg__hover(lg__rect r) {
-    return lg__c.win && lg__c.win == lg__c.hover_win && lg__in(lg__clip(), lg__c.mx, lg__c.my) && lg__in(r, lg__c.mx, lg__c.my);
+    return lg__c.win && lg__c.win == lg__c.hover_win && lg__in(lg__seen(), lg__c.mx, lg__c.my) && lg__in(r, lg__c.mx, lg__c.my);
 }
 LGDEF void lg_begin_disabled(int disabled) {
     lg__ctx *c = &lg__c;

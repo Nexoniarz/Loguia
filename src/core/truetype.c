@@ -846,6 +846,12 @@ static const lg_glyph *lg__find_glyph(unsigned int cp) {
 }
 static const lg_glyph *lg__glyph(unsigned int cp) {
     const lg_glyph *g = lg__find_glyph(cp == '\t' ? ' ' : cp);
+    if (!g && (lg__c.style.font_face || lg__c.style.font_style)) {      /* a face without it: the font itself may have it */
+        int face = lg__c.style.font_face, style = lg__c.style.font_style;
+        lg__c.style.font_face = lg__c.style.font_style = 0;
+        g = lg__find_glyph(cp == '\t' ? ' ' : cp);
+        lg__c.style.font_face = face; lg__c.style.font_style = style;
+    }
     return g ? g : lg__find_glyph('?');
 }
 /* how far a character moves the pen, in font pixels; a tab counts as four spaces */

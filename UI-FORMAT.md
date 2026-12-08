@@ -235,7 +235,8 @@ The features are `min-width`, `max-width`, `min-height`, `max-height` (the size 
 | `outline-width`, `outline-color`, `outline-offset` | | |
 
 These apply to widgets, panels, rows and columns, not to windows, menu bars, tables, tab bars or
-popups.
+popups, toolbars or splitters. Checkboxes, radio buttons, toggles, selectables and text are as
+wide as their words: `width` can only widen them.
 
 ## Disabled widgets
 

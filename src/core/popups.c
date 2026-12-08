@@ -66,6 +66,10 @@ static int lg__begin_popup(unsigned int id) {
     b->z = 0x40000000 + d;
     sv = &c->saved[d];
     sv->box = c->box; sv->win = c->win; sv->layer = c->layer; sv->nids = c->nids; sv->nclips = c->nclips;
+    sv->move_x = c->move_x; sv->move_y = c->move_y; sv->fade = c->fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->over_x = c->over_y = c->over_fade = 0;
+    sv->vertex0 = c->nv; sv->cmd0 = c->ncmd;
     sv->item_id = c->item_id; sv->item_rect = c->item_rect;     /* lg_item_* go on describing the widget before the popup */
     sv->item_hovered = c->item_hovered; sv->item_pressed = c->item_pressed; sv->item_key = c->item_key;
     c->win = b;
@@ -99,8 +103,12 @@ LGDEF void lg_open_popup_at(const char *name, float x, float y) { lg__open_popup
 /* a popup with its `popup` rules on, until lg_end_popup */
 static int lg__styled_popup(unsigned int id, const char *name) {
     int open;
-    if (!lg__c.sheet || !lg__popup_is_open(id)) return lg__begin_popup(id);
+    if (!lg__c.sheet || !lg__popup_is_open(id)) {
+        lg__c.next_class[0] = 0;        /* it was meant for this popup, not for what follows */
+        return lg__begin_popup(id);
+    }
     lg__im_begin(LG__CSS_POPUP, id, name, 0, 0);
+    lg__im_over();
     open = lg__begin_popup(id);
     if (open) lg__im_mark(lg__c.box);
     else lg__im_end(0);
@@ -120,6 +128,8 @@ LGDEF void lg_end_popup(void) {
     c->box = sv->box; c->win = sv->win; c->layer = sv->layer; c->nids = sv->nids; c->nclips = sv->nclips;
     c->item_id = sv->item_id; c->item_rect = sv->item_rect;
     c->item_hovered = sv->item_hovered; c->item_pressed = sv->item_pressed; c->item_key = sv->item_key;
+    c->move_x = sv->move_x; c->move_y = sv->move_y; c->fade = sv->fade;
+    lg__overlay_done(sv->vertex0, sv->cmd0);
     lg__im_close(b);
 }
 LGDEF void lg_close_popup(void) { if (lg__c.pdepth > 0) lg__close_popups(lg__c.pdepth - 1); }
@@ -130,7 +140,8 @@ static void lg__tooltip(const char *text) {
     lg_style *s = &c->style;
     const char *p, *e;
     float w = 0, h = 0, lh = lg__line_h(), x, y;
-    int layer = c->layer;
+    int layer = c->layer, vertex0, cmd0;
+    float move_x = c->move_x, move_y = c->move_y, fade = c->fade;
     /* for screen readers: the description, or the name when the widget shows no words (an icon) */
     if (c->ax_on && c->ax_last >= 0) lg__ax_set_text(c->ax_last, c->ax_soff[c->ax_last * 4] ? 1 : 0, text, 0);
     if (!c->item_hovered || c->active) return;
@@ -146,6 +157,9 @@ static void lg__tooltip(const char *text) {
     x = lg__floor(lg__clamp(c->mx + 14, 0, lg__max(0, c->w - w)));
     y = lg__floor(c->my + 20 + h > c->h ? c->my - h - 6 : c->my + 20);
     c->layer = 0x7FFFFFF0;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->over_x = c->over_y = c->over_fade = 0;
+    vertex0 = c->nv; cmd0 = c->ncmd;
     lg__add_overlay(lg__r(x, y, w, h));
     lg__push_clip_raw(lg__r(0, 0, c->w, c->h));
     if (s->shadow > 0) {
@@ -166,10 +180,13 @@ static void lg__tooltip(const char *text) {
     }
     lg__pop_clip();
     c->layer = layer;
+    c->move_x = move_x; c->move_y = move_y; c->fade = fade;
+    lg__overlay_done(vertex0, cmd0);
 }
 LGDEF void lg_tooltip(const char *text) {
-    if (!lg__c.sheet || !lg__c.item_hovered) { lg__tooltip(text); return; }    /* nothing will show */
+    if (!lg__c.sheet || !lg__c.item_hovered) { lg__c.next_class[0] = 0; lg__tooltip(text); return; }    /* nothing will show */
     lg__im_begin(LG__CSS_TOOLTIP, 0, 0, 0, 0);
+    lg__im_over();
     lg__tooltip(text);
     lg__im_end(0);
 }

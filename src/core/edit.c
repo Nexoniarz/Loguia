@@ -477,6 +477,8 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
     if (c->focus == id && c->nav_show && c->nav_id != id) c->focus = 0;     /* Tab went on to another widget */
     if (lg__ax_take_request(id, LG__AX_SELECT_TEXT, &request)) {
+        if (c->disabled) LOGUIA_FREE(request.text);
+        else {
         c->focus = c->nav_id = id;
         if (c->nav_arrived == id) c->nav_arrived = 0;
         c->edit_multi = multi;
@@ -485,6 +487,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
         c->edit_sel_trailing = 0; c->edit_trailing = request.end > request.start;
         selection_requested = 1;
         LOGUIA_FREE(request.text);
+        }
     }
     focused = c->focus == id;
     caret0 = c->caret;
@@ -536,10 +539,10 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
             lg__field_edge(r, rad, focused ? lg__col(LG_COL_ACCENT) : lg_mix(lg__col(LG_COL_BORDER), lg__col(LG_COL_ACCENT), hot * 0.4f));
         }
     }
-    cl = lg__clip();
+    cl = lg__seen();
     if (gutter > 0) lg__edit_gutter(b, buf, len, wrap, in, gutter, cl, focused);
     lg__push_clip(lg__r(in.x, r.y, in.w, r.h));
-    cl = lg__clip();
+    cl = lg__seen();
     if (!multi && !len && c->edit_hint && !(focused && c->compose[0])) {
         unsigned int mask = c->mask_cp;
         c->mask_cp = 0;             /* the hint itself is no secret */

@@ -46,6 +46,8 @@ typedef struct {                    /* what a popup interrupts */
     int layer, nids, nclips, item_hovered, item_pressed, item_key, ax_last;
     unsigned int item_id;
     lg__rect item_rect;
+    float move_x, move_y, fade;
+    int vertex0, cmd0;
 } lg__saved;
 
 typedef struct {
@@ -196,6 +198,9 @@ typedef struct {
     int disabled, ndisabled;            /* lg_begin_disabled: whether it is, and how deep */
     struct { int on; float fade; } disabled_stack[32];
     float next_margin[4], next_min[2];  /* from .css, for the next widget placed: top, right, bottom, left */
+    float over_x, over_y, over_fade;    /* the popup or tooltip about to open: its own .css movement */
+    struct { int v0, v1, c0, c1; } overlays[16];   /* what a .css transform leaves alone */
+    int noverlays;
     lg__rect *place_rect;               /* where to note down where that widget went */
     lg_access_node *ax, *ax_old;
     int nax, capax, nax_old, capax_old;
@@ -246,6 +251,8 @@ static void lg__im_end(int checked);           /* a widget is done */
 static void lg__im_mark(const void *key);      /* it holds others, until ... */
 static void lg__im_close(const void *key);     /* ... this */
 static void lg__im_frame(void);
+static void lg__im_over(void);              /* a popup or tooltip is about to open under the .css just begun */
+static void lg__overlay_done(int vertex0, int cmd0);
 static void lg__im_hover(const void *key, lg__rect r);
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
