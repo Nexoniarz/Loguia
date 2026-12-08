@@ -30,7 +30,14 @@ static int lg__button(unsigned int id, const char *label) {
     lg__ring(r);
     return clicked;
 }
-LGDEF int lg_button(const char *label) { return lg__button(lg__id(label), label); }
+LGDEF int lg_button(const char *label) {
+    unsigned int id = lg__id(label);
+    int result;
+    lg__im_begin(LG_NODE_BUTTON, id, label, 0, 0);
+    result = lg__button(id, label);
+    lg__im_end(0);
+    return result;
+}
 
 static int lg__checkbox(unsigned int id, const char *label, int *value) {
     lg_style *s = &lg__c.style;
@@ -50,7 +57,14 @@ static int lg__checkbox(unsigned int id, const char *label, int *value) {
     lg__ring(box);
     return clicked;
 }
-LGDEF int lg_checkbox(const char *label, int *value) { return lg__checkbox(lg__id(label), label, value); }
+LGDEF int lg_checkbox(const char *label, int *value) {
+    unsigned int id = lg__id(label);
+    int result;
+    lg__im_begin(LG_NODE_CHECKBOX, id, label, 0, 0);
+    result = lg__checkbox(id, label, value);
+    lg__im_end(*value != 0);
+    return result;
+}
 
 static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int flags, float pw, float ph, const lg__rect *at);
 
@@ -177,10 +191,21 @@ static int lg__slider(unsigned int id, const char *label, float *value, float lo
     lg__ring(r);
     return *value != old;
 }
-LGDEF int lg_slider(const char *label, float *value, float lo, float hi) { return lg__slider(lg__id(label), label, value, lo, hi, 0); }
+LGDEF int lg_slider(const char *label, float *value, float lo, float hi) {
+    unsigned int id = lg__id(label);
+    int result;
+    lg__im_begin(LG_NODE_SLIDER, id, label, 0, 0);
+    result = lg__slider(id, label, value, lo, hi, 0);
+    lg__im_end(0);
+    return result;
+}
 LGDEF int lg_slider_int(const char *label, int *value, int lo, int hi) {
     float v = (float)*value;
-    int changed = lg__slider(lg__id(label), label, &v, (float)lo, (float)hi, 1);
+    unsigned int id = lg__id(label);
+    int changed;
+    lg__im_begin(LG_NODE_SLIDER, id, label, 0, 0);
+    changed = lg__slider(id, label, &v, (float)lo, (float)hi, 1);
+    lg__im_end(0);
     *value = (int)v;
     return changed;
 }
@@ -211,7 +236,11 @@ static void lg__progress(unsigned int id, float fraction, const char *text) {
         lg__pop_clip();
     }
 }
-LGDEF void lg_progress(float fraction, const char *text) { lg__progress(0, fraction, text); }
+LGDEF void lg_progress(float fraction, const char *text) {
+    lg__im_begin(LG_NODE_PROGRESS, 0, text, 0, 0);
+    lg__progress(0, fraction, text);
+    lg__im_end(0);
+}
 
 LGDEF void lg_image(void *texture, float w, float h) {
     lg__rect r = lg__place(w, h);
@@ -262,7 +291,14 @@ static int lg__selectable(unsigned int id, const char *label, int selected) {
     if (clicked && lg__c.win && lg__c.win->is_popup) lg_close_popup();       /* picking from a menu closes it */
     return clicked;
 }
-LGDEF int lg_selectable(const char *label, int selected) { return lg__selectable(lg__id(label), label, selected); }
+LGDEF int lg_selectable(const char *label, int selected) {
+    unsigned int id = lg__id(label);
+    int result;
+    lg__im_begin(LG_NODE_SELECTABLE, id, label, 0, 0);
+    result = lg__selectable(id, label, selected);
+    lg__im_end(selected);
+    return result;
+}
 
 LGDEF int lg_begin_menu_bar(void) {
     lg__ctx *c = &lg__c;
@@ -402,9 +438,14 @@ static int lg__tree_begin(unsigned int id, const char *label, int flags, int *op
 }
 LGDEF int lg_tree_begin(const char *label, int flags) {
     unsigned int id = lg__id(label);
-    return lg__tree_begin(id, label, flags, lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0));
+    int *open = lg__state(id, (flags & LG_TREE_DEFAULT_OPEN) != 0), result;
+    lg__im_begin(LG_NODE_TREE, id, label, 0, 0);
+    result = lg__tree_begin(id, label, flags, open);
+    if (result) lg__im_mark((const void *)(size_t)lg__c.nids);
+    else lg__im_end(0);
+    return result;
 }
-LGDEF void lg_tree_end(void) { lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
+LGDEF void lg_tree_end(void) { lg__im_close((const void *)(size_t)lg__c.nids); lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
 
 LGDEF int lg_header(const char *label, int default_open) {
     const char *e = lg__label_end(label);

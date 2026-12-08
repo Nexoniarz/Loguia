@@ -458,6 +458,11 @@ The format is described in [UI-FORMAT.md](UI-FORMAT.md).
 | `int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, int error_size)` | Reloads a changed file, keeping values and text of nodes with the same `id` and type. Returns 1 when `*tree` was replaced (old node pointers are then invalid), 0 when unchanged, -1 on failure, leaving the tree alone. `*tree` may start as `NULL`. Needs stdio. |
 | `int lg_ui_style(lg_retained *tree, const char *css, char *error, int error_size)` | Gives the tree a style sheet, replacing the one before; `NULL` removes it. Returns 0 on a mistake and keeps the old sheet. |
 | `int lg_ui_style_file(lg_retained *tree, const char *path, char *error, int error_size)` | The same from a file. Returns 1 when applied, 0 when unchanged, -1 on failure. Needs stdio. |
+| `lg_stylesheet *lg_stylesheet_load(const char *css, char *error, int error_size)` | Reads `.css` for immediate-mode widgets, or NULL on a mistake. |
+| `void lg_set_stylesheet(lg_stylesheet *sheet)` | Styles the widget calls that follow. NULL turns it off. |
+| `void lg_set_next_class(const char *classes)` | Classes for the next widget. |
+| `void lg_stylesheet_free(lg_stylesheet *sheet)` | Frees a sheet. |
+| `int lg_font_family(lg_font *font, const char *name, lg_font *face)` | Adds a named face for `font-family`. |
 | `int lg_node_set_class(lg_node *node, const char *classes)` | Sets the names `.class` selectors match, separated by spaces. |
 
 ## Types and constants

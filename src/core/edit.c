@@ -615,21 +615,29 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
 }
 /* the flags lg_set_next_edit_flags asked for, once */
 static int lg__next_edit_flags(void) { int f = lg__c.next_edit_flags; lg__c.next_edit_flags = 0; return f; }
-LGDEF int lg_input_text(const char *label, char *buf, int cap) { return lg__edit(lg__id(label), label, buf, cap, lg__next_edit_flags(), 0, 0, 0); }
+static int lg__input(const char *label, char *buf, int cap, int flags, float w, float h) {
+    unsigned int id = lg__id(label);
+    int result;
+    lg__im_begin(flags & LG__EDIT_MULTI ? LG_NODE_EDITOR : LG_NODE_INPUT, id, label, &w, &h);
+    result = lg__edit(id, label, buf, cap, flags, w, h, 0);
+    lg__im_end(0);
+    return result;
+}
+LGDEF int lg_input_text(const char *label, char *buf, int cap) { return lg__input(label, buf, cap, lg__next_edit_flags(), 0, 0); }
 LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buf, int cap) {
     int result;
     lg__c.edit_hint = hint;
-    result = lg__edit(lg__id(label), label, buf, cap, lg__next_edit_flags(), 0, 0, 0);
+    result = lg__input(label, buf, cap, lg__next_edit_flags(), 0, 0);
     lg__c.edit_hint = 0;
     return result;
 }
 LGDEF int lg_input_password(const char *label, const char *hint, char *buf, int cap) {
     int result;
     lg__c.edit_hint = hint;
-    result = lg__edit(lg__id(label), label, buf, cap, LG_EDIT_PASSWORD | lg__next_edit_flags(), 0, 0, 0);
+    result = lg__input(label, buf, cap, LG_EDIT_PASSWORD | lg__next_edit_flags(), 0, 0);
     lg__c.edit_hint = 0;
     return result;
 }
 LGDEF int lg_input_text_multiline(const char *label, char *buf, int cap, float w, float h, int flags) {
-    return lg__edit(lg__id(label), label, buf, cap, (flags & 0xFF) | LG__EDIT_MULTI, w, h, 0);
+    return lg__input(label, buf, cap, (flags & 0xFF) | LG__EDIT_MULTI, w, h);
 }

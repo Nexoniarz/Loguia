@@ -68,6 +68,8 @@ typedef struct {
     unsigned char *own_pixels, *own_pixels2;
     float pixel_scale;
     float move_x, move_y, fade;         /* set by a styled node around its drawing: see css.c */
+    struct lg_stylesheet *sheet;        /* see lg_set_stylesheet */
+    char next_class[96];
     float w, h, dt;
     double time;
     int frame, frame_open;
@@ -225,6 +227,12 @@ static lg_context *lg__current = &lg__default_context;
 static lg_context *lg__native_context;
 #endif
 #define lg__c (lg__current->state)
+/* .css on immediate-mode widgets (see css.c). All do nothing without lg_set_stylesheet. */
+static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h);
+static void lg__im_end(int checked);           /* a widget is done */
+static void lg__im_mark(const void *key);      /* it holds others, until ... */
+static void lg__im_close(const void *key);     /* ... this */
+static void lg__im_frame(void);
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);

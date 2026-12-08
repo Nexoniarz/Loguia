@@ -196,7 +196,12 @@ static int lg__begin_window(unsigned int id, const char *title, float x, float y
     return front;
 }
 LGDEF int lg_begin(const char *title, float x, float y, float w, float h, int flags) {
-    return lg__begin_window(0, title, x, y, w, h, flags);
+    int shown;
+    if (!lg__c.sheet) return lg__begin_window(0, title, x, y, w, h, flags);
+    lg__im_begin(LG_NODE_WINDOW, lg__hash(title, (int)strlen(title), 2166136261u), title, 0, 0);
+    shown = lg__begin_window(0, title, x, y, w, h, flags);
+    lg__im_mark(lg__c.box);
+    return shown;
 }
 
 static int lg__begin_popup(unsigned int id);
@@ -248,6 +253,7 @@ LGDEF void lg_end(void) {
     c->layer = 0;
     c->nids = c->nclips = 0;
     c->nax_stack = 0;
+    lg__im_close(b);
 }
 
 LGDEF void lg_dock_window(const char *title, const char *next_to, int side, float share) {
@@ -307,11 +313,21 @@ static void lg__begin_panel(unsigned int id, const char *label, float w, float h
     lg__box *b = lg__panel(id, w, h, flags, lg__c.style.window_padding, bg ? LG_COL_PANEL : -1, bg ? LG_COL_BORDER : -1);
     lg__ax_push(lg__ax_add(LG_ROLE_PANEL, b->id, b->rect, label, label ? lg__label_end(label) : 0, 0));
 }
-LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) { lg__begin_panel(lg__id(name), 0, w, h, flags); }
+LGDEF void lg_begin_panel(const char *name, float w, float h, int flags) {
+    unsigned int id = lg__id(name);
+    lg__im_begin(LG_NODE_PANEL, id, name, &w, &h);
+    lg__begin_panel(id, 0, w, h, flags);
+    lg__im_mark(lg__c.box);
+}
 static void lg__end_panel(void) {
     lg__box *b = lg__c.box;
     LOGUIA_ASSERT(b && !b->is_window && "lg_end_panel without lg_begin_panel");
     lg__box_end(b);
     lg__c.box = b->parent;
 }
-LGDEF void lg_end_panel(void) { lg__ax_pop_to(lg__c.nax_stack - 1); lg__end_panel(); }
+LGDEF void lg_end_panel(void) {
+    const void *box = lg__c.box;
+    lg__ax_pop_to(lg__c.nax_stack - 1);
+    lg__end_panel();
+    lg__im_close(box);
+}

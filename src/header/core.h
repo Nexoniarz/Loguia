@@ -66,6 +66,7 @@ typedef struct lg_style {
                                            characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
     lg_material material;               /* how parts are drawn (see lg_material) */
+    int font_face;                      /* 0: the font itself; 1 to 3: a face added by lg_font_family */
 } lg_style;
 
 LGDEF lg_style *lg_get_style(void);
@@ -141,6 +142,10 @@ LGDEF void lg_font_free(lg_font *font);
    size and on its line: a Chinese font with a Latin one behind it, for example. Several can be
    chained. other has to stay alive as long as font is used; NULL takes the fallback away. */
 LGDEF void lg_font_fallback(lg_font *font, lg_font *other);
+/* Gives font another face under a name, for `font-family` in .css: up to three, drawn into font's
+   own picture at its size and line height. Both come from lg_font_load, and face has to stay alive
+   as long as font is used. NULL takes the name away. Returns 0 when it cannot. */
+LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face);
 
 LGDEF void lg_set_font(const lg_font *font);
 LGDEF const lg_font *lg_get_font(void);

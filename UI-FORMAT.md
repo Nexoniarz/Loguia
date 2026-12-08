@@ -90,7 +90,11 @@ between equals the later rule wins.
 | `padding` | one or two lengths | up-and-down, then left-and-right; windows and panels use one |
 | `width`, `height` | length | not on windows: use `rect` |
 | `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |
-| `font-size` | `em` or `%` | relative to the parent's text; inherited |
+| `font-size` | `px`, `em` or `%` | `em` and `%` are relative to the parent's text; inherited |
+| `font-family` | one name | a face added with `lg_font_family`; inherited |
+| `justify-content` | `start`, `center`, `end`, `space-between` | rows whose children all have a `width` |
+| `align-items` | `start`, `center`, `end` | down a row; across a column for children with a `width` |
+| `flex-wrap` | `nowrap`, `wrap` | rows; a child without a `width` needs at least 80px of a line |
 | `opacity`, `translate`, `scale`, `rotate` | see below | |
 | `transition`, `animation` | see below | |
 
@@ -143,15 +147,45 @@ button.primary   { animation: pulse 900ms ease-in-out infinite alternate; }
 ```
 
 `animation: name time [easing] [delay] [plays | infinite] [alternate] [backwards | forwards | both]`,
-or `none`. `backwards` shows the first step during the delay; `forwards` keeps the last one. One per widget. Steps
+or `none`. Up to four, separated by commas; where two set the same property, the later one wins. `backwards` shows the first step during the delay; `forwards` keeps the last one. Steps
 are `from`, `to` or percentages, and take the properties above. The easing applies between each
 pair of steps. A missing first or last step uses the widget's own value. It starts when the
 widget first gets the animation, and again each time the widget reappears or the animation is
 reapplied, for example by `:hover`. Without `forwards`, the widget's own style returns when it has played.
 
+## Fonts
+
+`font-family` picks a face you registered on the app's font. Both come from `lg_font_load`; the
+built-in font takes no faces. Line height stays the main font's, and shaped text (`LOGUIA_SHAPING`)
+keeps the main font.
+
+```c
+lg_font *font = lg_font_load_file("Inter.ttf", 15), *mono = lg_font_load_file("Mono.ttf", 15);
+lg_font_family(font, "mono", mono);     /* editor { font-family: mono } */
+lg_set_font(font);
+```
+
+Sizes other than the font's own stay sharp with a loaded font; the built-in one is stretched.
+
+## Immediate mode
+
+The same `.css` works without a tree:
+
+```c
+lg_stylesheet *sheet = lg_stylesheet_load(css_text, error, sizeof error);
+lg_set_stylesheet(sheet);
+/* each frame */
+lg_set_next_class("primary");
+if (lg_button("Save##save")) save();          /* button.primary, #save */
+```
+
+It styles windows, panels, trees, `lg_text`, `lg_text_wrapped`, buttons, checkboxes, sliders,
+inputs, selectables, progress bars and separators. Other widgets (menus, combos, tabs, tables,
+radio buttons) keep `lg_style`. `lg_text_colored` keeps your colour. `#name` is the label, or
+what follows `##` in it. There are no `row` or `column` rules: immediate mode lays out in code.
+To reload, load a new sheet, set it, and free the old one.
+
 ## Not there yet
 
-- Aligning or wrapping inside a row.
-- Font family, and font sizes in `px`.
-- More than one animation on a widget at a time.
-- Immediate-mode widgets do not read CSS.
+- Descendant and child selectors.
+- Rules for menus, combos, tabs, tables and radio buttons.

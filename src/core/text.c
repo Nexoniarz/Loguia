@@ -19,7 +19,11 @@ static void lg__text_colored(unsigned int id, unsigned int rgba, const char *tex
     lg__ax_add(LG_ROLE_LABEL, id, all, text, 0, 0);
 }
 LGDEF void lg_text_colored(unsigned int rgba, const char *text) { lg__text_colored(0, rgba, text); }
-LGDEF void lg_text(const char *text) { lg_text_colored(lg__col(LG_COL_TEXT), text); }
+LGDEF void lg_text(const char *text) {
+    lg__im_begin(LG_NODE_LABEL, 0, text, 0, 0);
+    lg_text_colored(lg__col(LG_COL_TEXT), text);
+    lg__im_end(0);
+}
 
 #ifndef LOGUIA_NO_STDIO
 LGDEF void lg_textf(const char *fmt, ...) {
@@ -65,4 +69,8 @@ static void lg__text_wrapped(unsigned int id, const char *text) {
         lg__text(r.x, y, s, e, lg__col(LG_COL_TEXT));
     }
 }
-LGDEF void lg_text_wrapped(const char *text) { lg__text_wrapped(0, text); }
+LGDEF void lg_text_wrapped(const char *text) {
+    lg__im_begin(LG_NODE_WRAPPED_LABEL, 0, text, 0, 0);
+    lg__text_wrapped(0, text);
+    lg__im_end(0);
+}

@@ -63,3 +63,12 @@ LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, i
 /* lg_ui_style from a file. Call it again whenever you like: 1 applied, 0 unchanged, -1 failed. */
 LGDEF int lg_ui_style_file(lg_retained *tree, const char *path, char *error, int error_size);
 #endif
+
+/* The same .css on immediate-mode widgets. Load a sheet, set it, and the widget calls that follow
+   are styled by it: windows, panels, trees, text, buttons, checkboxes, sliders, inputs,
+   selectables, progress bars and separators. `#name` matches the label, or what follows ## in it. */
+typedef struct lg_stylesheet lg_stylesheet;
+LGDEF lg_stylesheet *lg_stylesheet_load(const char *css, char *error, int error_size);  /* NULL on a mistake */
+LGDEF void lg_stylesheet_free(lg_stylesheet *sheet);   /* take it off other contexts first */
+LGDEF void lg_set_stylesheet(lg_stylesheet *sheet);    /* of this context, between frames or widgets; NULL: none */
+LGDEF void lg_set_next_class(const char *classes);     /* for the next widget: "primary wide" */

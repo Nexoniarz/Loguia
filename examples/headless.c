@@ -990,6 +990,46 @@ static void bidi_editing(void) {
     lg_access_enable(0);
 }
 
+/* a second face for font-family: the monospace sibling of DejaVu Sans */
+static void families(const char *path) {
+    char mono[1024], error[128];
+    const char *dot = strstr(path, "DejaVuSans.ttf");
+    lg_font *font, *face;
+    lg_stylesheet *sheet;
+    float plain, w = 0;
+    int i;
+    if (!dot) return;
+    snprintf(mono, sizeof mono, "%.*sDejaVuSansMono.ttf", (int)(dot - path), path);
+    lg_init();
+    font = lg_font_load_file(path, 18); face = lg_font_load_file(mono, 18);
+    CHECK(font && face);
+    if (!font || !face) return;
+    CHECK(lg_font_family(font, "mono", face) && !lg_font_family(font, "x", font));
+    lg_set_font(font);
+    plain = lg_text_width("iiiiiiii");
+    lg_get_style()->font_face = 1;
+    CHECK(lg_text_width("iiiiiiii") > plain * 1.5f);
+    lg_get_style()->font_face = 0;
+    sheet = lg_stylesheet_load("button { font-family: 'mono' } button.big { font-size: 36px }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_set_stylesheet(sheet);
+    for (i = 0; i < 4; i++) {
+        float h = 0;
+        lg_begin_frame(800, 600, 0.1f);
+        lg_begin("F", 0, 0, 400, 300, 0);
+        if (i >= 2) lg_set_next_class("big");
+        lg_button("iiiiiiii");
+        lg_item_rect(0, 0, &w, &h);
+        lg_end();
+        lg_end_frame();
+        if (i == 1) CHECK(w > plain * 1.5f && lg_text_width("iiiiiiii") == plain);
+        if (i == 3) CHECK(h > 40);
+    }
+    lg_stylesheet_free(sheet);
+    CHECK(lg_font_family(font, "mono", 0));
+    lg_font_free(font); lg_font_free(face);
+}
+
 static void shaping(const char *path) {
     static const char arabic[] = "\xD9\x84\xD8\xA7";    /* lam and alef form one glyph in DejaVu Sans */
     lg_font *font = path ? lg_font_load_file(path, 24) : NULL;
@@ -1293,7 +1333,7 @@ static void extent(float *w, float *h) {
     *w = x1 - x0; *h = y1 - y0;
 }
 static void transforms(void) {
-    static const char *const bad[] = { "button { scale: -1 }", "button { rotate: 90 }", "button { font-size: 14px }",
+    static const char *const bad[] = { "button { scale: -1 }", "button { rotate: 90 }", "button { font-size: 14pt }",
         "@keyframes a { to {} } button { animation: a 1s -1s }" };
     lg_retained *tree = lg_retained_create();
     lg_node *window, *row, *timed;
@@ -1331,10 +1371,90 @@ static void transforms(void) {
     css_frame(tree, 2); CHECK(css_width == 200);               /* and the last one stays */
     css_frame(tree, 0.1f); CHECK(css_width == 200 && !lg_wants_frame());
     lg_node_set_visible(timed, 0); css_frame(tree, 0.1f); lg_node_set_visible(timed, 1);
+    LOOK("@keyframes g { to { width: 200px } } @keyframes tall { from { height: 60px } to { height: 80px } }"
+         ".t { width: 100px; animation: g 1s linear forwards, tall 1s linear forwards }");
+    css_frame(tree, 3); CHECK(css_width == 200 && css_height == 80);          /* both ran */
+    lg_node_set_visible(timed, 0); css_frame(tree, 0.1f); lg_node_set_visible(timed, 1);
     LOOK(".t { width: 50px } @keyframes h { from { width: 100px } to { width: 200px } }"
          ".t { animation: h 1s linear 0.5s }");
     CHECK(css_width == 50);                                    /* without a fill, its own size while waiting */
 #undef LOOK
+    lg_retained_destroy(tree);
+}
+
+static float im_width, im_after;
+static void im_frame(float dt, int *checked) {
+    float x, y;
+    lg_begin_frame(800, 600, dt);
+    if (lg_begin("I", 0, 0, 330, 260, 0)) {
+        lg_set_next_class("big wide");
+        lg_button("Go##go");
+        lg_item_rect(&x, &y, &im_width, 0);
+        lg_checkbox("c", checked);
+        lg_begin_panel("p", 200, 60, 0);
+        lg_text("inside");
+        lg_end_panel();
+        if (lg_tree_begin("t", LG_TREE_DEFAULT_OPEN)) { lg_separator(); lg_tree_end(); }
+        lg_button("plain");
+        lg_item_rect(&x, &y, &im_after, 0);
+    }
+    lg_end();
+    lg_end_frame();
+}
+static void immediate_css(void) {
+    lg_stylesheet *sheet;
+    lg_style before;
+    char error[128];
+    int checked = 0, i;
+    float plain;
+    CHECK(!lg_stylesheet_load("buton {}", error, sizeof error) && *error);
+    sheet = lg_stylesheet_load("window { padding: 20px; color: #f00 } panel { width: 120px } button { padding: 2px }"
+        "button.big { width: 150px } #go:hover { width: 170px } checkbox:checked { color: #0f0 }"
+        "tree { font-size: 1.5em }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_init();
+    im_frame(0.1f, &checked);
+    plain = im_after;
+    lg_set_stylesheet(sheet);
+    before = *lg_get_style();
+    for (i = 0; i < 3; i++) im_frame(0.1f, &checked);
+    CHECK(im_width == 150 && im_after < 100 && im_after != plain);
+    CHECK(memcmp(&before, lg_get_style(), sizeof before) == 0);          /* all of it came off again */
+    lg_input_mouse_pos(40, 55);
+    for (i = 0; i < 3; i++) im_frame(0.1f, &checked);
+    CHECK(im_width == 170);
+    checked = 1;
+    for (i = 0; i < 3; i++) im_frame(0.1f, &checked);
+    CHECK(memcmp(&before, lg_get_style(), sizeof before) == 0);
+    lg_stylesheet_free(sheet);
+    im_frame(0.1f, &checked);
+    CHECK(im_after == plain);
+}
+static float spot[3][2], plain_x;
+static void place_probe(void *user) { int i = (int)(size_t)user; lg_reserve(0, 20, &spot[i][0], &spot[i][1]); }
+static void rows_aligned(void) {
+    lg_retained *tree = lg_retained_create();
+    lg_node *window, *row, *kids[3];
+    lg_node_desc d;
+    char error[128];
+    int i;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "R"; d.w = 330; d.h = 260;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_ROW; d.label = ""; d.w = d.h = 0;
+    row = lg_node_add(tree, window, &d);
+    d.kind = LG_NODE_CUSTOM; d.draw = place_probe;
+    for (i = 0; i < 3; i++) { d.user = (void *)(size_t)i; kids[i] = lg_node_add(tree, row, &d); lg_node_set_class(kids[i], "k"); }
+    lg_init();
+#define LAY(css) CHECK(lg_ui_style(tree, css, error, sizeof error)); css_frame(tree, 0.1f); css_frame(tree, 0.1f); css_frame(tree, 0.1f)
+    LAY(".k { width: 50px }");
+    plain_x = spot[0][0];
+    LAY(".k { width: 50px } row { justify-content: end }");
+    CHECK(spot[0][0] > plain_x + 100);
+    LAY(".k { width: 140px } row { flex-wrap: wrap }");
+    CHECK(spot[1][1] == spot[0][1] && spot[2][1] > spot[0][1] && spot[2][0] == spot[0][0]);
+#undef LAY
+    CHECK(!lg_ui_style(tree, "row { justify-content: middle }", error, sizeof error));
     lg_retained_destroy(tree);
 }
 
@@ -2068,10 +2188,13 @@ int main(int argc, char **argv) {
     keyframes();
     effects();
     transforms();
+    immediate_css();
+    rows_aligned();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING
     shaping(argc > 2 ? argv[2] : NULL);
+    if (argc > 2) families(argv[2]);
 #endif
     fonts(dir, argc > 2 ? argc - 2 : 0, argv + 2);
     lg_shutdown();
