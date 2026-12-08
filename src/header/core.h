@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.19.0"
+#define LOGUIA_VERSION "0.20.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -264,6 +264,12 @@ LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widg
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
 /* Ctrl was held when that key went down this frame, even if both are up again already. */
 LGDEF int lg_ctrl_pressed(int key);
+/* Pictures in place of text, such as colour emoji from a font of your own reading. Asked where
+   a character past U+2000 begins: return how many bytes from text (not past end) one picture
+   stands for and set *texture to it, or return 0 to draw the text as usual. The picture is a
+   square as tall as the text. Text fields still draw the characters. 0 switches it off. */
+typedef int (*lg_picture_fn)(void *user, const char *text, const char *end, void **texture);
+LGDEF void lg_text_pictures(lg_picture_fn fn, void *user);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
 LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its

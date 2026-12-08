@@ -170,6 +170,19 @@ static void dragging(void) {
     lg__mv(test_board, "releaseGlobally");
 }
 
+static void picture(void) {
+    static const unsigned char png[] = { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4 };    /* only the bytes are carried */
+    id board = lg__m(lg__mac_class("NSPasteboard"), "generalPasteboard");
+    id data = ((id (*)(id, SEL, const void *, unsigned long))objc_msgSend)(lg__mac_class("NSData"), sel_registerName("dataWithBytes:length:"), png, sizeof png);
+    const void *got;
+    int size = 0;
+    lg__m(board, "clearContents");
+    ((BOOL (*)(id, SEL, id, id))objc_msgSend)(board, sel_registerName("setData:forType:"), data, lg__mac_string("public.png"));
+    got = lg_window_clipboard_picture(&size);
+    CHECK(got && size == (int)sizeof png && !memcmp(got, png, sizeof png));
+    lg__m(board, "clearContents");
+    CHECK(!lg_window_clipboard_picture(&size) && !size);
+}
 int main(void) {
     lg_context *other;
     if (!lg_window_open("Loguia Cocoa checks", 420, 300)) return 1;
@@ -191,6 +204,7 @@ int main(void) {
     }
     accessibility();
     dragging();
+    picture();
     lg_window_close();
     if (failures) return 1;
     puts("all Cocoa checks passed");

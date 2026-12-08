@@ -356,7 +356,7 @@ The native window module opens one platform window. Its frame calls handle event
 | `void lg_window_borderless(int)`, `int lg_window_is_borderless(void)` | A window whose title bar the program draws (X11, Windows). Ask before opening. |
 | `void lg_window_drag(int)`, `lg_window_minimize`, `lg_window_toggle_maximize`, `lg_window_quit` | What that title bar needs: move or resize (`LG_EDGE_*`), minimize, maximize, close. |
 | `void lg_window_icon(const unsigned char *rgba, int w, int h)` | The window's picture in task bars (X11 and Windows). |
-| `const void *lg_window_clipboard_picture(int *size)` | A copied picture as PNG or BMP file bytes (X11 and Windows), or NULL. |
+| `const void *lg_window_clipboard_picture(int *size)` | A copied picture as PNG or BMP file bytes, or NULL. |
 | `const char *lg_window_renderer(void)` | `"opengl"` or `"software"`: what the window draws with. OpenGL needs `LOGUIA_GL3` defined with `LOGUIA_WINDOW`. |
 | `int lg_window_open(const char *title, int width, int height)` | Opens a native window and initializes Loguia. Returns 1 on success. |
 | `int lg_window_begin_frame(void)` | Processes events and starts the next frame. It can wait while idle and returns 0 when the window closes. |
@@ -365,6 +365,7 @@ The native window module opens one platform window. Its frame calls handle event
 | `void lg_window_texture_free(void *texture)` | Frees it, once no frame that drew it is still being built. |
 | `int lg_typed(unsigned int *out, int max)` | This frame's characters, control ones too, for a widget of your own such as a terminal. |
 | `int lg_ctrl_pressed(int key)` | Ctrl was held when the key went down this frame, even if both are up again. |
+| `void lg_text_pictures(lg_picture_fn fn, void *user)` | Pictures in place of characters, such as colour emoji. |
 | `const char *lg_clipboard_text(void)` | What there is to paste. |
 | `void lg_window_close(void)` | Releases the native window and its Loguia state. |
 | `void lg_glfw_init(struct GLFWwindow *window)` | Attaches a GLFW window to the selected Loguia context and installs input callbacks. |

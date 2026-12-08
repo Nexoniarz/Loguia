@@ -350,6 +350,14 @@ static void lg__text(float x, float y, const char *s, const char *end, unsigned 
     if (y >= cl.y + cl.h || y + lg__line_h() <= cl.y) return;
     while (s < end && x < cl.x + cl.w) {
         const lg_glyph *g;
+        void *texture;
+        int n = lg__picture(s, end, &texture);
+        if (n) {
+            float side = lg__picture_w() * sc;
+            lg__quad(x + side * 0.04f, y + side * 0.04f, side * 0.92f, side * 0.92f, 0, 0, 1, 1, col | 0xFFFFFF00u, texture);
+            x += side; s += n;
+            continue;
+        }
         s = lg__utf8(s, end, &cp);
         if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);

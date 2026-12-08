@@ -43,7 +43,7 @@ static void lg__window_command(int command, int what) {
 }
 static void lg__window_get_picture(void) {
 #ifdef LOGUIA_WAYLAND
-    if (lg__wl.display) return;       /* not read there yet */
+    if (lg__wl.display) { lg__wl_get_picture(); return; }
 #endif
 #ifndef LOGUIA_NO_X11
     lg__x_get_picture();

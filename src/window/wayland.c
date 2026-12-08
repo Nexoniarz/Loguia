@@ -67,6 +67,7 @@ static struct {
     struct wl_data_device *data_dev;
     struct wl_data_source *source;          /* set while the clipboard holds our text */
     struct wl_data_offer *offer, *fresh;    /* the clipboard of another program; the offer that was announced last */
+    int offer_png, fresh_png;               /* they have a picture */
     struct wl_proxy *wm_base, *xdg_surface, *toplevel, *deco_mgr, *deco, *viewporter, *viewport, *frac_mgr, *frac, *shape_mgr, *shape;
     struct wl_proxy *ti_mgr, *ti;
     int ti_in, ti_on, ti_caret, ti_rect[4];
@@ -422,10 +423,11 @@ static void lg__wl_offer_type(void *d, struct wl_data_offer *o, const char *mime
     if (lg__wl.nfresh < 16) lg__wl.fresh_types[lg__wl.nfresh++] = lg__wl_strdup(mime);
     if (strcmp(mime, "text/plain;charset=utf-8") == 0) lg__wl.fresh_text = 1;
     else if (strcmp(mime, "text/plain") == 0 && !lg__wl.fresh_text) lg__wl.fresh_text = 2;
+    if (strcmp(mime, "image/png") == 0) lg__wl.fresh_png = 1;
 }
 static void lg__wl_device_offer(void *d, struct wl_data_device *dev, struct wl_data_offer *o) {
     (void)d; (void)dev;
-    lg__wl.fresh = o; lg__wl.fresh_text = 0;
+    lg__wl.fresh = o; lg__wl.fresh_text = 0; lg__wl.fresh_png = 0;
     lg__wl_fresh_forget();
     wl_data_offer_add_listener(o, &lg__wl.offer_l, 0);
 }
@@ -583,6 +585,7 @@ static void lg__wl_device_selection(void *d, struct wl_data_device *dev, struct 
     if (lg__wl.offer && lg__wl.offer != o) wl_data_offer_destroy(lg__wl.offer);
     lg__wl.offer = o;
     lg__wl.offer_text = o && o == lg__wl.fresh ? lg__wl.fresh_text : 0;
+    lg__wl.offer_png = o && o == lg__wl.fresh ? lg__wl.fresh_png : 0;
 }
 static void lg__wl_source_target(void *d, struct wl_data_source *s, const char *mime) { (void)d; (void)s; (void)mime; }
 /* another program pastes what we copied, or takes what we drag */
@@ -630,34 +633,51 @@ static void lg__wl_set_clip(void *user, const char *text) {
     wl_data_source_offer(lg__wl.source, "UTF8_STRING");
     wl_data_device_set_selection(lg__wl.data_dev, lg__wl.source, lg__wl.serial);
 }
-static const char *lg__wl_get_clip(void *user) {
-    char *text = 0;
+/* what another program has copied, as mime; LOGUIA_FREE it. NULL when it gave nothing. */
+static char *lg__wl_receive(const char *mime, size_t *size) {
+    char *all = 0;
     size_t n = 0, cap = 0;
-    int fds[2];
-    (void)user;
-    if (lg__wl.source) return lg__w.clip ? lg__w.clip : "";        /* it is our own text */
-    if (!lg__wl.offer || !lg__wl.offer_text || pipe(fds) != 0) return "";
-    wl_data_offer_receive(lg__wl.offer, lg__wl.offer_text == 1 ? "text/plain;charset=utf-8" : "text/plain", fds[1]);
+    int fds[2], whole = 0;
+    *size = 0;
+    if (pipe(fds) != 0) return 0;
+    wl_data_offer_receive(lg__wl.offer, mime, fds[1]);
     close(fds[1]);
     wl_display_flush(lg__wl.display);
-    for (;;) {                  /* the other program writes into the pipe; half a second of silence is the end */
+    while (n < (64u << 20)) {   /* the other program writes into the pipe; half a second of silence gives up */
         struct pollfd fd;
         ssize_t got;
         fd.fd = fds[0]; fd.events = POLLIN;
         if (poll(&fd, 1, 500) <= 0) break;
-        if (n + 4096 > cap) {
-            char *more = (char *)LOGUIA_REALLOC(text, cap * 2 + 8192);
+        if (n + 65536 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(all, cap * 2 + 131072);
             if (!more) break;
-            text = more; cap = cap * 2 + 8192;
+            all = more; cap = cap * 2 + 131072;
         }
-        got = read(fds[0], text + n, 4096);
-        if (got <= 0) break;
+        got = read(fds[0], all + n, 65536);
+        if (got <= 0) { whole = got == 0; break; }
         n += (size_t)got;
     }
     close(fds[0]);
+    if (!whole || !n) { LOGUIA_FREE(all); return 0; }
+    *size = n;
+    return all;
+}
+static const char *lg__wl_get_clip(void *user) {
+    char *text;
+    size_t n;
+    (void)user;
+    if (lg__wl.source) return lg__w.clip ? lg__w.clip : "";        /* it is our own text */
+    if (!lg__wl.offer || !lg__wl.offer_text) return "";
+    text = lg__wl_receive(lg__wl.offer_text == 1 ? "text/plain;charset=utf-8" : "text/plain", &n);
     lg__w_keep(text ? text : "", n);
     LOGUIA_FREE(text);
     return lg__w.clip ? lg__w.clip : "";
+}
+static void lg__wl_get_picture(void) {
+    size_t n;
+    if (lg__wl.source || !lg__wl.offer || !lg__wl.offer_png) return;
+    lg__clip_picture = (unsigned char *)lg__wl_receive("image/png", &n);
+    lg__clip_picture_size = (int)n;
 }
 
 static void lg__wl_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {

@@ -881,11 +881,25 @@ static int lg__utf8_put(unsigned int cp, char *u) {
     return n;
 }
 
+/* a picture standing for the text at s: the bytes it takes, or 0 */
+static int lg__picture(const char *s, const char *end, void **texture) {
+    int n;
+    *texture = 0;
+    if (!lg__c.picture || lg__c.mask_cp || (unsigned char)*s < 0xE2) return 0;
+    n = lg__c.picture(lg__c.picture_user, s, end, texture);
+    return n > 0 && n <= end - s && *texture ? n : 0;
+}
+static float lg__picture_w(void) { return (float)lg__c.font.line_height; }     /* in font pixels, as lg__adv */
+LGDEF void lg_text_pictures(lg_picture_fn fn, void *user) { lg__c.picture = fn; lg__c.picture_user = user; }
+
 static float lg__text_w(const char *s, const char *end) {
     float w = 0;
     unsigned int cp;
     while (s < end) {
         const lg_glyph *g;
+        void *texture;
+        int n = lg__picture(s, end, &texture);
+        if (n) { s += n; w += lg__picture_w(); continue; }
         s = lg__utf8(s, end, &cp);
         if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);

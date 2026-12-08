@@ -44,6 +44,9 @@ static const char *lg__wrap(const char *s, float max_w, const char **next) {
         unsigned int cp;
         const char *q = lg__utf8(p, p + 4, &cp);
         float gw = lg__adv(lg__glyph(cp), cp) * sc;
+        void *texture;
+        int n = lg__c.picture ? lg__picture(p, p + strlen(p), &texture) : 0;
+        if (n) { q = p + n; gw = lg__picture_w() * sc; }
         if (w + gw > max_w && p > s) {
             if (space) { *next = space + 1; return space; }     /* break at the last space */
             *next = p;                                          /* one very long word: cut it */

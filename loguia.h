@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.19.0"
+#define LOGUIA_VERSION "0.20.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -383,6 +383,12 @@ LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widg
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
 /* Ctrl was held when that key went down this frame, even if both are up again already. */
 LGDEF int lg_ctrl_pressed(int key);
+/* Pictures in place of text, such as colour emoji from a font of your own reading. Asked where
+   a character past U+2000 begins: return how many bytes from text (not past end) one picture
+   stands for and set *texture to it, or return 0 to draw the text as usual. The picture is a
+   square as tall as the text. Text fields still draw the characters. 0 switches it off. */
+typedef int (*lg_picture_fn)(void *user, const char *text, const char *end, void **texture);
+LGDEF void lg_text_pictures(lg_picture_fn fn, void *user);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
 LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
@@ -943,7 +949,7 @@ LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame return
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h);
 /* A picture copied in another program, as the bytes of a PNG file (on Windows a BMP file when
    that is all there is), its length in *size. NULL when the clipboard holds none. Valid until
-   the next call. X11 and Windows; NULL on Wayland and macOS for now. */
+   the next call. */
 LGDEF const void *lg_window_clipboard_picture(int *size);
 #endif
 
@@ -2147,6 +2153,8 @@ typedef struct {
     float next_x, next_y;           /* where lg_set_cursor puts the next widget */
     int has_next_pos;
     const char *edit_hint;          /* lg_input_text_hint's hint, while its field is being made */
+    lg_picture_fn picture;          /* lg_text_pictures */
+    void *picture_user;
     unsigned int mask_cp;           /* while not 0, text is measured and drawn as this character */
     lg__rect overlay;               /* around the popups and tooltips of this frame */
     int has_overlay;
@@ -3345,11 +3353,25 @@ static int lg__utf8_put(unsigned int cp, char *u) {
     return n;
 }
 
+/* a picture standing for the text at s: the bytes it takes, or 0 */
+static int lg__picture(const char *s, const char *end, void **texture) {
+    int n;
+    *texture = 0;
+    if (!lg__c.picture || lg__c.mask_cp || (unsigned char)*s < 0xE2) return 0;
+    n = lg__c.picture(lg__c.picture_user, s, end, texture);
+    return n > 0 && n <= end - s && *texture ? n : 0;
+}
+static float lg__picture_w(void) { return (float)lg__c.font.line_height; }     /* in font pixels, as lg__adv */
+LGDEF void lg_text_pictures(lg_picture_fn fn, void *user) { lg__c.picture = fn; lg__c.picture_user = user; }
+
 static float lg__text_w(const char *s, const char *end) {
     float w = 0;
     unsigned int cp;
     while (s < end) {
         const lg_glyph *g;
+        void *texture;
+        int n = lg__picture(s, end, &texture);
+        if (n) { s += n; w += lg__picture_w(); continue; }
         s = lg__utf8(s, end, &cp);
         if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);
@@ -3715,6 +3737,14 @@ static void lg__text(float x, float y, const char *s, const char *end, unsigned 
     if (y >= cl.y + cl.h || y + lg__line_h() <= cl.y) return;
     while (s < end && x < cl.x + cl.w) {
         const lg_glyph *g;
+        void *texture;
+        int n = lg__picture(s, end, &texture);
+        if (n) {
+            float side = lg__picture_w() * sc;
+            lg__quad(x + side * 0.04f, y + side * 0.04f, side * 0.92f, side * 0.92f, 0, 0, 1, 1, col | 0xFFFFFF00u, texture);
+            x += side; s += n;
+            continue;
+        }
         s = lg__utf8(s, end, &cp);
         if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);
@@ -6001,6 +6031,9 @@ static const char *lg__wrap(const char *s, float max_w, const char **next) {
         unsigned int cp;
         const char *q = lg__utf8(p, p + 4, &cp);
         float gw = lg__adv(lg__glyph(cp), cp) * sc;
+        void *texture;
+        int n = lg__c.picture ? lg__picture(p, p + strlen(p), &texture) : 0;
+        if (n) { q = p + n; gw = lg__picture_w() * sc; }
         if (w + gw > max_w && p > s) {
             if (space) { *next = space + 1; return space; }     /* break at the last space */
             *next = p;                                          /* one very long word: cut it */
@@ -18066,6 +18099,23 @@ static CGRect lg__mac_first_rect(id self, SEL cmd, lg__mac_range r, lg__mac_rang
 }
 static BOOL lg__mac_should_close(id self, SEL cmd, id sender) { (void)self; (void)cmd; (void)sender; lg__w.open = 0; return NO; }
 
+static void lg__window_get_picture(void) {
+    id board = lg__m(lg__mac_class("NSPasteboard"), "generalPasteboard");
+    id data = lg__m1(board, "dataForType:", lg__mac_string("public.png"));
+    unsigned long n;
+    if (!data) {                        /* some programs only put TIFF there */
+        id tiff = lg__m1(board, "dataForType:", lg__mac_string("public.tiff"));
+        id rep = tiff ? lg__m1(lg__mac_class("NSBitmapImageRep"), "imageRepWithData:", tiff) : 0;
+        if (rep) data = ((id (*)(id, SEL, long, id))objc_msgSend)(rep, sel_registerName("representationUsingType:properties:"),
+                                                                  4 /* PNG */, lg__m(lg__mac_class("NSDictionary"), "dictionary"));
+    }
+    n = data ? ((unsigned long (*)(id, SEL))objc_msgSend)(data, sel_registerName("length")) : 0;
+    if (!n || n > (64u << 20)) return;
+    lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n);
+    if (!lg__clip_picture) return;
+    memcpy(lg__clip_picture, ((const void *(*)(id, SEL))objc_msgSend)(data, sel_registerName("bytes")), n);
+    lg__clip_picture_size = (int)n;
+}
 static const char *lg__mac_get_clip(void *user) {
     id text = lg__m1(lg__m(lg__mac_class("NSPasteboard"), "generalPasteboard"), "stringForType:", NSPasteboardTypeString);
     const char *utf8 = text ? ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String")) : 0;
@@ -18237,7 +18287,6 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
-static void lg__window_get_picture(void) {}
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
@@ -18341,6 +18390,7 @@ static struct {
     struct wl_data_device *data_dev;
     struct wl_data_source *source;          /* set while the clipboard holds our text */
     struct wl_data_offer *offer, *fresh;    /* the clipboard of another program; the offer that was announced last */
+    int offer_png, fresh_png;               /* they have a picture */
     struct wl_proxy *wm_base, *xdg_surface, *toplevel, *deco_mgr, *deco, *viewporter, *viewport, *frac_mgr, *frac, *shape_mgr, *shape;
     struct wl_proxy *ti_mgr, *ti;
     int ti_in, ti_on, ti_caret, ti_rect[4];
@@ -18696,10 +18746,11 @@ static void lg__wl_offer_type(void *d, struct wl_data_offer *o, const char *mime
     if (lg__wl.nfresh < 16) lg__wl.fresh_types[lg__wl.nfresh++] = lg__wl_strdup(mime);
     if (strcmp(mime, "text/plain;charset=utf-8") == 0) lg__wl.fresh_text = 1;
     else if (strcmp(mime, "text/plain") == 0 && !lg__wl.fresh_text) lg__wl.fresh_text = 2;
+    if (strcmp(mime, "image/png") == 0) lg__wl.fresh_png = 1;
 }
 static void lg__wl_device_offer(void *d, struct wl_data_device *dev, struct wl_data_offer *o) {
     (void)d; (void)dev;
-    lg__wl.fresh = o; lg__wl.fresh_text = 0;
+    lg__wl.fresh = o; lg__wl.fresh_text = 0; lg__wl.fresh_png = 0;
     lg__wl_fresh_forget();
     wl_data_offer_add_listener(o, &lg__wl.offer_l, 0);
 }
@@ -18857,6 +18908,7 @@ static void lg__wl_device_selection(void *d, struct wl_data_device *dev, struct 
     if (lg__wl.offer && lg__wl.offer != o) wl_data_offer_destroy(lg__wl.offer);
     lg__wl.offer = o;
     lg__wl.offer_text = o && o == lg__wl.fresh ? lg__wl.fresh_text : 0;
+    lg__wl.offer_png = o && o == lg__wl.fresh ? lg__wl.fresh_png : 0;
 }
 static void lg__wl_source_target(void *d, struct wl_data_source *s, const char *mime) { (void)d; (void)s; (void)mime; }
 /* another program pastes what we copied, or takes what we drag */
@@ -18904,34 +18956,51 @@ static void lg__wl_set_clip(void *user, const char *text) {
     wl_data_source_offer(lg__wl.source, "UTF8_STRING");
     wl_data_device_set_selection(lg__wl.data_dev, lg__wl.source, lg__wl.serial);
 }
-static const char *lg__wl_get_clip(void *user) {
-    char *text = 0;
+/* what another program has copied, as mime; LOGUIA_FREE it. NULL when it gave nothing. */
+static char *lg__wl_receive(const char *mime, size_t *size) {
+    char *all = 0;
     size_t n = 0, cap = 0;
-    int fds[2];
-    (void)user;
-    if (lg__wl.source) return lg__w.clip ? lg__w.clip : "";        /* it is our own text */
-    if (!lg__wl.offer || !lg__wl.offer_text || pipe(fds) != 0) return "";
-    wl_data_offer_receive(lg__wl.offer, lg__wl.offer_text == 1 ? "text/plain;charset=utf-8" : "text/plain", fds[1]);
+    int fds[2], whole = 0;
+    *size = 0;
+    if (pipe(fds) != 0) return 0;
+    wl_data_offer_receive(lg__wl.offer, mime, fds[1]);
     close(fds[1]);
     wl_display_flush(lg__wl.display);
-    for (;;) {                  /* the other program writes into the pipe; half a second of silence is the end */
+    while (n < (64u << 20)) {   /* the other program writes into the pipe; half a second of silence gives up */
         struct pollfd fd;
         ssize_t got;
         fd.fd = fds[0]; fd.events = POLLIN;
         if (poll(&fd, 1, 500) <= 0) break;
-        if (n + 4096 > cap) {
-            char *more = (char *)LOGUIA_REALLOC(text, cap * 2 + 8192);
+        if (n + 65536 > cap) {
+            char *more = (char *)LOGUIA_REALLOC(all, cap * 2 + 131072);
             if (!more) break;
-            text = more; cap = cap * 2 + 8192;
+            all = more; cap = cap * 2 + 131072;
         }
-        got = read(fds[0], text + n, 4096);
-        if (got <= 0) break;
+        got = read(fds[0], all + n, 65536);
+        if (got <= 0) { whole = got == 0; break; }
         n += (size_t)got;
     }
     close(fds[0]);
+    if (!whole || !n) { LOGUIA_FREE(all); return 0; }
+    *size = n;
+    return all;
+}
+static const char *lg__wl_get_clip(void *user) {
+    char *text;
+    size_t n;
+    (void)user;
+    if (lg__wl.source) return lg__w.clip ? lg__w.clip : "";        /* it is our own text */
+    if (!lg__wl.offer || !lg__wl.offer_text) return "";
+    text = lg__wl_receive(lg__wl.offer_text == 1 ? "text/plain;charset=utf-8" : "text/plain", &n);
     lg__w_keep(text ? text : "", n);
     LOGUIA_FREE(text);
     return lg__w.clip ? lg__w.clip : "";
+}
+static void lg__wl_get_picture(void) {
+    size_t n;
+    if (lg__wl.source || !lg__wl.offer || !lg__wl.offer_png) return;
+    lg__clip_picture = (unsigned char *)lg__wl_receive("image/png", &n);
+    lg__clip_picture_size = (int)n;
 }
 
 static void lg__wl_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
@@ -20050,7 +20119,7 @@ static void lg__window_command(int command, int what) {
 }
 static void lg__window_get_picture(void) {
 #ifdef LOGUIA_WAYLAND
-    if (lg__wl.display) return;       /* not read there yet */
+    if (lg__wl.display) { lg__wl_get_picture(); return; }
 #endif
 #ifndef LOGUIA_NO_X11
     lg__x_get_picture();

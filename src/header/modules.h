@@ -108,7 +108,7 @@ LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame return
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h);
 /* A picture copied in another program, as the bytes of a PNG file (on Windows a BMP file when
    that is all there is), its length in *size. NULL when the clipboard holds none. Valid until
-   the next call. X11 and Windows; NULL on Wayland and macOS for now. */
+   the next call. */
 LGDEF const void *lg_window_clipboard_picture(int *size);
 #endif
 

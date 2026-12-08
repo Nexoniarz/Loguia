@@ -74,6 +74,23 @@ static CGRect lg__mac_first_rect(id self, SEL cmd, lg__mac_range r, lg__mac_rang
 }
 static BOOL lg__mac_should_close(id self, SEL cmd, id sender) { (void)self; (void)cmd; (void)sender; lg__w.open = 0; return NO; }
 
+static void lg__window_get_picture(void) {
+    id board = lg__m(lg__mac_class("NSPasteboard"), "generalPasteboard");
+    id data = lg__m1(board, "dataForType:", lg__mac_string("public.png"));
+    unsigned long n;
+    if (!data) {                        /* some programs only put TIFF there */
+        id tiff = lg__m1(board, "dataForType:", lg__mac_string("public.tiff"));
+        id rep = tiff ? lg__m1(lg__mac_class("NSBitmapImageRep"), "imageRepWithData:", tiff) : 0;
+        if (rep) data = ((id (*)(id, SEL, long, id))objc_msgSend)(rep, sel_registerName("representationUsingType:properties:"),
+                                                                  4 /* PNG */, lg__m(lg__mac_class("NSDictionary"), "dictionary"));
+    }
+    n = data ? ((unsigned long (*)(id, SEL))objc_msgSend)(data, sel_registerName("length")) : 0;
+    if (!n || n > (64u << 20)) return;
+    lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n);
+    if (!lg__clip_picture) return;
+    memcpy(lg__clip_picture, ((const void *(*)(id, SEL))objc_msgSend)(data, sel_registerName("bytes")), n);
+    lg__clip_picture_size = (int)n;
+}
 static const char *lg__mac_get_clip(void *user) {
     id text = lg__m1(lg__m(lg__mac_class("NSPasteboard"), "generalPasteboard"), "stringForType:", NSPasteboardTypeString);
     const char *utf8 = text ? ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String")) : 0;
@@ -245,7 +262,6 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
-static void lg__window_get_picture(void) {}
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
