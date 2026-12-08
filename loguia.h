@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.15.0"
+#define LOGUIA_VERSION "0.15.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -351,6 +351,7 @@ enum {
     LG_KEY_CTRL, LG_KEY_SHIFT, LG_KEY_A, LG_KEY_C, LG_KEY_V, LG_KEY_X,
     LG_KEY_SPACE, LG_KEY_PAGE_UP, LG_KEY_PAGE_DOWN, LG_KEY_Z, LG_KEY_Y,
     LG_KEY_N, LG_KEY_P, LG_KEY_COMMA,      /* for shortcuts such as Ctrl N */
+    LG_KEY_S,
     LG_KEY_COUNT
 };
 
@@ -16683,6 +16684,7 @@ static int lg__w32_key(WPARAM vk) {
     case 'Z': return LG_KEY_Z;              case 'Y': return LG_KEY_Y;
     case 'N': return LG_KEY_N;              case 'P': return LG_KEY_P;
     case 0xBC /* VK_OEM_COMMA */: return LG_KEY_COMMA;
+    case 'S': return LG_KEY_S;
     }
     return LG_KEY_NONE;
 }
@@ -17851,6 +17853,7 @@ static int lg__mac_key(unsigned int code) {
     case 6: return LG_KEY_Z;            case 16: return LG_KEY_Y;
     case 45: return LG_KEY_N;           case 35: return LG_KEY_P;
     case 43: return LG_KEY_COMMA;
+    case 1: return LG_KEY_S;
     }
     return LG_KEY_NONE;
 }
@@ -18413,6 +18416,7 @@ static int lg__wl_key(xkb_keysym_t k) {
     case XKB_KEY_z: return LG_KEY_Z;                    case XKB_KEY_y: return LG_KEY_Y;
     case XKB_KEY_n: return LG_KEY_N;                    case XKB_KEY_p: return LG_KEY_P;
     case XKB_KEY_comma: return LG_KEY_COMMA;
+    case XKB_KEY_s: return LG_KEY_S;
     }
     return LG_KEY_NONE;
 }
@@ -19027,6 +19031,7 @@ static int lg__x_key(KeySym k) {
     case XK_z: return LG_KEY_Z;                 case XK_y: return LG_KEY_Y;
     case XK_n: return LG_KEY_N;                 case XK_p: return LG_KEY_P;
     case XK_comma: return LG_KEY_COMMA;
+    case XK_s: return LG_KEY_S;
     }
     return LG_KEY_NONE;
 }

@@ -13,6 +13,7 @@ static int lg__mac_key(unsigned int code) {
     case 6: return LG_KEY_Z;            case 16: return LG_KEY_Y;
     case 45: return LG_KEY_N;           case 35: return LG_KEY_P;
     case 43: return LG_KEY_COMMA;
+    case 1: return LG_KEY_S;
     }
     return LG_KEY_NONE;
 }
