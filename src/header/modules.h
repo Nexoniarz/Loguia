@@ -84,6 +84,12 @@ LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
+/* A picture of w*h pixels, 4 bytes (R,G,B,A) each, as a texture for lg_image and
+   lg_draw_image in this window, whichever way it draws. Pass NULL to make one, or an earlier
+   texture to replace what it shows (the size may differ); use the pointer returned. The
+   pixels are copied. NULL when it fails. Free it only after the frame that drew it ended. */
+LGDEF void *lg_window_texture(void *texture, const unsigned char *rgba, int w, int h);
+LGDEF void lg_window_texture_free(void *texture);
 /* A window whose title bar the program draws itself. Ask before lg_window_open; afterwards
    lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
    macOS keep their own frame, so draw no window buttons there). */

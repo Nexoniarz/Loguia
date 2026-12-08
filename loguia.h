@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.15.1"
+#define LOGUIA_VERSION "0.16.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -912,6 +912,12 @@ LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
+/* A picture of w*h pixels, 4 bytes (R,G,B,A) each, as a texture for lg_image and
+   lg_draw_image in this window, whichever way it draws. Pass NULL to make one, or an earlier
+   texture to replace what it shows (the size may differ); use the pointer returned. The
+   pixels are copied. NULL when it fails. Free it only after the frame that drew it ended. */
+LGDEF void *lg_window_texture(void *texture, const unsigned char *rgba, int w, int h);
+LGDEF void lg_window_texture_free(void *texture);
 /* A window whose title bar the program draws itself. Ask before lg_window_open; afterwards
    lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
    macOS keep their own frame, so draw no window buttons there). */
@@ -14225,6 +14231,45 @@ LGDEF const char *lg_window_renderer(void) {
     if (lg__wgpu.renderer) return "opengl";
 #endif
     return "software";
+}
+/* with OpenGL the pointer is the texture's number, otherwise an lg_soft_image with its pixels */
+LGDEF void *lg_window_texture(void *texture, const unsigned char *rgba, int w, int h) {
+    lg_soft_image *im;
+    size_t bytes;
+    if (!lg__w.open || !rgba || w < 1 || h < 1 || w > 16384 || h > 16384) return NULL;
+    bytes = (size_t)w * (size_t)h * 4;
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        lg_gl3 *g = lg__wgpu.renderer;
+        unsigned int id = (unsigned int)(uintptr_t)texture;
+        int before = 0;
+        if (!id) g->GenTextures(1, &id);
+        if (!id) return NULL;
+        g->GetIntegerv(0x8069 /* 2D texture binding */, &before);
+        g->BindTexture(LG__GL_TEXTURE, id);
+        g->TexParameteri(LG__GL_TEXTURE, 0x2801 /* min filter */, 0x2601 /* linear */);
+        g->TexParameteri(LG__GL_TEXTURE, 0x2800 /* mag filter */, 0x2601);
+        g->TexImage2D(LG__GL_TEXTURE, 0, 0x8058 /* RGBA8 */, w, h, 0, 0x1908 /* RGBA */, LG__GL_UNSIGNED_BYTE, rgba);
+        g->BindTexture(LG__GL_TEXTURE, (unsigned int)before);
+        return (void *)(uintptr_t)id;
+    }
+#endif
+    im = (lg_soft_image *)LOGUIA_REALLOC(texture, sizeof *im + bytes);
+    if (!im) return NULL;
+    memcpy(im + 1, rgba, bytes);
+    im->width = w; im->height = h; im->rgba = (const unsigned char *)(im + 1);
+    return im;
+}
+LGDEF void lg_window_texture_free(void *texture) {
+    if (!texture) return;
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        unsigned int id = (unsigned int)(uintptr_t)texture;
+        lg__wgpu.renderer->DeleteTextures(1, &id);
+        return;
+    }
+#endif
+    LOGUIA_FREE(texture);
 }
 static int lg__borderless_wanted, lg__borderless;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
