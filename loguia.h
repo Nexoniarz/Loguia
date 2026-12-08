@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.17.0"
+#define LOGUIA_VERSION "0.18.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -936,6 +936,9 @@ LGDEF void lg_window_drag(int what);
 LGDEF void lg_window_minimize(void);
 LGDEF void lg_window_toggle_maximize(void);
 LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame returns 0 */
+/* The picture of the window in task bars: w * h RGBA pixels, after lg_window_open. X11 and
+   Windows; on Wayland and macOS the icon comes from the .desktop file or the app bundle. */
+LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h);
 #endif
 
 /* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window
@@ -14292,6 +14295,10 @@ LGDEF void lg_window_texture_free(void *texture) {
 static int lg__borderless_wanted, lg__borderless;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
+LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
+    if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
+}
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
@@ -17014,6 +17021,39 @@ static void lg__window_end_frame(unsigned int background_rgba) {
 #endif
     lg__w32_ime();
 }
+static HICON lg__w32_icon;
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
+    BITMAPV5HEADER header;
+    ICONINFO info;
+    unsigned char *bits = 0;
+    HDC dc = GetDC(0);
+    HBITMAP color, mask;
+    HICON icon = 0;
+    int i;
+    memset(&header, 0, sizeof header);
+    header.bV5Size = sizeof header;
+    header.bV5Width = w; header.bV5Height = -h;
+    header.bV5Planes = 1; header.bV5BitCount = 32; header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000; header.bV5GreenMask = 0x0000FF00; header.bV5BlueMask = 0x000000FF; header.bV5AlphaMask = 0xFF000000;
+    color = CreateDIBSection(dc, (BITMAPINFO *)&header, DIB_RGB_COLORS, (void **)&bits, 0, 0);
+    ReleaseDC(0, dc);
+    mask = CreateBitmap(w, h, 1, 1, 0);
+    if (color && mask && bits) {
+        for (i = 0; i < w * h; i++) {
+            bits[i * 4] = rgba[i * 4 + 2]; bits[i * 4 + 1] = rgba[i * 4 + 1]; bits[i * 4 + 2] = rgba[i * 4]; bits[i * 4 + 3] = rgba[i * 4 + 3];
+        }
+        memset(&info, 0, sizeof info);
+        info.fIcon = TRUE; info.hbmColor = color; info.hbmMask = mask;
+        icon = CreateIconIndirect(&info);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
+    if (!icon) return;
+    SendMessageW(lg__w32.hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    SendMessageW(lg__w32.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+    if (lg__w32_icon) DestroyIcon(lg__w32_icon);
+    lg__w32_icon = icon;
+}
 static void lg__window_command(int command, int what) {
     static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
     if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);
@@ -18148,6 +18188,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;
@@ -19802,6 +19843,19 @@ static void lg__x_to_manager(const char *type, long a, long b, long c, long d, l
     ev.xclient.data.l[0] = a; ev.xclient.data.l[1] = b; ev.xclient.data.l[2] = c; ev.xclient.data.l[3] = d; ev.xclient.data.l[4] = e;
     XSendEvent(lg__x.dpy, DefaultRootWindow(lg__x.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
 }
+static void lg__x_set_icon(const unsigned char *rgba, int w, int h) {
+    /* format 32 properties are arrays of long, whatever its size */
+    unsigned long *data = (unsigned long *)LOGUIA_MALLOC(((size_t)w * (size_t)h + 2) * sizeof *data);
+    int i;
+    if (!data) return;
+    data[0] = (unsigned long)w; data[1] = (unsigned long)h;
+    for (i = 0; i < w * h; i++, rgba += 4)
+        data[i + 2] = ((unsigned long)rgba[3] << 24) | ((unsigned long)rgba[0] << 16) | ((unsigned long)rgba[1] << 8) | rgba[2];
+    XChangeProperty(lg__x.dpy, lg__x.win, XInternAtom(lg__x.dpy, "_NET_WM_ICON", False), 6 /* CARDINAL */, 32,
+                    PropModeReplace, (const unsigned char *)data, w * h + 2);
+    XFlush(lg__x.dpy);
+    LOGUIA_FREE(data);
+}
 static void lg__x_command(int command, int what) {
     if (command == LG__WINDOW_MINIMIZE) XIconifyWindow(lg__x.dpy, lg__x.win, DefaultScreen(lg__x.dpy));
     else if (command == LG__WINDOW_MAXIMIZE)
@@ -19878,6 +19932,16 @@ static void lg__window_command(int command, int what) {
     lg__x_command(command, what);
 #else
     (void)command; (void)what;
+#endif
+}
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;       /* Wayland takes the icon from the .desktop file */
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_set_icon(rgba, w, h);
+#else
+    (void)rgba; (void)w; (void)h;
 #endif
 }
 static void lg__window_close(void) {

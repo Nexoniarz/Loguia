@@ -103,6 +103,9 @@ LGDEF void lg_window_drag(int what);
 LGDEF void lg_window_minimize(void);
 LGDEF void lg_window_toggle_maximize(void);
 LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame returns 0 */
+/* The picture of the window in task bars: w * h RGBA pixels, after lg_window_open. X11 and
+   Windows; on Wayland and macOS the icon comes from the .desktop file or the app bundle. */
+LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h);
 #endif
 
 /* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window

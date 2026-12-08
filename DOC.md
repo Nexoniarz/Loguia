@@ -355,6 +355,7 @@ The native window module opens one platform window. Its frame calls handle event
 | `void lg_window_fixed_size(int fixed)` | Chooses whether the next native window can be resized. Set it before opening the window. |
 | `void lg_window_borderless(int)`, `int lg_window_is_borderless(void)` | A window whose title bar the program draws (X11, Windows). Ask before opening. |
 | `void lg_window_drag(int)`, `lg_window_minimize`, `lg_window_toggle_maximize`, `lg_window_quit` | What that title bar needs: move or resize (`LG_EDGE_*`), minimize, maximize, close. |
+| `void lg_window_icon(const unsigned char *rgba, int w, int h)` | The window's picture in task bars (X11 and Windows). |
 | `const char *lg_window_renderer(void)` | `"opengl"` or `"software"`: what the window draws with. OpenGL needs `LOGUIA_GL3` defined with `LOGUIA_WINDOW`. |
 | `int lg_window_open(const char *title, int width, int height)` | Opens a native window and initializes Loguia. Returns 1 on success. |
 | `int lg_window_begin_frame(void)` | Processes events and starts the next frame. It can wait while idle and returns 0 when the window closes. |

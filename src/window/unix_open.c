@@ -41,6 +41,16 @@ static void lg__window_command(int command, int what) {
     (void)command; (void)what;
 #endif
 }
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;       /* Wayland takes the icon from the .desktop file */
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_set_icon(rgba, w, h);
+#else
+    (void)rgba; (void)w; (void)h;
+#endif
+}
 static void lg__window_close(void) {
 #ifdef LOGUIA_WAYLAND
     lg__wl_close();

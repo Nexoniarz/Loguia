@@ -773,6 +773,19 @@ static void lg__x_to_manager(const char *type, long a, long b, long c, long d, l
     ev.xclient.data.l[0] = a; ev.xclient.data.l[1] = b; ev.xclient.data.l[2] = c; ev.xclient.data.l[3] = d; ev.xclient.data.l[4] = e;
     XSendEvent(lg__x.dpy, DefaultRootWindow(lg__x.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
 }
+static void lg__x_set_icon(const unsigned char *rgba, int w, int h) {
+    /* format 32 properties are arrays of long, whatever its size */
+    unsigned long *data = (unsigned long *)LOGUIA_MALLOC(((size_t)w * (size_t)h + 2) * sizeof *data);
+    int i;
+    if (!data) return;
+    data[0] = (unsigned long)w; data[1] = (unsigned long)h;
+    for (i = 0; i < w * h; i++, rgba += 4)
+        data[i + 2] = ((unsigned long)rgba[3] << 24) | ((unsigned long)rgba[0] << 16) | ((unsigned long)rgba[1] << 8) | rgba[2];
+    XChangeProperty(lg__x.dpy, lg__x.win, XInternAtom(lg__x.dpy, "_NET_WM_ICON", False), 6 /* CARDINAL */, 32,
+                    PropModeReplace, (const unsigned char *)data, w * h + 2);
+    XFlush(lg__x.dpy);
+    LOGUIA_FREE(data);
+}
 static void lg__x_command(int command, int what) {
     if (command == LG__WINDOW_MINIMIZE) XIconifyWindow(lg__x.dpy, lg__x.win, DefaultScreen(lg__x.dpy));
     else if (command == LG__WINDOW_MAXIMIZE)

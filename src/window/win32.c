@@ -762,6 +762,39 @@ static void lg__window_end_frame(unsigned int background_rgba) {
 #endif
     lg__w32_ime();
 }
+static HICON lg__w32_icon;
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
+    BITMAPV5HEADER header;
+    ICONINFO info;
+    unsigned char *bits = 0;
+    HDC dc = GetDC(0);
+    HBITMAP color, mask;
+    HICON icon = 0;
+    int i;
+    memset(&header, 0, sizeof header);
+    header.bV5Size = sizeof header;
+    header.bV5Width = w; header.bV5Height = -h;
+    header.bV5Planes = 1; header.bV5BitCount = 32; header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000; header.bV5GreenMask = 0x0000FF00; header.bV5BlueMask = 0x000000FF; header.bV5AlphaMask = 0xFF000000;
+    color = CreateDIBSection(dc, (BITMAPINFO *)&header, DIB_RGB_COLORS, (void **)&bits, 0, 0);
+    ReleaseDC(0, dc);
+    mask = CreateBitmap(w, h, 1, 1, 0);
+    if (color && mask && bits) {
+        for (i = 0; i < w * h; i++) {
+            bits[i * 4] = rgba[i * 4 + 2]; bits[i * 4 + 1] = rgba[i * 4 + 1]; bits[i * 4 + 2] = rgba[i * 4]; bits[i * 4 + 3] = rgba[i * 4 + 3];
+        }
+        memset(&info, 0, sizeof info);
+        info.fIcon = TRUE; info.hbmColor = color; info.hbmMask = mask;
+        icon = CreateIconIndirect(&info);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
+    if (!icon) return;
+    SendMessageW(lg__w32.hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    SendMessageW(lg__w32.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+    if (lg__w32_icon) DestroyIcon(lg__w32_icon);
+    lg__w32_icon = icon;
+}
 static void lg__window_command(int command, int what) {
     static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
     if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);

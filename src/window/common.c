@@ -135,6 +135,10 @@ LGDEF void lg_window_texture_free(void *texture) {
 static int lg__borderless_wanted, lg__borderless;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
+static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
+LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
+    if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
+}
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
