@@ -840,3 +840,5 @@ An "open file" / "choose folder" browser drawn with the current style. Define `L
 | `lg_files_folder(f)` / `lg_files_go(f, folder)` / `lg_files_close(f)` | Where it is, going elsewhere, freeing it. |
 
 Not there yet: image thumbnails, drag and drop, and labels in other languages.
+
+Drag items onto a folder or a place in the sidebar to move them (nothing is overwritten). `lg_files_translate` replaces the English labels.

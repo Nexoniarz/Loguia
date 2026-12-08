@@ -141,3 +141,5 @@ LGDEF const char *lg_files_path(lg_files *f, int i);             /* UTF-8; valid
 LGDEF const char *lg_files_folder(const lg_files *f);            /* the folder being looked at */
 LGDEF void lg_files_go(lg_files *f, const char *folder);
 LGDEF void lg_files_close(lg_files *f);
+/* Labels in another language: return the text for an English one, or 0 to keep it. */
+LGDEF void lg_files_translate(const char *(*translate)(const char *english));

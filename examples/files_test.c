@@ -55,6 +55,23 @@ int main(void) {
     lg__fs_join(b, a, "file10.txt");
     CHECK(!lg__fs_move(c, b));
 
+    /* dragging into a folder moves; onto the same name it does not */
+    lg__fs_join(b, a, "inner");
+    CHECK(lg__fs_mkdir(b));
+    lg__fs_join(b, a, "file10.txt");
+    {
+        char inner[LG__FS_PATH], moved[LG__FS_PATH];
+        lg__fs_join(inner, a, "inner");
+        lg__fs_move_into(f, b, inner);
+        lg__fs_join(moved, inner, "file10.txt");
+        CHECK(lg__fs_exists(moved) && !lg__fs_exists(b));
+        write_file(b, "another");
+        lg__fs_move_into(f, b, inner);
+        CHECK(lg__fs_exists(b));
+        lg__fs_move_into(f, inner, inner);
+        CHECK(lg__fs_exists(inner));
+    }
+
     lg__fs_pin(f, a, 1);
     CHECK(lg__fs_pinned(f, a));
     lg__fs_pin(f, a, 0);
