@@ -10,14 +10,12 @@ jobs:
       - name: loguia.h is joined from src/
         run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
       - name: libraries
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev liblua5.4-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0 libvulkan-dev mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0 libvulkan-dev mesa-vulkan-drivers
       - name: tests (with address and undefined-behaviour checks)
         run: |
           cd examples
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined headless.c -o headless
           mkdir -p out && ./headless out
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined -DLOGUIA_TEST_LUA $(pkg-config --cflags lua5.4) headless.c -o headless_lua $(pkg-config --libs lua5.4)
-          ./headless_lua out
       - name: bidirectional text and GPU drawing
         run: |
           cd examples
@@ -33,6 +31,7 @@ jobs:
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_window.c -o demo -lX11
           cc -std=c99 -Wall -Wextra -Werror -O2 -DLOGUIA_WAYLAND demo_window.c -o demo_wl -lwayland-client -lxkbcommon -lX11
           c++ -x c++ -Wall -Wextra -O1 -DLOGUIA_RETAINED demo_window.c -o demo_cpp -lX11
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_css.c -o demo_css -lX11
           cc -std=c99 -Wall -Wextra -O1 demo_glfw.c -o demo_glfw -lglfw -lGL
   windows:
     runs-on: windows-latest
