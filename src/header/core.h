@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.10.0"
+#define LOGUIA_VERSION "0.10.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -212,6 +212,7 @@ enum {
     LG_KEY_BACKSPACE, LG_KEY_DELETE, LG_KEY_ENTER, LG_KEY_TAB, LG_KEY_ESCAPE,
     LG_KEY_CTRL, LG_KEY_SHIFT, LG_KEY_A, LG_KEY_C, LG_KEY_V, LG_KEY_X,
     LG_KEY_SPACE, LG_KEY_PAGE_UP, LG_KEY_PAGE_DOWN, LG_KEY_Z, LG_KEY_Y,
+    LG_KEY_N, LG_KEY_P, LG_KEY_COMMA,      /* for shortcuts such as Ctrl N */
     LG_KEY_COUNT
 };
 

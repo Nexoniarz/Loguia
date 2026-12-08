@@ -294,6 +294,8 @@ static int lg__wl_key(xkb_keysym_t k) {
     case XKB_KEY_a: return LG_KEY_A;                    case XKB_KEY_c: return LG_KEY_C;
     case XKB_KEY_v: return LG_KEY_V;                    case XKB_KEY_x: return LG_KEY_X;
     case XKB_KEY_z: return LG_KEY_Z;                    case XKB_KEY_y: return LG_KEY_Y;
+    case XKB_KEY_n: return LG_KEY_N;                    case XKB_KEY_p: return LG_KEY_P;
+    case XKB_KEY_comma: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }

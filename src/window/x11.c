@@ -62,6 +62,8 @@ static int lg__x_key(KeySym k) {
     case XK_a: return LG_KEY_A;                 case XK_c: return LG_KEY_C;
     case XK_v: return LG_KEY_V;                 case XK_x: return LG_KEY_X;
     case XK_z: return LG_KEY_Z;                 case XK_y: return LG_KEY_Y;
+    case XK_n: return LG_KEY_N;                 case XK_p: return LG_KEY_P;
+    case XK_comma: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }

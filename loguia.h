@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.10.0"
+#define LOGUIA_VERSION "0.10.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -331,6 +331,7 @@ enum {
     LG_KEY_BACKSPACE, LG_KEY_DELETE, LG_KEY_ENTER, LG_KEY_TAB, LG_KEY_ESCAPE,
     LG_KEY_CTRL, LG_KEY_SHIFT, LG_KEY_A, LG_KEY_C, LG_KEY_V, LG_KEY_X,
     LG_KEY_SPACE, LG_KEY_PAGE_UP, LG_KEY_PAGE_DOWN, LG_KEY_Z, LG_KEY_Y,
+    LG_KEY_N, LG_KEY_P, LG_KEY_COMMA,      /* for shortcuts such as Ctrl N */
     LG_KEY_COUNT
 };
 
@@ -16375,6 +16376,8 @@ static int lg__w32_key(WPARAM vk) {
     case 'A': return LG_KEY_A;              case 'C': return LG_KEY_C;
     case 'V': return LG_KEY_V;              case 'X': return LG_KEY_X;
     case 'Z': return LG_KEY_Z;              case 'Y': return LG_KEY_Y;
+    case 'N': return LG_KEY_N;              case 'P': return LG_KEY_P;
+    case 0xBC /* VK_OEM_COMMA */: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }
@@ -17534,6 +17537,8 @@ static int lg__mac_key(unsigned int code) {
     case 0: return LG_KEY_A;            case 8: return LG_KEY_C;
     case 9: return LG_KEY_V;            case 7: return LG_KEY_X;
     case 6: return LG_KEY_Z;            case 16: return LG_KEY_Y;
+    case 45: return LG_KEY_N;           case 35: return LG_KEY_P;
+    case 43: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }
@@ -18094,6 +18099,8 @@ static int lg__wl_key(xkb_keysym_t k) {
     case XKB_KEY_a: return LG_KEY_A;                    case XKB_KEY_c: return LG_KEY_C;
     case XKB_KEY_v: return LG_KEY_V;                    case XKB_KEY_x: return LG_KEY_X;
     case XKB_KEY_z: return LG_KEY_Z;                    case XKB_KEY_y: return LG_KEY_Y;
+    case XKB_KEY_n: return LG_KEY_N;                    case XKB_KEY_p: return LG_KEY_P;
+    case XKB_KEY_comma: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }
@@ -18705,6 +18712,8 @@ static int lg__x_key(KeySym k) {
     case XK_a: return LG_KEY_A;                 case XK_c: return LG_KEY_C;
     case XK_v: return LG_KEY_V;                 case XK_x: return LG_KEY_X;
     case XK_z: return LG_KEY_Z;                 case XK_y: return LG_KEY_Y;
+    case XK_n: return LG_KEY_N;                 case XK_p: return LG_KEY_P;
+    case XK_comma: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }

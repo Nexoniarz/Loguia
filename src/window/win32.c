@@ -493,6 +493,8 @@ static int lg__w32_key(WPARAM vk) {
     case 'A': return LG_KEY_A;              case 'C': return LG_KEY_C;
     case 'V': return LG_KEY_V;              case 'X': return LG_KEY_X;
     case 'Z': return LG_KEY_Z;              case 'Y': return LG_KEY_Y;
+    case 'N': return LG_KEY_N;              case 'P': return LG_KEY_P;
+    case 0xBC /* VK_OEM_COMMA */: return LG_KEY_COMMA;
     }
     return LG_KEY_NONE;
 }
