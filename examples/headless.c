@@ -1195,6 +1195,52 @@ static void css_files(void) {
     lg_retained_destroy(tree);
 }
 
+static void keyframes(void) {
+    static const char *const bad[] = {
+        "button { animation: nothing 1s }", "@keyframes a { half { } }", "@keyframes a { 120% { } }",
+        "@keyframes a { to { transition: all 1s } }", "@keyframes a { to { width: 1px }", "@media x { }",
+        "@keyframes a {} button { animation: a 0s }", "@keyframes a { to {} } button { animation: a 1s sometimes }"
+    };
+    const char *sheet =
+        "@keyframes grow { from { width: 100px } 50% { width: 200px } to { width: 120px } }\n"
+        "button { animation: grow 1s linear }";
+    lg_retained *tree = lg_retained_create();
+    lg_node *window, *button;
+    lg_node_desc d;
+    char error[128];
+    size_t i, n;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "K"; d.w = 330; d.h = 200;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_BUTTON; d.label = "b"; d.w = d.h = 0;
+    button = lg_node_add(tree, window, &d);
+    d.kind = LG_NODE_CUSTOM; d.draw = css_probe; lg_node_add(tree, window, &d);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    for (n = 0; n < strlen(sheet); n++) {
+        char *part = (char *)malloc(n + 1);
+        memcpy(part, sheet, n); part[n] = 0;
+        lg_ui_style(tree, part, error, sizeof error);
+        free(part);
+    }
+    CHECK(lg_ui_style(tree, NULL, error, sizeof error));
+    CHECK(lg_ui_style(tree, sheet, error, sizeof error));
+    lg_init();
+    css_frame(tree, 0.1f);                     /* it starts as the button appears */
+    CHECK(css_width == 100 && lg_wants_frame());
+    css_frame(tree, 0.25f); CHECK(css_width > 149 && css_width < 151);
+    css_frame(tree, 0.5f);  CHECK(css_width > 159 && css_width < 161);
+    css_frame(tree, 0.5f);  CHECK(css_width < 100);                    /* played once: back to its own size */
+    lg_node_set_visible(button, 0); css_frame(tree, 0.1f);
+    lg_node_set_visible(button, 1); css_frame(tree, 0.1f);
+    CHECK(css_width == 100);                                           /* shown again: plays again */
+    CHECK(lg_ui_style(tree, "@keyframes p { to { width: 200px } } button { width: 100px; animation: p 1s linear infinite alternate }", error, sizeof error));
+    css_frame(tree, 0.1f); CHECK(css_width == 100);
+    css_frame(tree, 1.5f); CHECK(css_width > 149 && css_width < 151);  /* on the way back */
+    lg_set_reduced_motion(1); css_frame(tree, 0.2f); CHECK(css_width == 100);
+    lg_set_reduced_motion(0);
+    lg_retained_destroy(tree);
+}
+
 static float cell[4][4];
 static int ncell;
 static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
@@ -1922,6 +1968,7 @@ int main(int argc, char **argv) {
     ui_files();
     css_files();
     rows();
+    keyframes();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

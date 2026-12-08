@@ -21,3 +21,8 @@ button.primary       { background: #7c5cff; box-shadow: 10px #7c5cff88; }
 button.primary:hover { background: #9478ff; }
 
 input, editor, slider, checkbox { background: #2a2147; }
+
+/* Save glows in and out, and holds still under the mouse. */
+@keyframes pulse { from { box-shadow: 4px #7c5cff66 } to { box-shadow: 16px #7c5cffcc } }
+button.primary       { animation: pulse 900ms ease-in-out infinite alternate; }
+button.primary:hover { animation: none; }

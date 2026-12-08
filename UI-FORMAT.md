@@ -106,9 +106,22 @@ Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out` (the default), `
 `linear(...)`. The last is a list of points that describes any curve you like, for any property:
 bounces, overshoots, steps, holds or your own easing. Reduced motion turns transitions off.
 
+### Keyframes
+
+```css
+@keyframes pulse { from { box-shadow: 4px #7c5cff88 } to { box-shadow: 16px #7c5cffcc } }
+button.primary   { animation: pulse 900ms ease-in-out infinite alternate; }
+```
+
+`animation: name time [easing] [plays | infinite] [alternate]`, or `none`. One per widget. Steps
+are `from`, `to` or percentages, and take the properties above. The easing applies between each
+pair of steps. A missing first or last step uses the widget's own value. It starts when the
+widget first gets the animation, and again each time the widget reappears or the animation is
+reapplied, for example by `:hover`. When it has played, the widget's own style returns.
+
 ## Not there yet
 
 - Aligning or wrapping inside a row; a background or border on rows and columns.
-- `@keyframes`: no loops or entrance animations.
+- No `opacity`, rotation or movement, so no fades or turning spinners yet.
 - Font size and family.
 - Immediate-mode widgets do not read CSS.
