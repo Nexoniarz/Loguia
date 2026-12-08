@@ -26,8 +26,8 @@ typedef struct lg__tt {
     lg__rd cfftab, gsubrs, charstrings, subrs, fdarray, fdselect, vstore;
     float pixels, scale, k, top;    /* the size; the screen scale it is drawn for; font units to picture pixels; the baseline */
     struct lg__tt *next;            /* where missing characters come from */
-    struct lg__tt *faces[3];        /* see lg_font_family */
-    char face_names[3][32];
+    struct lg__tt *faces[7];        /* see lg_font_family */
+    char face_names[7][32];
     int builtin;                    /* made from the built-in picture: it has no outlines of its own */
     lg_glyph *glyphs;
     int count, cap, pen_x, pen_y, row_h, full;
@@ -561,13 +561,14 @@ static int lg__tt_grow(lg__tt *f) {
    its key is the character with the size above it, in eighths (LG__ZOOM_SHIFT). */
 #define LG__ZOOM_SHIFT 21
 #define LG__GLYPH_ID (1u << 30)
-#define LG__FACE_BITS(face) ((((unsigned int)(face) & 1u) << 29) | (((unsigned int)(face) >> 1) << 31))
+/* the face, 0 to 7, in the key bits left over: 28, 29 and 31 */
+#define LG__FACE_BITS(face) ((((unsigned int)(face) & 3u) << 28) | (((unsigned int)(face) >> 2) << 31))
 static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     lg__path p;
     lg_glyph g;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
-    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 255u;
+    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 127u;
     float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
     if (key & LG__GLYPH_ID) {
@@ -575,7 +576,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
         if (cp >= (unsigned int)f->glyphs_total) return 0;
         gid = (int)cp;
     } else {
-        int face = (int)(((key >> 29) & 1u) | ((key >> 31) << 1));
+        int face = (int)(((key >> 28) & 3u) | ((key >> 31) << 2));
         if (face && f->faces[face - 1] && (gid = lg__tt_gid(f->faces[face - 1], cp)) != 0) src = f->faces[face - 1];
         else for (; src && guard < 16; src = src->next, guard++) if (!src->builtin && (gid = lg__tt_gid(src, cp)) != 0) break;
         if (!gid || !src) return 0;
@@ -725,8 +726,8 @@ LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
     int i, at = -1;
     if (!f || !name || !*name || strlen(name) >= sizeof f->face_names[0] || (face && (!face->source || face->source == f))) return 0;
-    for (i = 0; i < 3; i++) if (!strcmp(f->face_names[i], name)) at = i;
-    for (i = 0; i < 3 && at < 0; i++) if (!f->face_names[i][0]) at = i;
+    for (i = 0; i < 7; i++) if (!strcmp(f->face_names[i], name)) at = i;
+    for (i = 0; i < 7 && at < 0; i++) if (!f->face_names[i][0]) at = i;
     if (at < 0) return 0;
     f->faces[at] = face ? (lg__tt *)face->source : 0;
     strcpy(f->face_names[at], face ? name : "");
@@ -737,7 +738,7 @@ LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face) {
 static int lg__font_face(const char *name) {
     lg__tt *f = (lg__tt *)lg__c.font.source;
     int i;
-    for (i = 0; f && i < 3; i++) if (f->faces[i] && !strcmp(f->face_names[i], name)) return i + 1;
+    for (i = 0; f && i < 7; i++) if (f->faces[i] && !strcmp(f->face_names[i], name)) return i + 1;
     return 0;
 }
 /* the size of the current font's letters, what `font-size: 15px` is compared with */
@@ -793,15 +794,37 @@ LGDEF void lg_set_pixel_scale(float scale) {
 }
 /* The size a loaded font draws its characters at, over its own: style.font_scale in eighths
    (1 to 31 times). The built-in font is a fixed picture, so 1 for it. */
+/* The face to draw with now, 0 for the font itself. left: the LG_FONT_* that no face gives, so
+   they have to be made from the letters. */
+static int lg__face_now(int *left) {
+    const lg__tt *f = (const lg__tt *)lg__c.font.source;
+    int base = lg__c.style.font_face, style = lg__c.style.font_style & 3, i, k;
+    if (!f || base < 1 || base > 7 || !f->faces[base - 1]) base = 0;
+    if (left) *left = style;
+    if (!f || !style) return base;
+    for (k = style; k > 0; k--) {       /* both together, then italic, then bold */
+        static const char *const words[4] = {"", "bold", "italic", "bold italic"};
+        char name[64];
+        size_t n = base ? strlen(f->face_names[base - 1]) : 0;
+        if ((k & style) != k) continue;
+        if (n) { memcpy(name, f->face_names[base - 1], n); name[n++] = ' '; }
+        strcpy(name + n, words[k]);
+        for (i = 0; i < 7; i++)
+            if (f->faces[i] && !strcmp(f->face_names[i], name)) {
+                if (left) *left = style & ~k;
+                return i + 1;
+            }
+    }
+    return base;
+}
 static unsigned int lg__zoom_eighths(void) {
     float z = lg__c.style.font_scale;
     if (!lg__c.font.source || (z > 0.99f && z < 1.01f)) return 0;
     if (((lg__tt *)lg__c.font.source)->builtin) {       /* its own characters can only be stretched */
-        int face = lg__c.style.font_face;
-        if (face < 1 || face > 3 || !((lg__tt *)lg__c.font.source)->faces[face - 1]) return 0;
+        if (!lg__face_now(0)) return 0;
     }
     z = lg__floor(z * 8 + 0.5f);
-    return z < 1 ? 1 : z > 255 ? 255 : (unsigned int)z;
+    return z < 1 ? 1 : z > 127 ? 127 : (unsigned int)z;
 }
 /* font picture pixels to interface units */
 static float lg__fs(void) {
@@ -811,8 +834,7 @@ static float lg__fs(void) {
 
 static const lg_glyph *lg__find_glyph(unsigned int cp) {
     int lo = 0, hi = lg__c.font.glyph_count - 1;
-    if (lg__c.style.font_face > 0 && lg__c.style.font_face <= 3 && lg__c.font.source && !(cp & LG__GLYPH_ID) &&
-        ((lg__tt *)lg__c.font.source)->faces[lg__c.style.font_face - 1]) cp |= LG__FACE_BITS(lg__c.style.font_face);
+    if (!(cp & LG__GLYPH_ID)) cp |= LG__FACE_BITS(lg__face_now(0));
     cp |= lg__zoom_eighths() << LG__ZOOM_SHIFT;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;

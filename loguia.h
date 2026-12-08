@@ -172,6 +172,7 @@ typedef struct lg_material {
     float motion;               /* seconds popups and menus take to open and hover takes to fade, 0: at once */
 } lg_material;
 
+enum { LG_FONT_BOLD = 1, LG_FONT_ITALIC = 2 };
 typedef struct lg_style {
     unsigned int colors[LG_COL_COUNT];  /* 0xRRGGBBAA */
     float padding_x, padding_y;         /* space inside a widget, around its text */
@@ -185,7 +186,8 @@ typedef struct lg_style {
                                            characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
     lg_material material;               /* how parts are drawn (see lg_material) */
-    int font_face;                      /* 0: the font itself; 1 to 3: a face added by lg_font_family */
+    int font_face;                      /* 0: the font itself; 1 to 7: a face added by lg_font_family */
+    int font_style;                     /* LG_FONT_BOLD, LG_FONT_ITALIC or both */
 } lg_style;
 
 LGDEF lg_style *lg_get_style(void);
@@ -261,8 +263,10 @@ LGDEF void lg_font_free(lg_font *font);
    size and on its line: a Chinese font with a Latin one behind it, for example. Several can be
    chained. other has to stay alive as long as font is used; NULL takes the fallback away. */
 LGDEF void lg_font_fallback(lg_font *font, lg_font *other);
-/* Gives font another face under a name, for `font-family` in .css: up to three, drawn into font's
-   own picture at its size and line height. Both come from lg_font_load, and face has to stay alive
+/* Gives font another face under a name, for `font-family` in .css: up to seven, drawn into font's
+   own picture at its size and line height. Faces named "bold", "italic" and "bold italic" (or
+   "mono bold" and so on, for the family "mono") are used for bold and italic text; without them
+   the letters are thickened or slanted. Both come from lg_font_load, and face has to stay alive
    as long as font is used. NULL takes the name away. Returns 0 when it cannot. */
 LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face);
 /* The built-in font as one that takes faces and fallbacks: use it like a loaded font, and
@@ -1924,6 +1928,8 @@ typedef struct {
     float x0, x1, indent, top, row_y, bottom;
     float colx[LOGUIA_MAX_COLUMNS + 1];
     unsigned int id;
+    int cellbg[LOGUIA_MAX_COLUMNS];     /* backgrounds that .css gave the cells of this row */
+    int ncellbg;
 } lg__table;
 
 typedef struct {
@@ -2101,13 +2107,16 @@ static lg_context *lg__native_context;
 /* what a .css rule can name besides the node kinds: immediate-mode widgets */
 enum { LG__CSS_RADIO = 64, LG__CSS_TOGGLE, LG__CSS_SPIN, LG__CSS_TOOLBAR, LG__CSS_LIST, LG__CSS_SPLITTER, LG__CSS_IMAGE,
        LG__CSS_HEADER, LG__CSS_MENUBAR, LG__CSS_MENU, LG__CSS_MENUITEM, LG__CSS_COMBO, LG__CSS_TABS, LG__CSS_TABLE,
-       LG__CSS_POPUP, LG__CSS_TOOLTIP, LG__CSS_END };
+       LG__CSS_POPUP, LG__CSS_TOOLTIP, LG__CSS_TAB, LG__CSS_TR, LG__CSS_TD, LG__CSS_TH, LG__CSS_END };
 /* .css on immediate-mode widgets (see css.c). All do nothing without lg_set_stylesheet. */
+static int lg__face_now(int *left);
+static int lg__box_hovered(void);          /* the mouse is in the window or panel being filled */
 static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h);
 static void lg__im_end(int checked);           /* a widget is done */
 static void lg__im_mark(const void *key);      /* it holds others, until ... */
 static void lg__im_close(const void *key);     /* ... this */
 static void lg__im_frame(void);
+static void lg__im_hover(const void *key, lg__rect r);
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);
@@ -2345,8 +2354,8 @@ typedef struct lg__tt {
     lg__rd cfftab, gsubrs, charstrings, subrs, fdarray, fdselect, vstore;
     float pixels, scale, k, top;    /* the size; the screen scale it is drawn for; font units to picture pixels; the baseline */
     struct lg__tt *next;            /* where missing characters come from */
-    struct lg__tt *faces[3];        /* see lg_font_family */
-    char face_names[3][32];
+    struct lg__tt *faces[7];        /* see lg_font_family */
+    char face_names[7][32];
     int builtin;                    /* made from the built-in picture: it has no outlines of its own */
     lg_glyph *glyphs;
     int count, cap, pen_x, pen_y, row_h, full;
@@ -2880,13 +2889,14 @@ static int lg__tt_grow(lg__tt *f) {
    its key is the character with the size above it, in eighths (LG__ZOOM_SHIFT). */
 #define LG__ZOOM_SHIFT 21
 #define LG__GLYPH_ID (1u << 30)
-#define LG__FACE_BITS(face) ((((unsigned int)(face) & 1u) << 29) | (((unsigned int)(face) >> 1) << 31))
+/* the face, 0 to 7, in the key bits left over: 28, 29 and 31 */
+#define LG__FACE_BITS(face) ((((unsigned int)(face) & 3u) << 28) | (((unsigned int)(face) >> 2) << 31))
 static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     lg__path p;
     lg_glyph g;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
-    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 255u;
+    unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 127u;
     float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
     if (key & LG__GLYPH_ID) {
@@ -2894,7 +2904,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
         if (cp >= (unsigned int)f->glyphs_total) return 0;
         gid = (int)cp;
     } else {
-        int face = (int)(((key >> 29) & 1u) | ((key >> 31) << 1));
+        int face = (int)(((key >> 28) & 3u) | ((key >> 31) << 2));
         if (face && f->faces[face - 1] && (gid = lg__tt_gid(f->faces[face - 1], cp)) != 0) src = f->faces[face - 1];
         else for (; src && guard < 16; src = src->next, guard++) if (!src->builtin && (gid = lg__tt_gid(src, cp)) != 0) break;
         if (!gid || !src) return 0;
@@ -3044,8 +3054,8 @@ LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
     int i, at = -1;
     if (!f || !name || !*name || strlen(name) >= sizeof f->face_names[0] || (face && (!face->source || face->source == f))) return 0;
-    for (i = 0; i < 3; i++) if (!strcmp(f->face_names[i], name)) at = i;
-    for (i = 0; i < 3 && at < 0; i++) if (!f->face_names[i][0]) at = i;
+    for (i = 0; i < 7; i++) if (!strcmp(f->face_names[i], name)) at = i;
+    for (i = 0; i < 7 && at < 0; i++) if (!f->face_names[i][0]) at = i;
     if (at < 0) return 0;
     f->faces[at] = face ? (lg__tt *)face->source : 0;
     strcpy(f->face_names[at], face ? name : "");
@@ -3056,7 +3066,7 @@ LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face) {
 static int lg__font_face(const char *name) {
     lg__tt *f = (lg__tt *)lg__c.font.source;
     int i;
-    for (i = 0; f && i < 3; i++) if (f->faces[i] && !strcmp(f->face_names[i], name)) return i + 1;
+    for (i = 0; f && i < 7; i++) if (f->faces[i] && !strcmp(f->face_names[i], name)) return i + 1;
     return 0;
 }
 /* the size of the current font's letters, what `font-size: 15px` is compared with */
@@ -3112,15 +3122,37 @@ LGDEF void lg_set_pixel_scale(float scale) {
 }
 /* The size a loaded font draws its characters at, over its own: style.font_scale in eighths
    (1 to 31 times). The built-in font is a fixed picture, so 1 for it. */
+/* The face to draw with now, 0 for the font itself. left: the LG_FONT_* that no face gives, so
+   they have to be made from the letters. */
+static int lg__face_now(int *left) {
+    const lg__tt *f = (const lg__tt *)lg__c.font.source;
+    int base = lg__c.style.font_face, style = lg__c.style.font_style & 3, i, k;
+    if (!f || base < 1 || base > 7 || !f->faces[base - 1]) base = 0;
+    if (left) *left = style;
+    if (!f || !style) return base;
+    for (k = style; k > 0; k--) {       /* both together, then italic, then bold */
+        static const char *const words[4] = {"", "bold", "italic", "bold italic"};
+        char name[64];
+        size_t n = base ? strlen(f->face_names[base - 1]) : 0;
+        if ((k & style) != k) continue;
+        if (n) { memcpy(name, f->face_names[base - 1], n); name[n++] = ' '; }
+        strcpy(name + n, words[k]);
+        for (i = 0; i < 7; i++)
+            if (f->faces[i] && !strcmp(f->face_names[i], name)) {
+                if (left) *left = style & ~k;
+                return i + 1;
+            }
+    }
+    return base;
+}
 static unsigned int lg__zoom_eighths(void) {
     float z = lg__c.style.font_scale;
     if (!lg__c.font.source || (z > 0.99f && z < 1.01f)) return 0;
     if (((lg__tt *)lg__c.font.source)->builtin) {       /* its own characters can only be stretched */
-        int face = lg__c.style.font_face;
-        if (face < 1 || face > 3 || !((lg__tt *)lg__c.font.source)->faces[face - 1]) return 0;
+        if (!lg__face_now(0)) return 0;
     }
     z = lg__floor(z * 8 + 0.5f);
-    return z < 1 ? 1 : z > 255 ? 255 : (unsigned int)z;
+    return z < 1 ? 1 : z > 127 ? 127 : (unsigned int)z;
 }
 /* font picture pixels to interface units */
 static float lg__fs(void) {
@@ -3130,8 +3162,7 @@ static float lg__fs(void) {
 
 static const lg_glyph *lg__find_glyph(unsigned int cp) {
     int lo = 0, hi = lg__c.font.glyph_count - 1;
-    if (lg__c.style.font_face > 0 && lg__c.style.font_face <= 3 && lg__c.font.source && !(cp & LG__GLYPH_ID) &&
-        ((lg__tt *)lg__c.font.source)->faces[lg__c.style.font_face - 1]) cp |= LG__FACE_BITS(lg__c.style.font_face);
+    if (!(cp & LG__GLYPH_ID)) cp |= LG__FACE_BITS(lg__face_now(0));
     cp |= lg__zoom_eighths() << LG__ZOOM_SHIFT;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
@@ -3489,9 +3520,20 @@ static void lg__outliner(lg__rect r, float t, unsigned int col) { lg__outline_ro
 
 static void lg__glyph_quad(const lg_glyph *g, float x, float y, unsigned int col) {
     float sc = lg__fs(), fw = (float)lg__c.font.width, fh = (float)lg__c.font.height;
+    int made = 0, pass;
     if (!g->w) return;
-    lg__quad(x + g->xo * sc, y + g->yo * sc, g->w * sc, g->h * sc,
-             g->x / fw, g->y / fh, (g->x + g->w) / fw, (g->y + g->h) / fh, col, 0);
+    if (lg__c.style.font_style) lg__face_now(&made);
+    for (pass = 0; pass < (made & LG_FONT_BOLD ? 2 : 1); pass++) {          /* bold: drawn twice, a little apart */
+        float dx = pass ? lg__max(1 / lg__c.pixel_scale, lg__line_h() / 24) : 0;
+        int before = lg__c.nv;
+        lg__quad(x + dx + g->xo * sc, y + g->yo * sc, g->w * sc, g->h * sc,
+                 g->x / fw, g->y / fh, (g->x + g->w) / fw, (g->y + g->h) / fh, col, 0);
+        if ((made & LG_FONT_ITALIC) && lg__c.nv == before + 4) {             /* leaning around the baseline */
+            float base = y + lg__line_h() * 0.78f + lg__c.move_y;
+            int i;
+            for (i = before; i < lg__c.nv; i++) lg__c.v[i].x += (base - lg__c.v[i].y) * 0.2f;
+        }
+    }
 }
 static void lg__text(float x, float y, const char *s, const char *end, unsigned int col) {
     lg__rect cl = lg__seen();
@@ -4629,6 +4671,10 @@ static int lg__behavior(unsigned int id, lg__rect r, int *hovered, int *held) {
 }
 /* lg__behavior for real widgets: they also take part in keyboard navigation, and Enter or
    Space on the marked one counts as a click (item_key says it was the keyboard) */
+static int lg__box_hovered(void) {
+    lg__ctx *c = &lg__c;
+    return c->box && c->win == c->hover_win && lg__in(c->box->rect, c->mx, c->my);
+}
 static int lg__widget(unsigned int id, lg__rect r, int *hovered, int *held) {
     lg__ctx *c = &lg__c;
     int clicked = lg__behavior(id, r, hovered, held);
@@ -5387,6 +5433,7 @@ static void lg__table_row_end(void) {
     t->bottom = lg__max(t->row_y + lg__line_h() + 2 * c->style.padding_y, c->box->lay.max_y + c->style.padding_y);
     if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom;      /* the row's background: now its height is known */
     t->bg = -1;
+    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom; }
     if (t->row == 0 && (t->flags & LG_TABLE_HEADER) && (t->flags & LG_TABLE_SORT)) {       /* headings that sort */
         unsigned int key = lg__hash("#sort", 5, t->id);
         int *sort = lg__state(key, 0), i, hov;
@@ -5423,7 +5470,7 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     t->id = lg__id(name);
     for (i = 1; i < columns && (flags & LG_TABLE_RESIZE); i++)
         t->colx[i] = lg__max(t->colx[i - 1] + 24, lg__min(t->colx[i] + (float)*lg__table_shift(i), t->colx[columns] - 24 * (float)(columns - i)));
-    t->on = 1; t->cols = columns; t->col = t->row = t->bg = -1; t->flags = flags;
+    t->on = 1; t->cols = columns; t->col = t->row = t->bg = -1; t->ncellbg = 0; t->flags = flags;
     t->x0 = l->x0; t->x1 = l->x1; t->indent = l->indent;
     t->top = t->row_y = t->bottom = l->cy;
     lg_push_id_str(name);
@@ -5431,30 +5478,59 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     lg__ax_push(lg__ax_add(LG_ROLE_TABLE, t->id, lg__r(t->colx[0], t->top, t->colx[columns] - t->colx[0], 0), name, lg__label_end(name), 0));
     c->ax_cell_mark = c->nax_stack;
 }
+/* a box from x0 to x1 whose bottom is set when the row ends; returns where its vertices are */
+static int lg__table_back(float x0, float x1, float y, unsigned int col) {
+    unsigned int *ix, base;
+    lg_vertex *v = lg__prim(4, 6, 0, &ix, &base);
+    lg__vert(v, x0, y, lg__wu(), lg__wv(), col);     lg__vert(v + 1, x1, y, lg__wu(), lg__wv(), col);
+    lg__vert(v + 2, x1, y, lg__wu(), lg__wv(), col); lg__vert(v + 3, x0, y, lg__wu(), lg__wv(), col);
+    ix[0] = base; ix[1] = base + 1; ix[2] = base + 2; ix[3] = base; ix[4] = base + 2; ix[5] = base + 3;
+    return (int)base;
+}
+/* ends the open cell, and the row too when `row` is set */
+static void lg__table_leave(int row) {
+    lg__table *t = &lg__c.table;
+    if (t->col >= 0) {
+        lg__pop_clip(); lg_pop_id();
+        lg__im_hover(&t->col, lg__r(t->colx[t->col], t->row_y, t->colx[t->col + 1] - t->colx[t->col], lg__max(t->bottom, lg__c.box->lay.max_y) - t->row_y));
+        lg__im_close(&t->col);
+    }
+    if (row && t->row >= 0) {
+        lg__table_row_end();
+        lg__im_hover(&t->row, lg__r(t->colx[0], t->row_y, t->colx[t->cols] - t->colx[0], t->bottom - t->row_y));
+        lg__im_close(&t->row);
+    }
+}
 LGDEF void lg_table_next(void) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     lg__table *t = &c->table;
     lg__layout *l = &c->box->lay;
     lg__rect cl;
+    int wraps;
     LOGUIA_ASSERT(t->on && "lg_table_next outside a table");
-    if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
     lg__ax_pop_to(c->ax_cell_mark);
+    wraps = t->col + 1 == t->cols || t->row < 0;
+    lg__table_leave(wraps);
     t->col++;
-    if (t->col == t->cols || t->row < 0) {          /* a new row */
+    if (wraps) {                                    /* a new row */
         int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? (c->style.material.bevel > 1 ? LG_COL_BUTTON : LG_COL_TITLE) : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
-        if (t->row >= 0) lg__table_row_end();
+        unsigned int col;
         t->col = 0; t->row++; t->row_y = t->bottom;
-        if (bg >= 0) {
-            unsigned int *ix, base, col = lg__col(bg);
-            lg_vertex *v = lg__prim(4, 6, 0, &ix, &base);
-            lg__vert(v, t->colx[0], t->row_y, lg__wu(), lg__wv(), col);     lg__vert(v + 1, t->colx[t->cols], t->row_y, lg__wu(), lg__wv(), col);
-            lg__vert(v + 2, t->colx[t->cols], t->row_y, lg__wu(), lg__wv(), col); lg__vert(v + 3, t->colx[0], t->row_y, lg__wu(), lg__wv(), col);
-            ix[0] = base; ix[1] = base + 1; ix[2] = base + 2; ix[3] = base; ix[4] = base + 2; ix[5] = base + 3;
-            t->bg = (int)base;
-        }
+        col = bg >= 0 ? lg__col(bg) : 0;
+        lg__im_begin(LG__CSS_TR, lg__hash(&t->row, (int)sizeof t->row, t->id), 0, 0, 0);
+        lg__im_mark(&t->row);
+        if (c->sheet && (c->style.colors[LG_COL_FRAME] & 255)) col = c->style.colors[LG_COL_FRAME];
+        if (col & 255) t->bg = lg__table_back(t->colx[0], t->colx[t->cols], t->row_y, col);
         if ((t->flags & LG_TABLE_BORDERS) && t->row > 0)
             lg__fill(lg__r(t->colx[0], t->row_y, t->colx[t->cols] - t->colx[0], s->border), lg__col(LG_COL_BORDER));
+    }
+    if (c->sheet) {
+        int k = t->row * t->cols + t->col;
+        lg__im_begin(t->row == 0 && (t->flags & LG_TABLE_HEADER) ? LG__CSS_TH : LG__CSS_TD, lg__hash(&k, (int)sizeof k, t->id ^ 0x7Du), 0, 0, 0);
+        lg__im_mark(&t->col);
+        if ((c->style.colors[LG_COL_FRAME] & 255) && t->ncellbg < LOGUIA_MAX_COLUMNS)
+            t->cellbg[t->ncellbg++] = lg__table_back(t->colx[t->col], t->colx[t->col + 1], t->row_y, c->style.colors[LG_COL_FRAME]);
     }
     l->x0 = t->colx[t->col] + s->padding_x; l->x1 = t->colx[t->col + 1] - s->padding_x; l->indent = 0;
     l->cy = t->row_y + s->padding_y;
@@ -5476,9 +5552,8 @@ LGDEF void lg_end_table(void) {
     lg__layout *l = &c->box->lay;
     int i;
     LOGUIA_ASSERT(t->on && "lg_end_table without lg_begin_table");
-    if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
     lg__ax_pop_to(c->ax_table_mark);
-    if (t->row >= 0) lg__table_row_end();
+    lg__table_leave(1);
     for (i = 1; i < t->cols && (t->flags & LG_TABLE_RESIZE); i++) {         /* the lines between columns can be dragged */
         int hov, held, *shift = lg__table_shift(i);
         lg__behavior(lg__hash(&i, (int)sizeof i, lg__hash("#line", 5, t->id)), lg__r(t->colx[i] - 3, t->top, 7, t->bottom - t->top), &hov, &held);
@@ -6131,9 +6206,11 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
     lg__ax_push(lg__ax_add(LG_ROLE_TAB_LIST, lg__seed(), lg__r(l->x0 + l->indent, l->cy, l->x1 - l->x0 - l->indent, h), 0, 0, 0));
     for (i = 0; i < count; i++) {
         const char *e = lg__label_end(labels[i]);
-        float tw = lg__text_w(labels[i], e), w = tw + 2 * s->padding_x;
+        float tw, w;
         int on = i == *current;
         lg__rect r;
+        lg__im_begin(LG__CSS_TAB, lg__id(labels[i]), labels[i], 0, 0);
+        tw = lg__text_w(labels[i], e); w = tw + 2 * s->padding_x;
         if (i && l->line_x + s->spacing_x + w <= l->x1) l->same_line = 1;       /* a full row continues below */
         r = lg__place(w, h);
         lg_push_id(i);
@@ -6144,6 +6221,7 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
         if (on) lg__fill(lg__r(r.x, r.y + r.h - 2, r.w, 2), lg__col(LG_COL_ACCENT));
         lg__text(r.x + s->padding_x, r.y + s->padding_y, labels[i], e, lg__col(on ? LG_COL_TEXT : LG_COL_TEXT_DIM));
         lg__ring(r);
+        lg__im_end(on);
     }
     s->spacing_x = gap;
     lg__ax_pop_to(c->ax_tabs_mark);
@@ -6155,8 +6233,9 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
 LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *current) {
     int result;
     lg__im_begin(LG__CSS_TABS, lg__id(name), name, 0, 0);
+    lg__im_mark(&lg__c.ax_tabs_mark);
     result = lg__tabs(name, labels, count, current);
-    lg__im_end(0);
+    lg__im_close(&lg__c.ax_tabs_mark);
     return result;
 }
 /* -------- src/core/drag.c */
@@ -11053,10 +11132,10 @@ static void lg__css_free(lg__css *css);
 typedef struct lg__css_who {
     int kind, states;
     const char *name, *classes;
-    const struct lg__css_who *up;
+    const struct lg__css_who *up, *prev;        /* around it, and before it beside it */
 } lg__css_who;
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
-                                  int states, const lg__css_who *up, float *width, float *height, float *effect);
+                                  int states, const lg__css_who *self, float *width, float *height, float *effect);
 /* What lies around a styled widget while it draws: the same for retained and immediate mode. */
 typedef struct {
     lg_style prior, own;                /* before the widget's rules, and with them */
@@ -11066,7 +11145,7 @@ typedef struct {
     lg__rect clip0;
 } lg__css_scope;
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
-                          const char *classes, int states, const lg__css_who *up, float *width, float *height);
+                          const char *classes, int states, const lg__css_who *self, float *width, float *height);
 static void lg__css_leave(lg__css_scope *s);
 static struct lg__css_node *lg__css_node_new(void);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
@@ -11087,6 +11166,7 @@ struct lg_node {
     char *text, *name;          /* name: its id in the .ui file */
     char *classes;
     struct lg__css_node *fx;
+    lg__css_who who;            /* for selectors that ask what is around it */
     float height;               /* a row or column: how tall it was, for its background */
     float tall;                 /* in a row or column: how tall it was there, for align-items */
     int justify, align, wrap;   /* of a row or column, from its rules */
@@ -11326,6 +11406,11 @@ static int lg__node_draw_list(lg_node *node);
 static int lg__node_draw(lg_node *node);
 
 /* what :hover and the rest see; taken right after the node's own widget is made */
+/* a window or panel, while it is open: hovered when the mouse is anywhere in it */
+static void lg__node_inside(lg_node *node) {
+    int s = lg__box_hovered() ? LG__S_HOVER : 0;
+    if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
+}
 static void lg__node_state(lg_node *node) {
     lg__ctx *c = &lg__c;
     int kind = node->desc.kind, s = 0;
@@ -11333,7 +11418,9 @@ static void lg__node_state(lg_node *node) {
     if (c->active == node->id) s |= LG__S_ACTIVE;
     if (c->focus == node->id || (c->nav_show && c->nav_id == node->id)) s |= LG__S_FOCUS;
     if ((kind == LG_NODE_CHECKBOX || kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) && node->value != 0) s |= LG__S_CHECKED;
-    if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL || kind == LG_NODE_SEPARATOR || kind >= LG_NODE_CUSTOM) s = 0;
+    if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL) return;        /* see lg__node_inside */
+    if (kind == LG_NODE_ROW || kind == LG_NODE_COLUMN) s &= LG__S_HOVER;
+    else if (kind == LG_NODE_SEPARATOR || kind >= LG_NODE_CUSTOM) s = 0;
     if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
 }
 /* a container's children: its own box styles come off, what they inherit stays */
@@ -11350,25 +11437,22 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
 }
 
 /* the width a row's child asks for, from its .css or its own w; 0: a share of what is left */
-#define LG__CSS_DEEP 32
-/* the node's ancestors, nearest first, written into `chain` */
-static const lg__css_who *lg__node_above(const lg_node *node, lg__css_who *chain) {
-    const lg_node *p;
-    int n = 0, i;
-    for (p = node->parent; p && n < LG__CSS_DEEP; p = p->parent, n++) {
-        chain[n].kind = p->desc.kind; chain[n].states = p->states;
-        chain[n].name = p->name; chain[n].classes = p->classes;
-        chain[n].up = 0;
+/* what every node is inside and after, written down before the tree is drawn */
+static void lg__node_places(lg_node *node, const lg__css_who *up) {
+    const lg__css_who *prev = 0;
+    for (; node; node = node->next) {
+        node->who.kind = node->desc.kind; node->who.states = node->states;
+        node->who.name = node->name; node->who.classes = node->classes;
+        node->who.up = up; node->who.prev = prev;
+        lg__node_places(node->children.first, &node->who);
+        if (node->visible) prev = &node->who;
     }
-    for (i = 0; i + 1 < n; i++) chain[i].up = &chain[i + 1];
-    return n ? chain : 0;
 }
 static float lg__node_wanted(lg_node *node) {
     float effect[9], w = -1, h;
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         lg_style outer = lg__c.style;
-        lg__css_who chain[LG__CSS_DEEP];
-        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, lg__node_above(node, chain), &w, &h, effect);
+        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &node->who, &w, &h, effect);
         lg__c.style = outer;
     }
     if (w > 0) return w;
@@ -11497,8 +11581,7 @@ static int lg__node_draw(lg_node *node) {
     }
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
-        lg__css_who chain[LG__CSS_DEEP];
-        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, lg__node_above(node, chain), &w, &h);
+        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &node->who, &w, &h);
         styled = 1;
         node->justify = (int)(scope.effect[6] + 0.5f); node->align = (int)(scope.effect[7] + 0.5f); node->wrap = scope.effect[8] > 0.5f;
         if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
@@ -11507,12 +11590,15 @@ static int lg__node_draw(lg_node *node) {
     if (d->same_line) lg_same_line();
     switch (d->kind) {
     case LG_NODE_WINDOW:
-        if (lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS))
+        input = lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
+        lg__node_inside(node);
+        if (input)
             result = lg__node_draw_children(node, &scope.prior, scope.inherit);
         lg_end();
         break;
     case LG_NODE_PANEL:
         lg__begin_panel(id, label, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
+        lg__node_inside(node);
         result = lg__node_draw_children(node, &scope.prior, scope.inherit);
         lg_end_panel();
         break;
@@ -11582,6 +11668,7 @@ LGDEF int lg_retained_draw(lg_retained *tree) {
         return 0;
     tree->last_draw = lg__frame_serial;
     tree->drawing = 1;
+    if (tree->css) lg__node_places(root, 0);
     ok = lg__node_draw_list(root);
     tree->drawing = 0;
     if (tree->dirty) lg_request_frame();
@@ -11907,6 +11994,7 @@ enum { LG__P_COLOR, LG__P_BACKGROUND, LG__P_BORDER_COLOR, LG__P_ACCENT, LG__P_TI
        LG__P_OPACITY, LG__P_TRANSLATE,
        LG__P_SCALE, LG__P_ROTATE, LG__P_FONT, LG__P_JUSTIFY, LG__P_ALIGN, LG__P_WRAP, LG__P_COUNT };
 #define LG__P_FAMILY LG__P_COUNT        /* a name, not a number: only an inherit bit */
+#define LG__P_STYLE (LG__P_COUNT + 1)   /* font-weight and font-style, the same */
 #define LG__CSS_ANIMATIONS 4
 #define LG__COLORS (LG__P_SHADOW_COLOR + 1)
 enum { LG__FILL_BACKWARDS = 1, LG__FILL_FORWARDS = 2 };
@@ -11919,12 +12007,13 @@ typedef struct {
     int fill;                           /* LG__FILL_*: what shows before and after */
     float period, delay;
 } lg__css_anim;
-typedef struct {                        /* an ancestor in a selector: `panel > .row button` */
-    char type[16], cls[48], id[48];
-    int states, child;                  /* child: directly above the one before */
+enum { LG__INSIDE, LG__CHILD, LG__NEXT, LG__AFTER };       /* "a b", "a > b", "a + b", "a ~ b" */
+typedef struct {                        /* another widget in a selector: `panel > .row button` */
+    char type[16], cls[96], id[48];
+    int states, link;                   /* link: where it is, seen from the part after it */
 } lg__css_part;
 typedef struct {
-    char type[16], cls[48], id[48];
+    char type[16], cls[96], id[48];     /* cls: class names with spaces between, all needed */
     int states, weight;
     int nup;
     lg__css_part up[3];                 /* nearest first */
@@ -11936,6 +12025,7 @@ typedef struct {
     int has_animation, nanimations;
     lg__css_anim animations[LG__CSS_ANIMATIONS];
     char family[32];                    /* "": not given */
+    int bold, italic;                   /* 0: not given, 1: no, 2: yes */
 } lg__css_rule;
 typedef struct {                        /* one step of an @keyframes */
     char name[48];
@@ -12214,6 +12304,22 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
     if (!lg__css_take(c, ':')) return lg__css_fail(c, "expected ':'");
     if (!strcmp(name, "transition")) return lg__css_transition(c, css, r);
     if (!strcmp(name, "animation")) return lg__css_animation(c, css, r);
+    if (!strcmp(name, "font-weight") || !strcmp(name, "font-style")) {
+        int weight = name[5] == 'w';
+        char value[16];
+        float n;
+        lg__css_space(c);
+        if (weight && *c->p >= '0' && *c->p <= '9') {
+            if (!lg__css_number(c, &n) || n < 100 || n > 900) return lg__css_fail(c, "a weight is 100 to 900");
+            r->bold = n >= 600 ? 2 : 1;
+            return 1;
+        }
+        if (lg__css_word(c, value, sizeof value)) {
+            if (!strcmp(value, "normal")) { if (weight) r->bold = 1; else r->italic = 1; return 1; }
+            if (!strcmp(value, weight ? "bold" : "italic")) { if (weight) r->bold = 2; else r->italic = 2; return 1; }
+        }
+        return lg__css_fail(c, weight ? "expected normal, bold or a number" : "expected normal or italic");
+    }
     if (!strcmp(name, "font-family")) {     /* a name given to lg_font_family, quoted or not */
         char quote;
         int n = 0;
@@ -12298,8 +12404,21 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
     }
     return 1;
 }
+/* every name in `wanted` is in `list` */
+static int lg__css_has_class(const char *list, const char *name);
+static int lg__css_has_all(const char *list, const char *wanted) {
+    while (*wanted) {
+        char one[48];
+        size_t n = 0;
+        while (*wanted && *wanted != ' ' && n < sizeof one - 1) one[n++] = *wanted++;
+        one[n] = 0;
+        while (*wanted == ' ') wanted++;
+        if (!lg__css_has_class(list, one)) return 0;
+    }
+    return 1;
+}
 static const char *const lg__css_extra[] = {"radio", "toggle", "spin", "toolbar", "list", "splitter", "image",
-    "header", "menubar", "menu", "menuitem", "combo", "tabs", "table", "popup", "tooltip"};
+    "header", "menubar", "menu", "menuitem", "combo", "tabs", "table", "popup", "tooltip", "tab", "tr", "td", "th"};
 static const char *lg__css_type(int kind) {
     if (kind >= LG_NODE_WINDOW && kind <= LG_NODE_COLUMN) return lg__ui_types[kind - LG_NODE_WINDOW];
     return kind >= LG__CSS_RADIO && kind < LG__CSS_END ? lg__css_extra[kind - LG__CSS_RADIO] : "";
@@ -12327,8 +12446,10 @@ static int lg__css_compound(lg__cp *c, lg__css_rule *r) {
             if (i == 4) return lg__css_fail(c, "the states are :hover, :active, :focus and :checked");
             r->states |= 1 << i; r->weight += 10;
         } else if (kind == '.') {
-            if (*r->cls) return lg__css_fail(c, "one class per selector");
-            strcpy(r->cls, word); r->weight += 10;
+            size_t n = strlen(r->cls);
+            if (n + strlen(word) + 2 > sizeof r->cls) return lg__css_fail(c, "too many classes");
+            if (n) r->cls[n++] = ' ';
+            strcpy(r->cls + n, word); r->weight += 10;
         } else { strcpy(r->id, word); r->weight += 100; }
         parts++;
     }
@@ -12340,14 +12461,16 @@ static int lg__css_selector(lg__cp *c, lg__css_rule *r) {
     if (!lg__css_compound(c, r)) return 0;
     for (;;) {
         lg__css_part above;
-        int child = 0, i;
+        int link = LG__INSIDE, i;
         lg__css_space(c);
         if (*c->p == ',' || *c->p == '{' || !*c->p) return 1;
-        if (*c->p == '>') { c->p++; child = 1; }
+        if (*c->p == '>') { c->p++; link = LG__CHILD; }
+        else if (*c->p == '+') { c->p++; link = LG__NEXT; }
+        else if (*c->p == '~') { c->p++; link = LG__AFTER; }
         if (r->nup == 3) return lg__css_fail(c, "a selector has at most 4 parts");
         for (i = r->nup; i > 0; i--) r->up[i] = r->up[i - 1];
         strcpy(above.type, r->type); strcpy(above.cls, r->cls); strcpy(above.id, r->id);
-        above.states = r->states; above.child = child;
+        above.states = r->states; above.link = link;
         r->up[0] = above; r->nup++;
         r->type[0] = r->cls[0] = r->id[0] = 0; r->states = 0;
         if (!lg__css_compound(c, r)) return 0;
@@ -12392,7 +12515,7 @@ static int lg__css_keyframes(lg__cp *c, lg__css *css) {
         } while (lg__css_take(c, ','));
         if (!lg__css_take(c, '{')) return lg__css_fail(c, "expected '{'");
         if (!lg__css_body(c, css, &body)) return 0;
-        if (body.has_transition || body.has_animation || *body.family) return lg__css_fail(c, "a step holds values only");
+        if (body.has_transition || body.has_animation || *body.family || body.bold || body.italic) return lg__css_fail(c, "a step holds values only");
         for (i = first; i < css->nkeys; i++) {
             css->keys[i].set = body.set;
             memcpy(css->keys[i].value, body.value, sizeof body.value);
@@ -12439,6 +12562,7 @@ static lg__css *lg__css_parse(const char *text, char *error, int error_size) {
             r->has_animation = body.has_animation; r->nanimations = body.nanimations;
             memcpy(r->animations, body.animations, sizeof r->animations);
             strcpy(r->family, body.family);
+            r->bold = body.bold; r->italic = body.italic;
         }
     }
     if (!c.failed) {                    /* every animation asked for exists */
@@ -12477,6 +12601,7 @@ static int lg__css_slot(int kind, int prop, int states) {
     case LG__CSS_POPUP: case LG__CSS_TOOLTIP: return LG_COL_WINDOW;
     case LG__CSS_MENU: case LG__CSS_MENUITEM: return LG_COL_HOVER;
     case LG__CSS_HEADER: case LG__CSS_TABS: return LG_COL_BUTTON;
+    case LG__CSS_TAB: return states & LG__S_CHECKED ? LG_COL_BUTTON : hover ? LG_COL_BUTTON_HOVER : LG_COL_FRAME;
     case LG__CSS_LIST: return LG_COL_PANEL;
     case LG_NODE_WINDOW: return LG_COL_WINDOW;
     case LG_NODE_PANEL: return LG_COL_PANEL;
@@ -12552,7 +12677,7 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
         else if (kind == LG__CSS_MENU || kind == LG__CSS_MENUITEM) s->colors[LG_COL_HOVER] = s->colors[LG_COL_SELECTED] = c;
         else if (kind == LG__CSS_TABLE) s->colors[LG_COL_HOVER] = c;
         else if (kind == LG__CSS_HEADER) s->colors[LG_COL_BUTTON] = c;
-        else if (kind == LG__CSS_TABS) s->colors[LG_COL_BUTTON] = s->colors[LG_COL_BUTTON_HOVER] = s->colors[LG_COL_FRAME] = c;
+        else if (kind == LG__CSS_TABS || kind == LG__CSS_TAB) s->colors[LG_COL_BUTTON] = s->colors[LG_COL_BUTTON_HOVER] = s->colors[LG_COL_FRAME] = c;
         else if (kind == LG_NODE_BUTTON) s->colors[LG_COL_BUTTON] = s->colors[LG_COL_BUTTON_HOVER] = s->colors[LG_COL_BUTTON_ACTIVE] = c;
         else if (kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) s->colors[LG_COL_HOVER] = s->colors[LG_COL_SELECTED] = c;
         else s->colors[LG_COL_FRAME] = s->colors[LG_COL_FRAME_HOVER] = c;
@@ -12573,21 +12698,23 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
 }
 /* Lays the node's style over lg__c.style. width, height: set when a rule gives them, else -1.
    Returns the properties that children inherit, as bits. */
-/* Are the rule's ancestors there, from part i on? states 0: whatever state they are in. */
-static int lg__css_above(const lg__css_rule *r, int i, const lg__css_who *w, int states) {
+/* Are the rule's other widgets there, from part i on, seen from w? states 0: in whatever state. */
+static int lg__css_around(const lg__css_rule *r, int i, const lg__css_who *w, int states) {
     const lg__css_part *p;
+    const lg__css_who *x;
     if (i == r->nup) return 1;
+    if (!w) return 0;
     p = &r->up[i];
-    for (; w; w = w->up) {
-        if ((!*p->type || !strcmp(p->type, lg__css_type(w->kind))) && (!*p->id || (w->name && !strcmp(p->id, w->name))) &&
-            (!*p->cls || lg__css_has_class(w->classes, p->cls)) && (!states || (p->states & w->states) == p->states) &&
-            lg__css_above(r, i + 1, w->up, states)) return 1;
-        if (p->child) break;
+    for (x = p->link >= LG__NEXT ? w->prev : w->up; x; x = p->link == LG__AFTER ? x->prev : x->up) {
+        if ((!*p->type || !strcmp(p->type, lg__css_type(x->kind))) && (!*p->id || (x->name && !strcmp(p->id, x->name))) &&
+            lg__css_has_all(x->classes, p->cls) && (!states || (p->states & x->states) == p->states) &&
+            lg__css_around(r, i + 1, x, states)) return 1;
+        if (p->link == LG__CHILD || p->link == LG__NEXT) break;
     }
     return 0;
 }
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
-                                  int states, const lg__css_who *up, float *width, float *height, float *effect) {
+                                  int states, const lg__css_who *self, float *width, float *height, float *effect) {
     const char *type = lg__css_type(kind);
     const lg__css_rule *best[LG__P_COUNT], *moving = 0, *playing = 0;
     unsigned int ever = 0, applied = 0;
@@ -12596,14 +12723,17 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
     float played[LG__CSS_ANIMATIONS];   /* how far through each animation, or -1 */
     const char *family = 0;
     int familyweight = 0, anyplays = 0;
+    const lg__css_rule *bold = 0, *italic = 0;
     memset(best, 0, sizeof best);
     for (i = 0; i < css->count; i++) {
         const lg__css_rule *r = &css->rules[i];
         if ((*r->type && strcmp(r->type, type)) || (*r->id && (!id || strcmp(r->id, id))) ||
-            (*r->cls && !lg__css_has_class(classes, r->cls)) || !lg__css_above(r, 0, up, 0)) continue;
+            !lg__css_has_all(classes, r->cls) || !lg__css_around(r, 0, self, 0)) continue;
         ever |= r->set;
-        if ((r->states & states) != r->states || !lg__css_above(r, 0, up, 1)) continue;
+        if ((r->states & states) != r->states || !lg__css_around(r, 0, self, 1)) continue;
         if (*r->family && (!family || r->weight >= familyweight)) { family = r->family; familyweight = r->weight; }
+        if (r->bold && (!bold || r->weight >= bold->weight)) bold = r;
+        if (r->italic && (!italic || r->weight >= italic->weight)) italic = r;
         for (p = 0; p < LG__P_COUNT; p++)
             if ((r->set >> p & 1) && (!best[p] || r->weight >= best[p]->weight)) best[p] = r;
         if (r->has_transition && (!moving || r->weight >= moving->weight)) moving = r;
@@ -12642,6 +12772,8 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
     effect[0] = effect[3] = effect[4] = 1;              /* opacity, right, down, scale across, down, degrees */
     effect[1] = effect[2] = effect[5] = effect[6] = effect[7] = effect[8] = 0;     /* then justify, align, wrap */
     if (family) lg__c.style.font_face = lg__font_face(family);
+    if (bold) lg__c.style.font_style = (lg__c.style.font_style & ~LG_FONT_BOLD) | (bold->bold == 2 ? LG_FONT_BOLD : 0);
+    if (italic) lg__c.style.font_style = (lg__c.style.font_style & ~LG_FONT_ITALIC) | (italic->italic == 2 ? LG_FONT_ITALIC : 0);
     for (p = 0; p < LG__P_COUNT; p++) {
         float target[4], step[4], *now = fx->now[p], seconds = moving ? moving->seconds[p] : 0;
         const float *shown = now;
@@ -12700,7 +12832,8 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
         applied |= 1u << p;
     }
     if (family) applied |= 1u << LG__P_FAMILY;
-    return applied & (1u << LG__P_FAMILY | 1u << LG__P_COLOR | 1u << LG__P_ACCENT | 1u << LG__P_GAP | 1u << LG__P_FONT);
+    if (bold || italic) applied |= 1u << LG__P_STYLE;
+    return applied & (1u << LG__P_STYLE | 1u << LG__P_FAMILY | 1u << LG__P_COLOR | 1u << LG__P_ACCENT | 1u << LG__P_GAP | 1u << LG__P_FONT);
 }
 
 static struct lg__css_node *lg__css_node_new(void) {
@@ -12715,21 +12848,22 @@ static void lg__css_inherit(const lg_style *from, unsigned int which) {
         s->colors[LG_COL_TITLE_TEXT] = from->colors[LG_COL_TITLE_TEXT];
     }
     if (which >> LG__P_FAMILY & 1) s->font_face = from->font_face;
+    if (which >> LG__P_STYLE & 1) s->font_style = from->font_style;
     if (which >> LG__P_FONT & 1) s->font_scale = from->font_scale;
     if (which >> LG__P_ACCENT & 1) s->colors[LG_COL_ACCENT] = from->colors[LG_COL_ACCENT];
     if (which >> LG__P_GAP & 1) { s->spacing_x = from->spacing_x; s->spacing_y = from->spacing_y; }
 }
 
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
-                          const char *classes, int states, const lg__css_who *up, float *width, float *height) {
+                          const char *classes, int states, const lg__css_who *self, float *width, float *height) {
     lg__ctx *c = &lg__c;
     s->prior = c->style;
     s->move_x = c->move_x; s->move_y = c->move_y; s->fade = c->fade;
-    if (kind == LG_NODE_ROW || kind == LG_NODE_COLUMN) {        /* nothing shows unless a rule asks */
-        c->style.padding_x = c->style.padding_y = c->style.border = 0;
+    if (kind == LG_NODE_ROW || kind == LG_NODE_COLUMN || (kind >= LG__CSS_TR && kind <= LG__CSS_TH)) {        /* nothing shows unless a rule asks */
+        if (kind < LG__CSS_TR) c->style.padding_x = c->style.padding_y = c->style.border = 0;     /* cells keep theirs */
         c->style.colors[LG_COL_FRAME] = c->style.colors[LG_COL_FRAME_HOVER] = 0;
     }
-    s->inherit = lg__css_apply(css, fx, kind, name, classes, states, up, width, height, s->effect);
+    s->inherit = lg__css_apply(css, fx, kind, name, classes, states, self, width, height, s->effect);
     s->own = c->style;
     c->fade = 1 - (1 - s->fade) * s->effect[0];
     /* whole screen pixels, so text stays sharp */
@@ -12746,6 +12880,9 @@ static void lg__css_leave(lg__css_scope *s) {
 
 /* ---- immediate mode: the same rules, with each widget's moving values kept by its id */
 #define LG__IM_DEPTH 32
+/* one widget of this frame, as selectors see it; in blocks, so they stay where they are */
+typedef struct { lg__css_who who; char name[48], classes[96]; } lg__im_seen;
+typedef struct lg__im_block { struct lg__im_block *next; int used; lg__im_seen seen[64]; } lg__im_block;
 typedef struct {
     unsigned int key;                   /* 0: free */
     int states, frame;
@@ -12757,8 +12894,8 @@ typedef struct {
     unsigned int item;
     int kind;
     const void *holds;                  /* a container: what ends it. NULL: a single widget */
-    char name[48], classes[96];         /* as an ancestor of others */
-    lg__css_who who;
+    lg__css_who *who;                   /* this one, and ... */
+    const lg__css_who *last;            /* ... the latest inside it */
 } lg__im_level;
 struct lg_stylesheet {
     lg__css *css;
@@ -12767,6 +12904,8 @@ struct lg_stylesheet {
     int depth, over;                    /* over: widgets nested too deep to be styled */
     unsigned int serial;                /* tells apart widgets that have no id */
     lg__im_level levels[LG__IM_DEPTH];
+    lg__im_block *blocks, *block;       /* block: the one being filled */
+    const lg__css_who *last;            /* the latest widget that is inside none */
 };
 
 static lg__im_item *lg__im_find(lg_stylesheet *s, unsigned int key) {
@@ -12821,20 +12960,37 @@ static void lg__im_begin(int kind, unsigned int id, const char *label, float *w,
     level = &s->levels[s->depth];
     level->saved = lg__c.style;
     level->kind = kind; level->item = key; level->holds = 0;
-    if (s->depth && s->levels[s->depth - 1].holds) lg__im_strip(&s->levels[s->depth - 1].scope);
+    if (s->depth && s->levels[s->depth - 1].holds && s->levels[s->depth - 1].kind != LG__CSS_TABS && s->levels[s->depth - 1].kind != LG__CSS_TABLE)
+        lg__im_strip(&s->levels[s->depth - 1].scope);
     {
         const char *shown = name ? name + 2 : label;
         size_t n = shown ? strlen(shown) : 0;
-        const lg__css_who *up = 0;
+        lg__im_level *around = 0;
+        lg__im_seen *seen;
         int i;
-        if (n >= sizeof level->name) n = sizeof level->name - 1;
-        if (n) memcpy(level->name, shown, n);
-        level->name[n] = 0;
-        strcpy(level->classes, lg__c.next_class);
-        for (i = s->depth - 1; i >= 0; i--) if (s->levels[i].holds) { up = &s->levels[i].who; break; }
-        level->who.kind = kind; level->who.states = item->states;
-        level->who.name = level->name; level->who.classes = level->classes; level->who.up = up;
-        lg__css_enter(&level->scope, s->css, item->fx, kind, shown, lg__c.next_class, item->states, up, &width, &height);
+        if (!s->block || s->block->used == 64) {
+            lg__im_block *next = s->block ? s->block->next : s->blocks;
+            if (!next) {
+                if (!(next = (lg__im_block *)LOGUIA_MALLOC(sizeof *next))) { s->over++; return; }
+                next->next = 0;
+                if (s->block) s->block->next = next; else s->blocks = next;
+            }
+            next->used = 0;
+            s->block = next;
+        }
+        seen = &s->block->seen[s->block->used++];
+        if (n >= sizeof seen->name) n = sizeof seen->name - 1;
+        if (n) memcpy(seen->name, shown, n);
+        seen->name[n] = 0;
+        strcpy(seen->classes, lg__c.next_class);
+        for (i = s->depth - 1; i >= 0; i--) if (s->levels[i].holds) { around = &s->levels[i]; break; }
+        seen->who.kind = kind; seen->who.states = item->states;
+        seen->who.name = seen->name; seen->who.classes = seen->classes;
+        seen->who.up = around ? around->who : 0;
+        seen->who.prev = around ? around->last : s->last;
+        if (around) around->last = &seen->who; else s->last = &seen->who;
+        level->who = &seen->who; level->last = 0;
+        lg__css_enter(&level->scope, s->css, item->fx, kind, shown, lg__c.next_class, item->states, &seen->who, &width, &height);
     }
     lg__c.next_class[0] = 0;
     s->depth++;
@@ -12872,11 +13028,29 @@ static void lg__im_mark(const void *key) {
     lg_stylesheet *s = lg__c.sheet;
     if (!s) return;
     if (s->over) s->over--;
-    else if (s->depth) s->levels[s->depth - 1].holds = key;
+    else if (s->depth) {
+        lg__im_level *level = &s->levels[s->depth - 1];
+        level->holds = key;
+        if (level->kind == LG_NODE_WINDOW || level->kind == LG_NODE_PANEL || level->kind == LG__CSS_LIST || level->kind == LG__CSS_POPUP) {
+            lg__im_item *item = lg__im_find(s, level->item);
+            int states = lg__box_hovered() ? LG__S_HOVER : 0;
+            if (item && states != item->states) { item->states = states; lg_request_frame(); }
+        }
+    }
 }
 static void lg__im_close(const void *key) {
     lg_stylesheet *s = lg__c.sheet;
     if (s && s->depth && s->levels[s->depth - 1].holds == key) lg__im_pop(s, 0);
+}
+/* a table row or cell is hovered when the mouse is where it ended up */
+static void lg__im_hover(const void *key, lg__rect r) {
+    lg_stylesheet *s = lg__c.sheet;
+    lg__im_item *item;
+    int states;
+    if (!s || !s->depth || s->levels[s->depth - 1].holds != key) return;
+    item = lg__im_find(s, s->levels[s->depth - 1].item);
+    states = lg__c.win == lg__c.hover_win && lg__in(r, lg__c.mx, lg__c.my) ? LG__S_HOVER : 0;
+    if (item && states != item->states) { item->states = states; lg_request_frame(); }
 }
 static void lg__im_frame(void) {
     lg_stylesheet *s = lg__c.sheet;
@@ -12884,6 +13058,7 @@ static void lg__im_frame(void) {
     if (s->depth) lg__c.style = s->levels[0].saved;     /* something was left open */
     s->depth = s->over = 0;
     s->serial = 0;
+    s->block = 0; s->last = 0;
 }
 LGDEF lg_stylesheet *lg_stylesheet_load(const char *text, char *error, int error_size) {
     lg_stylesheet *s;
@@ -12899,6 +13074,7 @@ LGDEF void lg_stylesheet_free(lg_stylesheet *s) {
     if (lg__c.sheet == s) lg_set_stylesheet(0);
     for (i = 0; i < s->cap; i++) if (s->items[i].key) LOGUIA_FREE(s->items[i].fx);
     LOGUIA_FREE(s->items);
+    while (s->blocks) { lg__im_block *next = s->blocks->next; LOGUIA_FREE(s->blocks); s->blocks = next; }
     lg__css_free(s->css);
     LOGUIA_FREE(s);
 }
@@ -12907,7 +13083,7 @@ LGDEF void lg_set_stylesheet(lg_stylesheet *s) {
     lg__im_frame();                     /* the old one lets go of what it has open */
     lg__c.sheet = s;
     lg__c.next_class[0] = 0;
-    if (s) { s->depth = s->over = 0; s->serial = 0; }
+    if (s) { s->depth = s->over = 0; s->serial = 0; s->block = 0; s->last = 0; }
 }
 LGDEF void lg_set_next_class(const char *classes) {
     size_t n = classes ? strlen(classes) : 0;

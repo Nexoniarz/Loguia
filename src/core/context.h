@@ -53,6 +53,8 @@ typedef struct {
     float x0, x1, indent, top, row_y, bottom;
     float colx[LOGUIA_MAX_COLUMNS + 1];
     unsigned int id;
+    int cellbg[LOGUIA_MAX_COLUMNS];     /* backgrounds that .css gave the cells of this row */
+    int ncellbg;
 } lg__table;
 
 typedef struct {
@@ -230,13 +232,16 @@ static lg_context *lg__native_context;
 /* what a .css rule can name besides the node kinds: immediate-mode widgets */
 enum { LG__CSS_RADIO = 64, LG__CSS_TOGGLE, LG__CSS_SPIN, LG__CSS_TOOLBAR, LG__CSS_LIST, LG__CSS_SPLITTER, LG__CSS_IMAGE,
        LG__CSS_HEADER, LG__CSS_MENUBAR, LG__CSS_MENU, LG__CSS_MENUITEM, LG__CSS_COMBO, LG__CSS_TABS, LG__CSS_TABLE,
-       LG__CSS_POPUP, LG__CSS_TOOLTIP, LG__CSS_END };
+       LG__CSS_POPUP, LG__CSS_TOOLTIP, LG__CSS_TAB, LG__CSS_TR, LG__CSS_TD, LG__CSS_TH, LG__CSS_END };
 /* .css on immediate-mode widgets (see css.c). All do nothing without lg_set_stylesheet. */
+static int lg__face_now(int *left);
+static int lg__box_hovered(void);          /* the mouse is in the window or panel being filled */
 static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h);
 static void lg__im_end(int checked);           /* a widget is done */
 static void lg__im_mark(const void *key);      /* it holds others, until ... */
 static void lg__im_close(const void *key);     /* ... this */
 static void lg__im_frame(void);
+static void lg__im_hover(const void *key, lg__rect r);
 static void lg__ax_begin_frame(void);      /* accessibility: see lg_access_enable */
 static void lg__ax_end_frame(void);
 static void lg__ax_free(void);

@@ -543,9 +543,11 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
     lg__ax_push(lg__ax_add(LG_ROLE_TAB_LIST, lg__seed(), lg__r(l->x0 + l->indent, l->cy, l->x1 - l->x0 - l->indent, h), 0, 0, 0));
     for (i = 0; i < count; i++) {
         const char *e = lg__label_end(labels[i]);
-        float tw = lg__text_w(labels[i], e), w = tw + 2 * s->padding_x;
+        float tw, w;
         int on = i == *current;
         lg__rect r;
+        lg__im_begin(LG__CSS_TAB, lg__id(labels[i]), labels[i], 0, 0);
+        tw = lg__text_w(labels[i], e); w = tw + 2 * s->padding_x;
         if (i && l->line_x + s->spacing_x + w <= l->x1) l->same_line = 1;       /* a full row continues below */
         r = lg__place(w, h);
         lg_push_id(i);
@@ -556,6 +558,7 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
         if (on) lg__fill(lg__r(r.x, r.y + r.h - 2, r.w, 2), lg__col(LG_COL_ACCENT));
         lg__text(r.x + s->padding_x, r.y + s->padding_y, labels[i], e, lg__col(on ? LG_COL_TEXT : LG_COL_TEXT_DIM));
         lg__ring(r);
+        lg__im_end(on);
     }
     s->spacing_x = gap;
     lg__ax_pop_to(c->ax_tabs_mark);
@@ -567,7 +570,8 @@ static int lg__tabs(const char *name, const char *const *labels, int count, int 
 LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *current) {
     int result;
     lg__im_begin(LG__CSS_TABS, lg__id(name), name, 0, 0);
+    lg__im_mark(&lg__c.ax_tabs_mark);
     result = lg__tabs(name, labels, count, current);
-    lg__im_end(0);
+    lg__im_close(&lg__c.ax_tabs_mark);
     return result;
 }

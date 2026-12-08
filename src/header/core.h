@@ -53,6 +53,7 @@ typedef struct lg_material {
     float motion;               /* seconds popups and menus take to open and hover takes to fade, 0: at once */
 } lg_material;
 
+enum { LG_FONT_BOLD = 1, LG_FONT_ITALIC = 2 };
 typedef struct lg_style {
     unsigned int colors[LG_COL_COUNT];  /* 0xRRGGBBAA */
     float padding_x, padding_y;         /* space inside a widget, around its text */
@@ -66,7 +67,8 @@ typedef struct lg_style {
                                            characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
     lg_material material;               /* how parts are drawn (see lg_material) */
-    int font_face;                      /* 0: the font itself; 1 to 3: a face added by lg_font_family */
+    int font_face;                      /* 0: the font itself; 1 to 7: a face added by lg_font_family */
+    int font_style;                     /* LG_FONT_BOLD, LG_FONT_ITALIC or both */
 } lg_style;
 
 LGDEF lg_style *lg_get_style(void);
@@ -142,8 +144,10 @@ LGDEF void lg_font_free(lg_font *font);
    size and on its line: a Chinese font with a Latin one behind it, for example. Several can be
    chained. other has to stay alive as long as font is used; NULL takes the fallback away. */
 LGDEF void lg_font_fallback(lg_font *font, lg_font *other);
-/* Gives font another face under a name, for `font-family` in .css: up to three, drawn into font's
-   own picture at its size and line height. Both come from lg_font_load, and face has to stay alive
+/* Gives font another face under a name, for `font-family` in .css: up to seven, drawn into font's
+   own picture at its size and line height. Faces named "bold", "italic" and "bold italic" (or
+   "mono bold" and so on, for the family "mono") are used for bold and italic text; without them
+   the letters are thickened or slanted. Both come from lg_font_load, and face has to stay alive
    as long as font is used. NULL takes the name away. Returns 0 when it cannot. */
 LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face);
 /* The built-in font as one that takes faces and fallbacks: use it like a loaded font, and

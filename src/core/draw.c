@@ -297,9 +297,20 @@ static void lg__outliner(lg__rect r, float t, unsigned int col) { lg__outline_ro
 
 static void lg__glyph_quad(const lg_glyph *g, float x, float y, unsigned int col) {
     float sc = lg__fs(), fw = (float)lg__c.font.width, fh = (float)lg__c.font.height;
+    int made = 0, pass;
     if (!g->w) return;
-    lg__quad(x + g->xo * sc, y + g->yo * sc, g->w * sc, g->h * sc,
-             g->x / fw, g->y / fh, (g->x + g->w) / fw, (g->y + g->h) / fh, col, 0);
+    if (lg__c.style.font_style) lg__face_now(&made);
+    for (pass = 0; pass < (made & LG_FONT_BOLD ? 2 : 1); pass++) {          /* bold: drawn twice, a little apart */
+        float dx = pass ? lg__max(1 / lg__c.pixel_scale, lg__line_h() / 24) : 0;
+        int before = lg__c.nv;
+        lg__quad(x + dx + g->xo * sc, y + g->yo * sc, g->w * sc, g->h * sc,
+                 g->x / fw, g->y / fh, (g->x + g->w) / fw, (g->y + g->h) / fh, col, 0);
+        if ((made & LG_FONT_ITALIC) && lg__c.nv == before + 4) {             /* leaning around the baseline */
+            float base = y + lg__line_h() * 0.78f + lg__c.move_y;
+            int i;
+            for (i = before; i < lg__c.nv; i++) lg__c.v[i].x += (base - lg__c.v[i].y) * 0.2f;
+        }
+    }
 }
 static void lg__text(float x, float y, const char *s, const char *end, unsigned int col) {
     lg__rect cl = lg__seen();

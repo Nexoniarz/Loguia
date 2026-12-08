@@ -74,11 +74,11 @@ CSS, rows and columns take `width`, `gap`, `color` and `accent-color`; they have
 It looks like CSS but is not a browser. Anything unsupported is an error with its line number.
 
 **Selectors:** a type, `*`, `.class`, `#id` and the states `:hover`, `:active`, `:focus`,
-`:checked`, combined (`button.primary:hover`) or listed (`input, slider`). One class per
-selector. `panel button` (anywhere inside) and `row > button` (directly inside) work, up to four
-parts. A state on an outer part only matches for widgets that have states, so `tree:checked label`
-works and `panel:hover button` never does. `#id` beats `.class` and states, which beat a type;
-between equals the later rule wins.
+`:checked`, combined (`button.primary.wide:hover`) or listed (`input, slider`). Up to four parts
+can be joined: `panel button` (anywhere inside), `row > button` (directly inside),
+`label + input` (right after) and `label ~ button` (somewhere after, beside it). Windows, panels,
+rows and columns have `:hover`, so `panel:hover button` works. `#id` beats `.class` and states,
+which beat a type; between equals the later rule wins.
 
 | Property | Value | Notes |
 | --- | --- | --- |
@@ -93,6 +93,8 @@ between equals the later rule wins.
 | `width`, `height` | length | not on windows: use `rect` |
 | `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |
 | `font-size` | `px`, `em` or `%` | `em` and `%` are relative to the parent's text; inherited |
+| `font-weight` | `normal`, `bold`, `100` to `900` | 600 and up is bold; inherited |
+| `font-style` | `normal`, `italic` | inherited |
 | `font-family` | one name | a face added with `lg_font_family`; inherited |
 | `justify-content` | `start`, `center`, `end`, `space-between` | rows whose children all have a `width` |
 | `align-items` | `start`, `center`, `end` | down a row; across a column for children with a `width` |
@@ -167,6 +169,10 @@ lg_font_family(font, "mono", mono);     /* editor { font-family: mono } */
 lg_set_font(font);
 ```
 
+Bold and italic use faces named `bold`, `italic` and `bold italic` (`mono bold` and so on for
+the family `mono`). Without them the letters are thickened or slanted, which also works with the
+built-in font. A font takes up to seven faces. Text widths are the same either way.
+
 Sizes other than the font's own stay sharp with a loaded font; the built-in one is stretched.
 
 ## Immediate mode
@@ -183,14 +189,13 @@ if (lg_button("Save##save")) save();          /* button.primary, #save */
 
 It styles every widget. Besides the `.ui` types there are `radio`, `toggle`, `spin`, `toolbar`,
 `list`, `splitter`, `image`, `header`, `menubar`, `menu`, `menuitem`, `combo`, `tabs`, `table`,
-`popup` and `tooltip`. A `menu` or `combo` rule styles the word or field; its list is a `popup`.
-`tabs` styles the whole tab bar, and `table` everything in the table. `lg_text_colored` keeps
+`popup`, `tooltip`, `tab`, `tr`, `td` and `th` (cells of a header row). A `menu` or `combo` rule styles the word or field; its list is a `popup`.
+`tabs` is the whole bar and `tab` one of them, `:checked` when chosen. `lg_text_colored` keeps
 your colour. `#name` is the label, or what follows `##` in it. There are no `row` or `column`
 rules: immediate mode lays out in code.
 To reload, load a new sheet, set it, and free the old one.
 
 ## Not there yet
 
-- `+` and `~` sibling selectors, and more than one class in one part.
-- Single tabs, table rows and cells have no selectors of their own.
-- Font weight and style: add a bold or italic file as a face and name it in `font-family`.
+- `:nth-child` and other pseudo-classes beyond the four states.
+- `margin`, gradients, images and shadow offsets.

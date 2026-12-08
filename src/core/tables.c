@@ -6,6 +6,7 @@ static void lg__table_row_end(void) {
     t->bottom = lg__max(t->row_y + lg__line_h() + 2 * c->style.padding_y, c->box->lay.max_y + c->style.padding_y);
     if (t->bg >= 0) c->v[t->bg + 2].y = c->v[t->bg + 3].y = t->bottom;      /* the row's background: now its height is known */
     t->bg = -1;
+    while (t->ncellbg > 0) { int k = t->cellbg[--t->ncellbg]; c->v[k + 2].y = c->v[k + 3].y = t->bottom; }
     if (t->row == 0 && (t->flags & LG_TABLE_HEADER) && (t->flags & LG_TABLE_SORT)) {       /* headings that sort */
         unsigned int key = lg__hash("#sort", 5, t->id);
         int *sort = lg__state(key, 0), i, hov;
@@ -42,7 +43,7 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     t->id = lg__id(name);
     for (i = 1; i < columns && (flags & LG_TABLE_RESIZE); i++)
         t->colx[i] = lg__max(t->colx[i - 1] + 24, lg__min(t->colx[i] + (float)*lg__table_shift(i), t->colx[columns] - 24 * (float)(columns - i)));
-    t->on = 1; t->cols = columns; t->col = t->row = t->bg = -1; t->flags = flags;
+    t->on = 1; t->cols = columns; t->col = t->row = t->bg = -1; t->ncellbg = 0; t->flags = flags;
     t->x0 = l->x0; t->x1 = l->x1; t->indent = l->indent;
     t->top = t->row_y = t->bottom = l->cy;
     lg_push_id_str(name);
@@ -50,30 +51,59 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     lg__ax_push(lg__ax_add(LG_ROLE_TABLE, t->id, lg__r(t->colx[0], t->top, t->colx[columns] - t->colx[0], 0), name, lg__label_end(name), 0));
     c->ax_cell_mark = c->nax_stack;
 }
+/* a box from x0 to x1 whose bottom is set when the row ends; returns where its vertices are */
+static int lg__table_back(float x0, float x1, float y, unsigned int col) {
+    unsigned int *ix, base;
+    lg_vertex *v = lg__prim(4, 6, 0, &ix, &base);
+    lg__vert(v, x0, y, lg__wu(), lg__wv(), col);     lg__vert(v + 1, x1, y, lg__wu(), lg__wv(), col);
+    lg__vert(v + 2, x1, y, lg__wu(), lg__wv(), col); lg__vert(v + 3, x0, y, lg__wu(), lg__wv(), col);
+    ix[0] = base; ix[1] = base + 1; ix[2] = base + 2; ix[3] = base; ix[4] = base + 2; ix[5] = base + 3;
+    return (int)base;
+}
+/* ends the open cell, and the row too when `row` is set */
+static void lg__table_leave(int row) {
+    lg__table *t = &lg__c.table;
+    if (t->col >= 0) {
+        lg__pop_clip(); lg_pop_id();
+        lg__im_hover(&t->col, lg__r(t->colx[t->col], t->row_y, t->colx[t->col + 1] - t->colx[t->col], lg__max(t->bottom, lg__c.box->lay.max_y) - t->row_y));
+        lg__im_close(&t->col);
+    }
+    if (row && t->row >= 0) {
+        lg__table_row_end();
+        lg__im_hover(&t->row, lg__r(t->colx[0], t->row_y, t->colx[t->cols] - t->colx[0], t->bottom - t->row_y));
+        lg__im_close(&t->row);
+    }
+}
 LGDEF void lg_table_next(void) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     lg__table *t = &c->table;
     lg__layout *l = &c->box->lay;
     lg__rect cl;
+    int wraps;
     LOGUIA_ASSERT(t->on && "lg_table_next outside a table");
-    if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
     lg__ax_pop_to(c->ax_cell_mark);
+    wraps = t->col + 1 == t->cols || t->row < 0;
+    lg__table_leave(wraps);
     t->col++;
-    if (t->col == t->cols || t->row < 0) {          /* a new row */
+    if (wraps) {                                    /* a new row */
         int bg = (t->flags & LG_TABLE_HEADER) && t->row < 0 ? (c->style.material.bevel > 1 ? LG_COL_BUTTON : LG_COL_TITLE) : (t->flags & LG_TABLE_STRIPES) && !(t->row & 1) ? LG_COL_HOVER : -1;
-        if (t->row >= 0) lg__table_row_end();
+        unsigned int col;
         t->col = 0; t->row++; t->row_y = t->bottom;
-        if (bg >= 0) {
-            unsigned int *ix, base, col = lg__col(bg);
-            lg_vertex *v = lg__prim(4, 6, 0, &ix, &base);
-            lg__vert(v, t->colx[0], t->row_y, lg__wu(), lg__wv(), col);     lg__vert(v + 1, t->colx[t->cols], t->row_y, lg__wu(), lg__wv(), col);
-            lg__vert(v + 2, t->colx[t->cols], t->row_y, lg__wu(), lg__wv(), col); lg__vert(v + 3, t->colx[0], t->row_y, lg__wu(), lg__wv(), col);
-            ix[0] = base; ix[1] = base + 1; ix[2] = base + 2; ix[3] = base; ix[4] = base + 2; ix[5] = base + 3;
-            t->bg = (int)base;
-        }
+        col = bg >= 0 ? lg__col(bg) : 0;
+        lg__im_begin(LG__CSS_TR, lg__hash(&t->row, (int)sizeof t->row, t->id), 0, 0, 0);
+        lg__im_mark(&t->row);
+        if (c->sheet && (c->style.colors[LG_COL_FRAME] & 255)) col = c->style.colors[LG_COL_FRAME];
+        if (col & 255) t->bg = lg__table_back(t->colx[0], t->colx[t->cols], t->row_y, col);
         if ((t->flags & LG_TABLE_BORDERS) && t->row > 0)
             lg__fill(lg__r(t->colx[0], t->row_y, t->colx[t->cols] - t->colx[0], s->border), lg__col(LG_COL_BORDER));
+    }
+    if (c->sheet) {
+        int k = t->row * t->cols + t->col;
+        lg__im_begin(t->row == 0 && (t->flags & LG_TABLE_HEADER) ? LG__CSS_TH : LG__CSS_TD, lg__hash(&k, (int)sizeof k, t->id ^ 0x7Du), 0, 0, 0);
+        lg__im_mark(&t->col);
+        if ((c->style.colors[LG_COL_FRAME] & 255) && t->ncellbg < LOGUIA_MAX_COLUMNS)
+            t->cellbg[t->ncellbg++] = lg__table_back(t->colx[t->col], t->colx[t->col + 1], t->row_y, c->style.colors[LG_COL_FRAME]);
     }
     l->x0 = t->colx[t->col] + s->padding_x; l->x1 = t->colx[t->col + 1] - s->padding_x; l->indent = 0;
     l->cy = t->row_y + s->padding_y;
@@ -95,9 +125,8 @@ LGDEF void lg_end_table(void) {
     lg__layout *l = &c->box->lay;
     int i;
     LOGUIA_ASSERT(t->on && "lg_end_table without lg_begin_table");
-    if (t->col >= 0) { lg__pop_clip(); lg_pop_id(); }
     lg__ax_pop_to(c->ax_table_mark);
-    if (t->row >= 0) lg__table_row_end();
+    lg__table_leave(1);
     for (i = 1; i < t->cols && (t->flags & LG_TABLE_RESIZE); i++) {         /* the lines between columns can be dragged */
         int hov, held, *shift = lg__table_shift(i);
         lg__behavior(lg__hash(&i, (int)sizeof i, lg__hash("#line", 5, t->id)), lg__r(t->colx[i] - 3, t->top, 7, t->bottom - t->top), &hov, &held);

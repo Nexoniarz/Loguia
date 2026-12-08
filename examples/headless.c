@@ -1023,6 +1023,13 @@ static void families(const char *path) {
     CHECK(font && face);
     if (!font || !face) return;
     CHECK(lg_font_family(font, "mono", face) && !lg_font_family(font, "x", font));
+    CHECK(lg_font_family(font, "bold", face));                 /* a real face is used instead of a made one */
+    lg_set_font(font);
+    plain = lg_text_width("iiiiiiii");
+    lg_get_style()->font_style = LG_FONT_BOLD;
+    CHECK(lg_text_width("iiiiiiii") > plain * 1.5f);
+    lg_get_style()->font_style = 0;
+    CHECK(lg_font_family(font, "bold", 0));
     lg_set_font(font);
     plain = lg_text_width("iiiiiiii");
     lg_get_style()->font_face = 1;
@@ -1233,7 +1240,6 @@ static void css_files(void) {
     CHECK(lg_wants_frame() && has_color(0x800000FF));           /* half way */
     css_frame(tree, 0.6f);
     CHECK(has_color(0xFF0000FF));
-    CHECK(lg_ui_style(tree, ".primary.x { }", error, sizeof error) == 0);
     CHECK(lg_ui_style(tree, "button { width: 100px; height: 40px }", error, sizeof error));
     css_frame(tree, 0.1f);
     CHECK(css_width == 100 && css_height == 40);
@@ -1556,6 +1562,83 @@ static void every_widget(void) {
     CHECK(lg_get_font()->scale == 2);
     lg_font_free(font);
     CHECK(lg_get_font()->source == 0);
+}
+
+static float wa, wb, wc;
+static unsigned int style_a, style_b;
+static float cell_pad;
+static void last_frame(void) {
+    float x, y;
+    lg_begin_frame(800, 600, 0.1f);
+    if (lg_begin("L", 0, 0, 400, 500, 0)) {
+        static const char *const names[] = {"first", "second"};
+        static int tab;
+        lg_set_next_class("a b");
+        lg_button("one"); lg_item_rect(&x, &y, &wa, 0);
+        lg_button("two"); lg_item_rect(&x, &y, &wb, 0);
+        lg_button("three"); lg_item_rect(&x, &y, &wc, 0);
+        lg_tabs("tabs", names, 2, &tab);
+        lg_begin_table("t", 2, 0, LG_TABLE_HEADER);
+        lg_table_next(); style_a = (unsigned int)lg_get_style()->font_style;
+        lg_table_next(); lg_text("h2");
+        lg_table_next(); style_b = (unsigned int)lg_get_style()->font_style; lg_text("c1"); cell_pad = lg_get_style()->padding_x;
+        lg_table_next(); lg_text("c2");
+        lg_end_table();
+    }
+    lg_end();
+    lg_end_frame();
+}
+static int count_color(unsigned int rgba) {
+    const lg_draw_list *d = lg_get_draw_list();
+    int i, n = 0;
+    for (i = 0; i < d->vertex_count; i++) {
+        const lg_vertex *v = &d->vertices[i];
+        n += ((unsigned int)v->r << 24 | (unsigned int)v->g << 16 | (unsigned int)v->b << 8 | v->a) == rgba;
+    }
+    return n;
+}
+static void last_features(void) {
+    lg_stylesheet *sheet;
+    lg_style before;
+    char error[128];
+    int i, plain;
+    float lean;
+    CHECK(!lg_stylesheet_load("a { font-weight: heavy }", error, sizeof error));
+    CHECK(!lg_stylesheet_load("button + { }", error, sizeof error));
+    sheet = lg_stylesheet_load("button.a.b { width: 111px } button.a.c { width: 5px } .a + button { width: 122px }"
+        " .a ~ button + button { width: 133px } tab:checked { background: #010203 } tr { background: #040506 }"
+        " td { background: #070809 } th { font-weight: bold; font-style: italic }"
+        " window:hover button.a { width: 144px }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_init();
+    lg_set_stylesheet(sheet);
+    before = *lg_get_style();
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 4; i++) last_frame();
+    CHECK(wa == 111 && wb == 122 && wc == 133);
+    CHECK(count_color(0x010203ffu) > 0);                       /* the chosen tab */
+    CHECK(count_color(0x040506ffu) == 8 && count_color(0x070809ffu) == 8);     /* two rows, two cells */
+    CHECK(style_a == (LG_FONT_BOLD | LG_FONT_ITALIC) && style_b == 0);
+    CHECK(cell_pad == before.padding_x && cell_pad > 0);        /* a styled cell keeps its padding */
+    CHECK(memcmp(&before, lg_get_style(), sizeof before) == 0);
+    lg_input_mouse_pos(300, 300);
+    for (i = 0; i < 4; i++) last_frame();
+    CHECK(wa == 144);
+    lg_stylesheet_free(sheet);
+    lg_init();                                                 /* made from the letters: more of them, leaning */
+    lg_begin_frame(100, 100, 0.1f); lg_draw_text(10, 10, "l", 0x112233ffu); lg_end_frame();
+    plain = count_color(0x112233ffu);
+    lg_begin_frame(100, 100, 0.1f);
+    lg_get_style()->font_style = LG_FONT_BOLD | LG_FONT_ITALIC;
+    lg_draw_text(10, 10, "l", 0x112233ffu);
+    lg_end_frame();
+    CHECK(count_color(0x112233ffu) == 2 * plain);
+    {
+        const lg_draw_list *d = lg_get_draw_list();
+        lean = d->vertices[0].x - d->vertices[3].x;
+    }
+    CHECK(lean > 1);
+    lg_get_style()->font_style = 0;
 }
 
 static float cell[4][4];
@@ -2291,6 +2374,7 @@ int main(int argc, char **argv) {
     rows_aligned();
     every_widget();
     descendants();
+    last_features();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

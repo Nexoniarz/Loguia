@@ -18,6 +18,10 @@ static int lg__behavior(unsigned int id, lg__rect r, int *hovered, int *held) {
 }
 /* lg__behavior for real widgets: they also take part in keyboard navigation, and Enter or
    Space on the marked one counts as a click (item_key says it was the keyboard) */
+static int lg__box_hovered(void) {
+    lg__ctx *c = &lg__c;
+    return c->box && c->win == c->hover_win && lg__in(c->box->rect, c->mx, c->my);
+}
 static int lg__widget(unsigned int id, lg__rect r, int *hovered, int *held) {
     lg__ctx *c = &lg__c;
     int clicked = lg__behavior(id, r, hovered, held);
