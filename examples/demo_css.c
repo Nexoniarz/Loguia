@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
 
     snprintf(ui_path, sizeof ui_path, "%s/demo.ui", folder);
     snprintf(css_path, sizeof css_path, "%s/demo.css", folder);
-    if (!lg_window_open("Loguia .ui + .css", 480, 370)) return 1;
+    if (!lg_window_open("Loguia .ui + .css", 480, 420)) return 1;
 
     while (lg_window_begin_frame()) {
         if (lg_time() - checked > 0.5) {        /* twice a second: have the files changed? */

@@ -90,7 +90,12 @@ between equals the later rule wins.
 | `padding` | one or two lengths | up-and-down, then left-and-right; windows and panels use one |
 | `width`, `height` | length | not on windows: use `rect` |
 | `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |
-| `transition` | see below | |
+| `font-size` | `em` or `%` | relative to the parent's text; inherited |
+| `opacity`, `translate`, `scale`, `rotate` | see below | |
+| `transition`, `animation` | see below | |
+
+Rows and columns show nothing of their own unless a rule gives them a `background`, a
+`border-width` with `border-color`, `border-radius` or `padding`.
 
 Colours: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `white`, `black`,
 `transparent`. Lengths are in `px`.
@@ -106,12 +111,22 @@ Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out` (the default), `
 `linear(...)`. The last is a list of points that describes any curve you like, for any property:
 bounces, overshoots, steps, holds or your own easing. Reduced motion turns transitions off.
 
-### Fading and moving
+### Fading, moving, scaling and turning
 
 `opacity: 0` to `1`, and `translate: 8px -2px` (right, then down). Both include the widget's
 children, can be transitioned and animated, and change only what is drawn: layout and clicks
 stay where the widget was placed. Opacity applies to each shape separately, so overlapping
 parts show through each other while faded.
+
+`scale: 1.1` (or `1.2 1`, across then down) and `rotate: 45deg` or `0.5turn` (clockwise) work
+the same way, around the middle of what the widget draws. Inside a turned editor or panel, the
+clipped area stays an upright box.
+
+```css
+@keyframes spin { to { rotate: 1turn } }
+#busy           { animation: spin 1s linear infinite; }
+button:active   { scale: 0.96; }
+```
 
 ```css
 @keyframes arrive { from { opacity: 0; translate: 0 12px } }
@@ -127,15 +142,16 @@ button:hover      { translate: 0 -2px; }
 button.primary   { animation: pulse 900ms ease-in-out infinite alternate; }
 ```
 
-`animation: name time [easing] [plays | infinite] [alternate]`, or `none`. One per widget. Steps
+`animation: name time [easing] [delay] [plays | infinite] [alternate] [backwards | forwards | both]`,
+or `none`. `backwards` shows the first step during the delay; `forwards` keeps the last one. One per widget. Steps
 are `from`, `to` or percentages, and take the properties above. The easing applies between each
 pair of steps. A missing first or last step uses the widget's own value. It starts when the
 widget first gets the animation, and again each time the widget reappears or the animation is
-reapplied, for example by `:hover`. When it has played, the widget's own style returns.
+reapplied, for example by `:hover`. Without `forwards`, the widget's own style returns when it has played.
 
 ## Not there yet
 
-- Aligning or wrapping inside a row; a background or border on rows and columns.
-- No rotation or scaling, so no turning spinners.
-- Font size and family.
+- Aligning or wrapping inside a row.
+- Font family, and font sizes in `px`.
+- More than one animation on a widget at a time.
 - Immediate-mode widgets do not read CSS.

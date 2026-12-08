@@ -31,6 +31,7 @@ struct lg_node {
     char *text, *name;          /* name: its id in the .ui file */
     char *classes;
     struct lg__css_node *fx;
+    float height;               /* a row or column: how tall it was, for its background */
     int states;                 /* hovered, held ... when it was last drawn: what :hover and the rest look at */
     float value;
     unsigned int id;
@@ -292,7 +293,7 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
 
 /* the width a row's child asks for, from its .css or its own w; 0: a share of what is left */
 static float lg__node_wanted(lg_node *node) {
-    float effect[3], w = -1, h;
+    float effect[6], w = -1, h;
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         lg_style outer = lg__c.style;
         lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &w, &h, effect);
@@ -308,11 +309,23 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
     lg__ctx *c = &lg__c;
     lg__layout *l = &c->box->lay, parent = *l;
     int row = node->desc.kind == LG_NODE_ROW, n = 0, flexible = 0, started = 0, ok = 1;
-    float x = lg__next_x(), y = parent.same_line ? parent.line_y : parent.cy, bottom = y, at, gap, fixed = 0, share = 0;
+    float inner, x = lg__next_x(), y = parent.same_line ? parent.line_y : parent.cy, bottom = y, at, gap, fixed = 0, share = 0;
     lg_node *child;
     lg_style own = c->style;
+    float px = 0, py = 0, top = y, left = x;
     if (!(width > 0)) width = lg__max(0, parent.x1 - x);
-    if (node->tree->css) { c->style = *outer; lg__css_inherit(&own, inherit); }
+    if (node->tree->css) {
+        px = own.padding_x; py = own.padding_y;
+        /* behind the cells, so drawn first, with the height they had last time */
+        if (node->height > 0) {
+            lg__rect r = lg__r(left, top, width, node->height);
+            lg__fill_round(r, own.colors[LG_COL_FRAME], own.rounding, 15);
+            if (own.border > 0) lg__outline_round(r, own.border, own.colors[LG_COL_BORDER], own.rounding, 15);
+        }
+        c->style = *outer; lg__css_inherit(&own, inherit);
+    }
+    x += px; y += py; bottom = y;
+    inner = lg__max(0, width - 2 * px);
     gap = c->style.spacing_x;
     for (child = node->children.first; child; child = child->next) {
         float w;
@@ -322,9 +335,9 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
         w = lg__node_wanted(child);
         if (w > 0) fixed += w; else flexible++;
     }
-    if (flexible) share = lg__max(0, lg__floor((width - fixed - gap * (float)(n - 1)) / (float)flexible));
+    if (flexible) share = lg__max(0, lg__floor((inner - fixed - gap * (float)(n - 1)) / (float)flexible));
     for (child = node->children.first, at = x; child; child = child->next) {
-        float w = width;
+        float w = inner;
         if (!child->visible) continue;
         if (row) { w = lg__node_wanted(child); if (!(w > 0)) w = share; }
         if (row || !started) {          /* a new strip: every cell of a row, once for a column */
@@ -340,7 +353,11 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
     }
     *l = parent;
     c->next_w = c->next_h = 0;
-    if (n) lg__place(width, bottom - y);
+    {
+        float height = n ? bottom - y + 2 * py : 0;
+        if (node->tree->css && height != node->height) { node->height = height; lg_request_frame(); }
+        if (n) lg__place(width, height);
+    }
     c->style = own;
     return ok;
 }
@@ -350,7 +367,9 @@ static int lg__node_draw(lg_node *node) {
     const lg_node_desc *d = &shown;
     lg_style outer;
     unsigned int inherit = 0;
-    float effect[3], move_x = lg__c.move_x, move_y = lg__c.move_y, fade = lg__c.fade;
+    lg__rect clip0;
+    int vertex0, cmd0;
+    float effect[6] = {1, 0, 0, 1, 1, 0}, move_x = lg__c.move_x, move_y = lg__c.move_y, fade = lg__c.fade;
     const char *label = d->label;
     unsigned int id = node->id;
     int value = node->value != 0, old = value, result = 1, input;
@@ -370,6 +389,10 @@ static int lg__node_draw(lg_node *node) {
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
         outer = lg__c.style;
+        if (d->kind == LG_NODE_ROW || d->kind == LG_NODE_COLUMN) {     /* nothing shows unless a rule asks */
+            lg__c.style.padding_x = lg__c.style.padding_y = lg__c.style.border = 0;
+            lg__c.style.colors[LG_COL_FRAME] = lg__c.style.colors[LG_COL_FRAME_HOVER] = 0;
+        }
         inherit = lg__css_apply(node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h, effect);
         lg__c.fade = 1 - (1 - fade) * effect[0];
         /* whole screen pixels, so text stays sharp */
@@ -379,6 +402,7 @@ static int lg__node_draw(lg_node *node) {
         else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
     }
     if (d->same_line) lg_same_line();
+    vertex0 = lg__c.nv; cmd0 = lg__c.ncmd; clip0 = lg__clip();
     switch (d->kind) {
     case LG_NODE_WINDOW:
         if (lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS))
@@ -437,6 +461,7 @@ static int lg__node_draw(lg_node *node) {
         break;
     }
     if (d->kind != LG_NODE_TREE) lg__node_state(node);
+    if (effect[3] != 1 || effect[4] != 1 || effect[5] != 0) lg__transform(vertex0, cmd0, clip0, effect[3], effect[4], effect[5]);
     if (node->tree->css && node->fx) lg__c.style = outer;
     lg__c.move_x = move_x; lg__c.move_y = move_y; lg__c.fade = fade;
     return result;

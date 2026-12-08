@@ -32,3 +32,9 @@ button.primary:hover { animation: none; }
 window            { animation: arrive 300ms ease-out; }
 #new, #open, #cancel             { transition: background 180ms ease-out, border-radius 450ms spring, translate 120ms ease-out; }
 #new:hover, #open:hover, #cancel:hover { translate: 0 -2px; }
+
+/* a turning mark, a button that gives when pressed, and a row with a box of its own */
+@keyframes spin { to { rotate: 1turn } }
+#busy         { animation: spin 1.2s linear infinite; font-size: 160%; color: #ff7ab6; }
+#save:active  { scale: 0.95; }
+.footer       { background: #241b45; border-radius: 12px; padding: 8px; }

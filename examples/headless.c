@@ -1281,6 +1281,63 @@ static void effects(void) {
     lg_retained_destroy(tree);
 }
 
+static void extent(float *w, float *h) {
+    const lg_draw_list *d = lg_get_draw_list();
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    int i;
+    for (i = 0; i < d->vertex_count; i++) {             /* the red vertices: the button's face */
+        const lg_vertex *v = &d->vertices[i];
+        if (v->r != 255 || v->g || v->b || v->a != 255) continue;
+        x0 = lg__min(x0, v->x); x1 = lg__max(x1, v->x); y0 = lg__min(y0, v->y); y1 = lg__max(y1, v->y);
+    }
+    *w = x1 - x0; *h = y1 - y0;
+}
+static void transforms(void) {
+    static const char *const bad[] = { "button { scale: -1 }", "button { rotate: 90 }", "button { font-size: 14px }",
+        "@keyframes a { to {} } button { animation: a 1s -1s }" };
+    lg_retained *tree = lg_retained_create();
+    lg_node *window, *row, *timed;
+    lg_node_desc d;
+    char error[128];
+    float w, h, w2, h2;
+    int i;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "T"; d.w = 330; d.h = 220;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_ROW; d.label = ""; d.w = d.h = 0;
+    row = lg_node_add(tree, window, &d);
+    d.kind = LG_NODE_BUTTON; d.label = "b"; lg_node_add(tree, row, &d);
+    d.label = "t"; timed = lg_node_add(tree, window, &d);      /* for the timing checks, which the probe measures */
+    lg_node_set_class(timed, "t"); lg_node_set_visible(timed, 0);
+    d.kind = LG_NODE_CUSTOM; d.draw = css_probe; lg_node_add(tree, window, &d);
+    for (i = 0; i < 4; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    lg_init();
+#define LOOK(css) CHECK(lg_ui_style(tree, "button { background: #f00; border-radius: 0; border-width: 0 } " css, error, sizeof error)); \
+    css_frame(tree, 0.1f); css_frame(tree, 0.1f)
+    LOOK(""); extent(&w, &h);
+    LOOK("button { scale: 0.5 }"); extent(&w2, &h2);
+    CHECK(w2 > w / 2 - 2 && w2 < w / 2 + 2 && h2 < h);
+    LOOK("button { rotate: 0.25turn }"); extent(&w2, &h2);
+    CHECK(w2 > h - 2 && w2 < h + 2 && h2 > w - 2 && h2 < w + 2);
+    LOOK("button { font-size: 200% }"); extent(&w2, &h2);
+    CHECK(h2 > h * 1.4f);
+    LOOK("row { background: #f00; padding: 10px } button { background: #00f }"); extent(&w2, &h2);
+    CHECK(w2 > w - 2 && h2 > h + 18 && h2 < h + 22);
+    lg_node_set_visible(timed, 1);
+    LOOK(".t { width: 50px } @keyframes g { from { width: 100px } to { width: 200px } }"
+         ".t { animation: g 1s linear 0.5s both }");
+    CHECK(css_width == 100);                                   /* waiting, with the first step showing */
+    css_frame(tree, 0.9f); CHECK(css_width > 149 && css_width < 156);
+    css_frame(tree, 2); CHECK(css_width == 200);               /* and the last one stays */
+    css_frame(tree, 0.1f); CHECK(css_width == 200 && !lg_wants_frame());
+    lg_node_set_visible(timed, 0); css_frame(tree, 0.1f); lg_node_set_visible(timed, 1);
+    LOOK(".t { width: 50px } @keyframes h { from { width: 100px } to { width: 200px } }"
+         ".t { animation: h 1s linear 0.5s }");
+    CHECK(css_width == 50);                                    /* without a fill, its own size while waiting */
+#undef LOOK
+    lg_retained_destroy(tree);
+}
+
 static float cell[4][4];
 static int ncell;
 static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
@@ -2010,6 +2067,7 @@ int main(int argc, char **argv) {
     rows();
     keyframes();
     effects();
+    transforms();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

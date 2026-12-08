@@ -1,5 +1,5 @@
 { "version": 1, "root": [
-  { "type": "window", "id": "main", "label": "Loguia .ui + .css", "rect": [20, 20, 440, 330], "children": [
+  { "type": "window", "id": "main", "label": "Loguia .ui + .css", "rect": [20, 20, 440, 380], "children": [
     { "type": "label", "id": "status", "label": "Edit demo.ui or demo.css and save." },
     { "type": "row", "children": [
       { "type": "column", "width": 110, "children": [
@@ -10,8 +10,8 @@
     ] },
     { "type": "checkbox", "id": "sound", "label": "Sound", "value": true },
     { "type": "slider", "id": "volume", "label": "Volume", "max": 100, "value": 60 },
-    { "type": "separator" },
-    { "type": "row", "children": [
+    { "type": "label", "id": "busy", "label": "+" },
+    { "type": "row", "class": "footer", "children": [
       { "type": "button", "id": "cancel", "label": "Cancel" },
       { "type": "button", "id": "save", "label": "Save", "class": "primary" }
     ] }

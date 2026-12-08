@@ -57,6 +57,45 @@ static lg_vertex *lg__prim(int nv, int ni, void *tex, unsigned int **idx, unsign
     c->nv += nv;
     return c->v + c->nv - nv;
 }
+/* Scales, then turns, everything drawn since there were first_vertex vertices and first_cmd
+   commands, around the middle of it. Clips made inside `outer` follow, as upright boxes. */
+static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float sx, float sy, float degrees) {
+    lg__ctx *c = &lg__c;
+    float x0, y0, x1, y1, mx, my, sn, cs;
+    int i, k;
+    if (first_vertex >= c->nv) return;
+    x0 = x1 = c->v[first_vertex].x; y0 = y1 = c->v[first_vertex].y;
+    for (i = first_vertex; i < c->nv; i++) {
+        x0 = lg__min(x0, c->v[i].x); x1 = lg__max(x1, c->v[i].x);
+        y0 = lg__min(y0, c->v[i].y); y1 = lg__max(y1, c->v[i].y);
+    }
+    mx = (x0 + x1) / 2; my = (y0 + y1) / 2;
+    degrees -= 360 * lg__floor(degrees / 360);
+    sn = lg__sin(degrees * LG__PI / 180); cs = lg__cos(degrees * LG__PI / 180);
+    for (i = first_vertex; i < c->nv; i++) {
+        float x = (c->v[i].x - mx) * sx, y = (c->v[i].y - my) * sy;
+        c->v[i].x = mx + x * cs - y * sn; c->v[i].y = my + x * sn + y * cs;
+    }
+    for (i = first_cmd; i < c->ncmd; i++) {
+        lg_cmd *m = &c->cmds[i];
+        float ax = 0, ay = 0, bx = 0, by = 0;
+        if (m->clip_x == outer.x && m->clip_y == outer.y && m->clip_w == outer.w && m->clip_h == outer.h) continue;
+        if (m->clip_x < outer.x || m->clip_y < outer.y || m->clip_x + m->clip_w > outer.x + outer.w ||
+            m->clip_y + m->clip_h > outer.y + outer.h) continue;       /* a popup: not inside anything */
+        for (k = 0; k < 4; k++) {
+            float x = (m->clip_x + (k & 1 ? m->clip_w : 0) - mx) * sx, y = (m->clip_y + (k & 2 ? m->clip_h : 0) - my) * sy;
+            float px = mx + x * cs - y * sn, py = my + x * sn + y * cs;
+            if (!k || px < ax) ax = px;
+            if (!k || px > bx) bx = px;
+            if (!k || py < ay) ay = py;
+            if (!k || py > by) by = py;
+        }
+        ax = lg__max(ax, outer.x); ay = lg__max(ay, outer.y);
+        m->clip_w = lg__max(0, lg__min(bx, outer.x + outer.w) - ax);
+        m->clip_h = lg__max(0, lg__min(by, outer.y + outer.h) - ay);
+        m->clip_x = ax; m->clip_y = ay;
+    }
+}
 static void lg__vert(lg_vertex *v, float x, float y, float u, float w, unsigned int col) {
     v->x = x + lg__c.move_x; v->y = y + lg__c.move_y; v->u = u; v->v = w;
     v->r = (unsigned char)(col >> 24); v->g = (unsigned char)(col >> 16);

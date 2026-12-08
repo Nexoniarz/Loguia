@@ -3,8 +3,10 @@
 
 enum { LG__P_COLOR, LG__P_BACKGROUND, LG__P_BORDER_COLOR, LG__P_ACCENT, LG__P_TITLE, LG__P_SHADOW_COLOR,     /* colours first */
        LG__P_BORDER_WIDTH, LG__P_RADIUS, LG__P_PADDING, LG__P_GAP, LG__P_WIDTH, LG__P_HEIGHT, LG__P_SHADOW,
-       LG__P_OPACITY, LG__P_TRANSLATE, LG__P_COUNT };
+       LG__P_OPACITY, LG__P_TRANSLATE,
+       LG__P_SCALE, LG__P_ROTATE, LG__P_FONT, LG__P_COUNT };
 #define LG__COLORS (LG__P_SHADOW_COLOR + 1)
+enum { LG__FILL_BACKWARDS = 1, LG__FILL_FORWARDS = 2 };
 #define LG__CSS_POINTS 32
 
 typedef struct { int curve, n; float at[LG__CSS_POINTS], value[LG__CSS_POINTS]; } lg__css_ease;    /* curve < 0: linear(...) */
@@ -17,7 +19,8 @@ typedef struct {
     float seconds[LG__P_COUNT];
     int ease[LG__P_COUNT];              /* into the sheet's eases */
     int has_animation, plays, alternate, animation_ease;       /* plays: 0 for ever */
-    float period;
+    int fill;                           /* LG__FILL_*: what shows before and after */
+    float period, delay;
     char animation[48];                 /* "": none */
 } lg__css_rule;
 typedef struct {                        /* one step of an @keyframes */
@@ -175,7 +178,8 @@ static const struct { const char *name; int prop; } lg__css_names[] = {
     {"border-color", LG__P_BORDER_COLOR}, {"accent-color", LG__P_ACCENT}, {"title-background", LG__P_TITLE}, {"border-width", LG__P_BORDER_WIDTH},
     {"border-radius", LG__P_RADIUS}, {"padding", LG__P_PADDING}, {"gap", LG__P_GAP}, {"width", LG__P_WIDTH},
     {"height", LG__P_HEIGHT}, {"box-shadow", LG__P_SHADOW},
-    {"opacity", LG__P_OPACITY}, {"translate", LG__P_TRANSLATE}
+    {"opacity", LG__P_OPACITY}, {"translate", LG__P_TRANSLATE},
+    {"scale", LG__P_SCALE}, {"rotate", LG__P_ROTATE}, {"font-size", LG__P_FONT}
 };
 static int lg__css_prop(const char *name) {
     int i;
@@ -217,7 +221,7 @@ static int lg__css_keep_ease(lg__cp *c, lg__css *css, const lg__css_ease *e) {
 static int lg__css_animation(lg__cp *c, lg__css *css, lg__css_rule *r) {
     lg__css_ease e;
     r->has_animation = 1;
-    r->plays = 1; r->alternate = 0; r->period = 0;
+    r->plays = 1; r->alternate = 0; r->period = r->delay = 0; r->fill = 0;
     if (!lg__css_word(c, r->animation, sizeof r->animation)) return lg__css_fail(c, "expected a name or none");
     if (!strcmp(r->animation, "none")) { r->animation[0] = 0; return 1; }
     if (!lg__css_time(c, &r->period)) return 0;
@@ -229,14 +233,23 @@ static int lg__css_animation(lg__cp *c, lg__css *css, lg__css_rule *r) {
         lg__css_space(c);
         if (*c->p == ';' || *c->p == '}' || !*c->p) break;
         if (*c->p >= '0' && *c->p <= '9') {
+            const char *at = c->p;
             float n;
             if (!lg__css_number(c, &n)) return 0;
+            if (*c->p == 's' || (c->p[0] == 'm' && c->p[1] == 's')) {      /* a second time: the delay */
+                c->p = at;
+                if (!lg__css_time(c, &r->delay)) return 0;
+                continue;
+            }
             if (n < 1 || n != (float)(int)n) return lg__css_fail(c, "plays is a whole number");
             r->plays = (int)n;
         } else {
             if (!lg__css_word(c, word, sizeof word)) return lg__css_fail(c, "unexpected text in animation");
             if (!strcmp(word, "infinite")) r->plays = 0;
             else if (!strcmp(word, "alternate")) r->alternate = 1;
+            else if (!strcmp(word, "backwards")) r->fill |= LG__FILL_BACKWARDS;
+            else if (!strcmp(word, "forwards")) r->fill |= LG__FILL_FORWARDS;
+            else if (!strcmp(word, "both")) r->fill |= LG__FILL_BACKWARDS | LG__FILL_FORWARDS;
             else if (!lg__css_easing(c, word, &e)) return lg__css_fail(c, "unknown word in animation");
         }
     }
@@ -297,6 +310,27 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
             if (*c->p == ';' || *c->p == '}') break;
         }
         return 1;
+    }
+    if (prop == LG__P_SCALE) {              /* one factor, or across then down */
+        if (!lg__css_number(c, &v[0])) return 0;
+        v[1] = v[0];
+        lg__css_space(c);
+        if (*c->p != ';' && *c->p != '}' && !lg__css_number(c, &v[1])) return 0;
+        return v[0] >= 0 && v[1] >= 0 && v[0] <= 100 && v[1] <= 100 ? 1 : lg__css_fail(c, "scale is 0 to 100");
+    }
+    if (prop == LG__P_ROTATE) {             /* clockwise, kept in degrees */
+        if (!lg__css_number(c, v)) return 0;
+        if (!strncmp(c->p, "deg", 3)) c->p += 3;
+        else if (!strncmp(c->p, "turn", 4)) { c->p += 4; v[0] *= 360; }
+        else if (v[0] != 0) return lg__css_fail(c, "an angle ends in deg or turn");
+        return 1;
+    }
+    if (prop == LG__P_FONT) {               /* relative to the parent's text */
+        if (!lg__css_number(c, v)) return 0;
+        if (*c->p == '%') { c->p++; v[0] /= 100; }
+        else if (c->p[0] == 'e' && c->p[1] == 'm') c->p += 2;
+        else return lg__css_fail(c, "font-size ends in em or %");
+        return v[0] >= 0.25f && v[0] <= 16 ? 1 : lg__css_fail(c, "font-size is 25% to 1600%");
     }
     if (prop == LG__P_SHADOW) {             /* none, or a size and maybe a colour */
         lg__css_space(c);
@@ -429,6 +463,7 @@ static lg__css *lg__css_parse(const char *text, char *error, int error_size) {
             memcpy(r->ease, body.ease, sizeof r->ease);
             r->has_animation = body.has_animation; r->plays = body.plays; r->alternate = body.alternate;
             r->animation_ease = body.animation_ease; r->period = body.period;
+            r->delay = body.delay; r->fill = body.fill;
             strcpy(r->animation, body.animation);
         }
     }
@@ -477,7 +512,9 @@ static void lg__css_default(const lg_style *s, int kind, int prop, int states, f
     if (prop < LG__COLORS) {
         unsigned int c = s->colors[lg__css_slot(kind, prop, states)];
         v[0] = (float)(c >> 24); v[1] = (float)(c >> 16 & 255); v[2] = (float)(c >> 8 & 255); v[3] = (float)(c & 255);
-    } else if (prop == LG__P_OPACITY) v[0] = 1;
+    } else if (prop == LG__P_OPACITY || prop == LG__P_FONT) v[0] = 1;
+    else if (prop == LG__P_SCALE) v[0] = v[1] = 1;
+    else if (prop == LG__P_ROTATE) v[0] = 0;
     else if (prop == LG__P_BORDER_WIDTH) v[0] = s->border;
     else if (prop == LG__P_RADIUS) v[0] = s->rounding;
     else if (prop == LG__P_PADDING) { v[0] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_x;
@@ -508,7 +545,7 @@ static int lg__css_step(const lg__css *css, const lg__css_rule *r, int prop, flo
     }
     if (!given) return 0;
     from = a ? a->value[prop] : under ? under : b->value[prop];
-    to = b ? b->value[prop] : under ? under : a->value[prop];
+    to = b ? b->value[prop] : (a && a->at >= 1) || !under ? a->value[prop] : under;
     at_a = a ? a->at : 0;
     at_b = b ? b->at : 1;
     e = at_b > at_a ? lg__css_curve(&css->eases[r->animation_ease], (t - at_a) / (at_b - at_a)) : 1;
@@ -570,24 +607,33 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
         if (r->has_transition && (!moving || r->weight >= moving->weight)) moving = r;
         if (r->has_animation && (!playing || r->weight >= playing->weight)) playing = r;
     }
-    if (playing && *playing->animation && !lg__c.reduced_motion) {
-        double turns;
+    if (playing && *playing->animation) {
+        /* how it ends: where the last play stopped */
+        float end = playing->alternate && playing->plays && !(playing->plays & 1) ? 0.0f : 1.0f;
+        double since, turns;
         /* it starts when the node first gets it, and again after the node was away */
         if (strcmp(fx->animation, playing->animation) || fx->frame < lg__c.frame - 1) {
             strcpy(fx->animation, playing->animation);
             fx->began = lg__c.time;
         }
-        turns = (lg__c.time - fx->began) / playing->period;
-        if (!playing->plays || turns < playing->plays) {
+        since = lg__c.time - fx->began - playing->delay;
+        turns = since / playing->period;
+        if (lg__c.reduced_motion) {
+            if (playing->fill & LG__FILL_FORWARDS) played = end;
+        } else if (since < 0) {
+            if (playing->fill & LG__FILL_BACKWARDS) played = 0;
+            lg_request_frame();
+        } else if (!playing->plays || turns < playing->plays) {
             double whole = (double)(uint64_t)turns;
             played = (float)(turns - whole);
             if (playing->alternate && ((uint64_t)turns & 1)) played = 1 - played;
             lg_request_frame();
-        }
+        } else if (playing->fill & LG__FILL_FORWARDS) played = end;
     } else fx->animation[0] = 0;
     fx->frame = lg__c.frame;
     *width = *height = -1;
-    effect[0] = 1; effect[1] = effect[2] = 0;           /* opacity, right, down */
+    effect[0] = effect[3] = effect[4] = 1;              /* opacity, right, down, scale across, down, degrees */
+    effect[1] = effect[2] = effect[5] = 0;
     for (p = 0; p < LG__P_COUNT; p++) {
         float target[4], step[4], *now = fx->now[p], seconds = moving ? moving->seconds[p] : 0;
         const float *shown = now;
@@ -633,10 +679,13 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
         else if (p == LG__P_HEIGHT) *height = lg__max(1, shown[0]);
         else if (p == LG__P_OPACITY) effect[0] = lg__clamp(shown[0], 0, 1);        /* a spring overshoots */
         else if (p == LG__P_TRANSLATE) { effect[1] = shown[0]; effect[2] = shown[1]; }
+        else if (p == LG__P_SCALE) { effect[3] = lg__max(0, shown[0]); effect[4] = lg__max(0, shown[1]); }
+        else if (p == LG__P_ROTATE) effect[5] = shown[0];
+        else if (p == LG__P_FONT) lg__c.style.font_scale = before.font_scale * lg__clamp(shown[0], 0.25f, 16);
         else lg__css_put(&lg__c.style, kind, p, shown);
         applied |= 1u << p;
     }
-    return applied & (1u << LG__P_COLOR | 1u << LG__P_ACCENT | 1u << LG__P_GAP);
+    return applied & (1u << LG__P_COLOR | 1u << LG__P_ACCENT | 1u << LG__P_GAP | 1u << LG__P_FONT);
 }
 
 static struct lg__css_node *lg__css_node_new(void) {
@@ -650,6 +699,7 @@ static void lg__css_inherit(const lg_style *from, unsigned int which) {
         s->colors[LG_COL_TEXT] = s->colors[LG_COL_SELECTED_TEXT] = from->colors[LG_COL_SELECTED_TEXT];
         s->colors[LG_COL_TITLE_TEXT] = from->colors[LG_COL_TITLE_TEXT];
     }
+    if (which >> LG__P_FONT & 1) s->font_scale = from->font_scale;
     if (which >> LG__P_ACCENT & 1) s->colors[LG_COL_ACCENT] = from->colors[LG_COL_ACCENT];
     if (which >> LG__P_GAP & 1) { s->spacing_x = from->spacing_x; s->spacing_y = from->spacing_y; }
 }
