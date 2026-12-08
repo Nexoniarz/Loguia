@@ -844,6 +844,8 @@ static const lg_glyph *lg__find_glyph(unsigned int cp) {
     }
     return lg__c.font.source ? lg__tt_add((lg__tt *)lg__c.font.source, cp) : 0;     /* a loaded font draws it now */
 }
+static lg_glyph lg__shape_glyph;
+static int lg__is_a_shape(unsigned int cp) { return (cp >= 0x2500 && cp <= 0x259F) || (cp >= 0x2800 && cp <= 0x28FF); }
 static const lg_glyph *lg__glyph(unsigned int cp) {
     const lg_glyph *g = lg__find_glyph(cp == '\t' ? ' ' : cp);
     if (!g && (lg__c.style.font_face || lg__c.style.font_style)) {      /* a face without it: the font itself may have it */
@@ -851,6 +853,10 @@ static const lg_glyph *lg__glyph(unsigned int cp) {
         lg__c.style.font_face = lg__c.style.font_style = 0;
         g = lg__find_glyph(cp == '\t' ? ' ' : cp);
         lg__c.style.font_face = face; lg__c.style.font_style = style;
+    }
+    if (!g && lg__is_a_shape(cp)) {     /* no font has it: lg__text draws it, as wide as a space */
+        const lg_glyph *space = lg__find_glyph(' ');
+        if (space) { lg__shape_glyph = *space; lg__shape_glyph.w = 0; return &lg__shape_glyph; }
     }
     return g ? g : lg__find_glyph('?');
 }

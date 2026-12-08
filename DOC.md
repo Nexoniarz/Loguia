@@ -366,6 +366,7 @@ The native window module opens one platform window. Its frame calls handle event
 | `int lg_typed(unsigned int *out, int max)` | This frame's characters, control ones too, for a widget of your own such as a terminal. |
 | `int lg_ctrl_pressed(int key)` | Ctrl was held when the key went down this frame, even if both are up again. |
 | `void lg_text_pictures(lg_picture_fn fn, void *user)` | Pictures in place of characters, such as colour emoji. |
+| `int lg_draw_box_char(unsigned int cp, float x, float y, float w, float h, unsigned int rgba)` | Box drawing, blocks and braille as shapes filling a cell. |
 | `const char *lg_clipboard_text(void)` | What there is to paste. |
 | `void lg_window_close(void)` | Releases the native window and its Loguia state. |
 | `void lg_glfw_init(struct GLFWwindow *window)` | Attaches a GLFW window to the selected Loguia context and installs input callbacks. |

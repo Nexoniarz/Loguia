@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.20.1"
+#define LOGUIA_VERSION "0.20.2"
 
 /* ---------------------------------------------------------------- style */
 
@@ -270,6 +270,10 @@ LGDEF int lg_ctrl_pressed(int key);
    square as tall as the text. In text fields the caret steps over it as one. 0 switches it off. */
 typedef int (*lg_picture_fn)(void *user, const char *text, const char *end, void **texture);
 LGDEF void lg_text_pictures(lg_picture_fn fn, void *user);
+/* Box drawing (U+2500), block elements (U+2580) and braille (U+2800) as shapes filling the
+   given cell, for a grid such as a terminal's. 0 when cp is none of them. Text already draws
+   them this way when its fonts lack them. */
+LGDEF int lg_draw_box_char(unsigned int cp, float x, float y, float w, float h, unsigned int rgba);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
 LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its

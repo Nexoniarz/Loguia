@@ -325,6 +325,88 @@ static void lg__outline_round(lg__rect r, float t, unsigned int col, float rad, 
 static void lg__fillr(lg__rect r, unsigned int col) { lg__fill_round(r, col, lg__c.style.rounding, 15); }
 static void lg__outliner(lg__rect r, float t, unsigned int col) { lg__outline_round(r, t, col, lg__c.style.rounding, 15); }
 
+/* Lines, blocks and braille, drawn as shapes: most fonts lack them, and shapes join from cell
+   to cell without gaps. Each box character: how thick it goes up, right, down and left, two
+   bits each (1 light, 2 heavy, 3 double). */
+static const unsigned char lg__box_arms[128] = {
+    0x44, 0x88, 0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x14, 0x18, 0x24, 0x28,
+    0x50, 0x90, 0x60, 0xa0, 0x05, 0x09, 0x06, 0x0a, 0x41, 0x81, 0x42, 0x82, 0x15, 0x19, 0x16, 0x25,
+    0x26, 0x1a, 0x29, 0x2a, 0x51, 0x91, 0x52, 0x61, 0x62, 0x92, 0xa1, 0xa2, 0x54, 0x94, 0x58, 0x98,
+    0x64, 0xa4, 0x68, 0xa8, 0x45, 0x85, 0x49, 0x89, 0x46, 0x86, 0x4a, 0x8a, 0x55, 0x95, 0x59, 0x99,
+    0x56, 0x65, 0x66, 0x96, 0x5a, 0xa5, 0x69, 0x9a, 0xa9, 0xa6, 0x6a, 0xaa, 0x44, 0x88, 0x11, 0x22,
+    0xcc, 0x33, 0x1c, 0x34, 0x3c, 0xd0, 0x70, 0xf0, 0x0d, 0x07, 0x0f, 0xc1, 0x43, 0xc3, 0x1d, 0x37,
+    0x3f, 0xd1, 0x73, 0xf3, 0xdc, 0x74, 0xfc, 0xcd, 0x47, 0xcf, 0xdd, 0x77, 0xff, 0x14, 0x50, 0x41,
+    0x05, 0x00, 0x00, 0x00, 0x40, 0x01, 0x04, 0x10, 0x80, 0x02, 0x08, 0x20, 0x48, 0x21, 0x84, 0x12
+};
+static int lg__is_shape(unsigned int cp) { return (cp >= 0x2500 && cp <= 0x259F) || (cp >= 0x2800 && cp <= 0x28FF); }
+/* a filled part between whole screen pixels, so that neighbours meet exactly */
+static void lg__shape_fill(float x0, float y0, float x1, float y1, unsigned int col) {
+    float ps = lg__c.pixel_scale;
+    x0 = lg__floor(x0 * ps + 0.5f) / ps; x1 = lg__floor(x1 * ps + 0.5f) / ps;
+    y0 = lg__floor(y0 * ps + 0.5f) / ps; y1 = lg__floor(y1 * ps + 0.5f) / ps;
+    if (x1 > x0 && y1 > y0) lg__fill(lg__r(x0, y0, x1 - x0, y1 - y0), col);
+}
+LGDEF int lg_draw_box_char(unsigned int cp, float x, float y, float w, float h, unsigned int col) {
+    float ps = lg__c.pixel_scale, cx, cy, t, g;
+    int i;
+    if (!lg__is_shape(cp)) return 0;
+    t = lg__max(1, lg__floor(w * ps / 8 + 0.5f)) / ps;                     /* a light line */
+    cx = lg__floor((x + (w - t) / 2) * ps + 0.5f) / ps;                    /* its left edge in the middle */
+    cy = lg__floor((y + (h - t) / 2) * ps + 0.5f) / ps;
+    g = lg__max(t, lg__floor(w * ps / 5 + 0.5f) / ps);                      /* from the middle to each of a double */
+    if (cp >= 0x2800) {
+        float d = lg__max(1 / ps, w / 5);
+        for (i = 0; i < 8; i++) {
+            int side = i == 7 || (i >= 3 && i < 6), row = i >= 6 ? 3 : i % 3;
+            float px = x + w * (side ? 0.7f : 0.3f) - d / 2, py = y + h * (0.2f + 0.2f * (float)row) - d / 2;
+            if ((cp - 0x2800) >> i & 1) lg__shape_fill(px, py, px + d, py + d, col);
+        }
+    } else if (cp >= 0x2580) {
+        static const unsigned char quads[10] = { 4, 8, 1, 13, 9, 7, 11, 2, 6, 14 };      /* 1 up left, 2 up right, 4 low left, 8 low right */
+        if (cp == 0x2580) lg__shape_fill(x, y, x + w, y + h / 2, col);
+        else if (cp <= 0x2588) lg__shape_fill(x, y + h - h * (float)(cp - 0x2580) / 8, x + w, y + h, col);
+        else if (cp <= 0x258F) lg__shape_fill(x, y, x + w * (float)(0x2590 - cp) / 8, y + h, col);
+        else if (cp == 0x2590) lg__shape_fill(x + w / 2, y, x + w, y + h, col);
+        else if (cp <= 0x2593) lg__shape_fill(x, y, x + w, y + h, (col & 0xFFFFFF00u) | (col & 255) * (cp - 0x2590) / 4);
+        else if (cp == 0x2594) lg__shape_fill(x, y, x + w, y + h / 8, col);
+        else if (cp == 0x2595) lg__shape_fill(x + w - w / 8, y, x + w, y + h, col);
+        else {
+            int q = quads[cp - 0x2596];
+            for (i = 0; i < 4; i++)
+                if (q >> i & 1) lg__shape_fill(x + (i & 1) * w / 2, y + (i / 2) * h / 2, x + (i & 1) * w / 2 + w / 2, y + (i / 2) * h / 2 + h / 2, col);
+        }
+    } else if (cp >= 0x2571 && cp <= 0x2573) {
+        if (cp != 0x2572) lg_draw_line(x, y + h, x + w, y, t, col);
+        if (cp != 0x2571) lg_draw_line(x, y, x + w, y + h, t, col);
+    } else {
+        int arms = lg__box_arms[cp - 0x2500], a;
+        for (a = 0; a < 4; a++) {                   /* up, right, down, left */
+            int kind = arms >> (2 * a) & 3, upright = !(a & 1), away = a == 1 || a == 2, s;
+            if (!kind) continue;
+            for (s = -1; s <= 1; s += 2) {
+                float off = kind == 3 ? (float)s * g : 0, thick = kind == 2 ? 2 * t : t, from, centre;
+                /* the arms across, on this line's side of it and on the other */
+                int near_arm = upright ? (s < 0 ? 3 : 1) : (s < 0 ? 0 : 2), far_arm = near_arm ^ 2;
+                int near_kind = arms >> (2 * near_arm) & 3, far_kind = arms >> (2 * far_arm) & 3;
+                centre = upright ? cy : cx;
+                if (kind == 3 && (near_kind == 3 || far_kind == 3))
+                    from = centre + (near_kind == 3 ? 1 : -1) * (away ? g : -g);   /* inner or outer corner */
+                else if (near_kind == 3 || far_kind == 3) from = centre + (away ? -g : g);
+                else from = centre;
+                {
+                    float line = (upright ? cx : cy) + off - (kind == 2 ? t / 2 : 0);
+                    float edge = away ? (upright ? y + h : x + w) : (upright ? y : x);
+                    float a0 = away ? from : edge, a1 = away ? edge : from + (kind == 2 ? 2 * t : t);
+                    if (upright) lg__shape_fill(line, a0, line + thick, a1, col);
+                    else lg__shape_fill(a0, line, a1, line + thick, col);
+                }
+                if (kind != 3) break;
+            }
+        }
+    }
+    return 1;
+}
+
 static void lg__glyph_quad(const lg_glyph *g, float x, float y, unsigned int col) {
     float sc = lg__fs(), fw = (float)lg__c.font.width, fh = (float)lg__c.font.height;
     int made = 0, pass;
@@ -362,7 +444,8 @@ static void lg__text(float x, float y, const char *s, const char *end, unsigned 
         if (lg__c.mask_cp) cp = lg__c.mask_cp;
         g = lg__glyph(cp);
         if (!g) continue;
-        if (cp != '\t' && x + g->adv * sc > cl.x) lg__glyph_quad(g, x, y, col);
+        if (g == &lg__shape_glyph) lg_draw_box_char(cp, x, y, g->adv * sc, lg__line_h(), col);
+        else if (cp != '\t' && x + g->adv * sc > cl.x) lg__glyph_quad(g, x, y, col);
         x += lg__adv(g, cp) * sc;
     }
 }
