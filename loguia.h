@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.10.1"
+#define LOGUIA_VERSION "0.10.2"
 
 /* ---------------------------------------------------------------- style */
 
@@ -3691,11 +3691,40 @@ LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float ra
     for (i = 0; i < n; i++) cols[i] = lg_mix(top, bottom, h > 0 ? lg__clamp((p[2 * i + 1] - y) / h, 0, 1) : 0);
     lg__poly_fill_ex(p, n, cols, 0, aa, aa);
 }
+/* A wide shadow is a glow: the few points of a small corner would show as streaks, and a straight
+   fade as a hard centre. So it gets evenly turned points and rings that fall off smoothly. */
+static void lg__glow(lg__rect r, float rad, float size, unsigned int rgba) {
+    enum { SIDE = 24, N = 4 * (SIDE + 1), RINGS = 6 };
+    float wu = lg__wu(), wv = lg__wv();
+    unsigned int *idx, base, alpha = rgba & 255;
+    lg_vertex *v;
+    int i, k;
+    if (!alpha) return;
+    v = lg__prim(N * (RINGS + 1), (N - 2) * 3 + N * RINGS * 6, 0, &idx, &base);
+    for (k = 0; k <= RINGS; k++) {
+        float t = (float)k / RINGS, out = rad + size * t;
+        unsigned int col = (rgba & 0xFFFFFF00u) | (unsigned int)((float)alpha * (1 - t) * (1 - t * t) + 0.5f);
+        for (i = 0; i < N; i++) {           /* clockwise from the top left corner */
+            int corner = i / (SIDE + 1);
+            float a = LG__PI * (1 + 0.5f * (float)corner + 0.5f * (float)(i % (SIDE + 1)) / SIDE);
+            float cx = (corner == 0 || corner == 3) ? r.x + rad : r.x + r.w - rad;
+            float cy = corner < 2 ? r.y + rad : r.y + r.h - rad;
+            lg__vert(v + k * N + i, cx + lg__cos(a) * out, cy + lg__sin(a) * out, wu, wv, col);
+        }
+    }
+    for (i = 2; i < N; i++) { *idx++ = base; *idx++ = base + (unsigned int)(i - 1); *idx++ = base + (unsigned int)i; }
+    for (k = 0; k < RINGS; k++)
+        for (i = 0; i < N; i++) {
+            unsigned int a = base + (unsigned int)(k * N + i), b = base + (unsigned int)(k * N + (i + 1) % N);
+            *idx++ = a; *idx++ = a + N; *idx++ = b + N; *idx++ = a; *idx++ = b + N; *idx++ = b;
+        }
+}
 LGDEF void lg_draw_shadow(float x, float y, float w, float h, float rad, float size, unsigned int rgba) {
     float p[2 * LG__PATH_MAX];
     lg__rect r = lg__r(x, y, w, h);
     if (size <= 0 || lg__offscreen(lg__r(x - size, y - size, w + 2 * size, h + 2 * size))) return;
     rad = lg__min(rad, lg__min(w, h) / 2);
+    if (size > 48) { lg__glow(r, rad, size, rgba); return; }
     lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
 }
 /* ---- the material: how raised parts and fields are drawn (see lg_material) */
