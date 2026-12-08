@@ -361,6 +361,8 @@ The native window module opens one platform window. Its frame calls handle event
 | `void lg_window_end_frame(unsigned int background_rgba)` | Ends the frame, draws over the specified background colour and presents it. |
 | `void *lg_window_texture(void *texture, const unsigned char *rgba, int w, int h)` | Makes (from `NULL`) or replaces a texture from RGBA pixels, for `lg_image` and `lg_draw_image` in this window with either renderer. The pixels are copied. |
 | `void lg_window_texture_free(void *texture)` | Frees it, once no frame that drew it is still being built. |
+| `int lg_typed(unsigned int *out, int max)` | This frame's characters, control ones too, for a widget of your own such as a terminal. |
+| `const char *lg_clipboard_text(void)` | What there is to paste. |
 | `void lg_window_close(void)` | Releases the native window and its Loguia state. |
 | `void lg_glfw_init(struct GLFWwindow *window)` | Attaches a GLFW window to the selected Loguia context and installs input callbacks. |
 | `void lg_glfw_begin_frame(void)` | Begins a frame using the attached GLFW window's size, scale and timing. Use the usual `lg_end_frame`, draw and present afterward. |

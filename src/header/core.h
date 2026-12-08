@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.16.0"
+#define LOGUIA_VERSION "0.17.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -241,6 +241,11 @@ LGDEF void lg_input_mouse_button(int button, int down);     /* 0 left, 1 right, 
 LGDEF void lg_input_scroll(float dx, float dy);
 LGDEF void lg_input_key(int key, int down);                 /* call again for key repeats */
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
+/* For a widget of your own that takes the keyboard, such as a terminal: the characters of
+   this frame as the system gave them, control characters (Enter is 13, Ctrl+C is 3) too.
+   Returns how many were written to out. lg_clipboard_text is what there is to paste. */
+LGDEF int lg_typed(unsigned int *out, int max);
+LGDEF const char *lg_clipboard_text(void);
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
 /* Text that can be selected with the pointer and copied (Ctrl+C or the right-click menu), over
    any number of lines. Draw the lines in reading order between begin and end. join: how a line

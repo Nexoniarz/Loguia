@@ -91,6 +91,8 @@ typedef struct {
     unsigned char key_ctrl[LG_KEY_COUNT], key_shift[LG_KEY_COUNT];     /* Ctrl / Shift was held at the moment the key went down */
     unsigned int chars[32];
     int nchars;
+    unsigned int typed[64];             /* every character of the frame, control ones too */
+    int ntyped;
     const char *(*clip_get)(void *);
     void (*clip_set)(void *, const char *);
     void *clip_user;

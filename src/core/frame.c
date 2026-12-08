@@ -81,7 +81,17 @@ LGDEF void lg_input_key(int key, int down) {
     if (down && lg__c.key_down[LG_KEY_CTRL]) lg__c.key_ctrl[key] = 1;
     if (down && lg__c.key_down[LG_KEY_SHIFT]) lg__c.key_shift[key] = 1;
 }
+LGDEF int lg_typed(unsigned int *out, int max) {
+    int i, n = lg__c.ntyped < max ? lg__c.ntyped : max;
+    for (i = 0; out && i < n; i++) out[i] = lg__c.typed[i];
+    return n < 0 ? 0 : n;
+}
+LGDEF const char *lg_clipboard_text(void) {
+    const char *text = lg__c.clip_get ? lg__c.clip_get(lg__c.clip_user) : 0;
+    return text ? text : "";
+}
 LGDEF void lg_input_char(unsigned int cp) {
+    if (cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp < 0xE000) && lg__c.ntyped < 64) lg__c.typed[lg__c.ntyped++] = cp;
     if (cp < 32 || cp == 127 || (cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) return;   /* not a character to type */
     if (lg__c.nchars < 32) lg__c.chars[lg__c.nchars++] = cp;
 }
@@ -222,6 +232,7 @@ LGDEF void lg_end_frame(void) {
     c->wheel = 0;
     c->pmx = c->mx; c->pmy = c->my;
     c->nchars = 0;
+    c->ntyped = 0;
     memset(c->mpressed, 0, sizeof c->mpressed);
     memset(c->mreleased, 0, sizeof c->mreleased);
     memset(c->key_pressed, 0, sizeof c->key_pressed);
