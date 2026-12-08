@@ -1285,7 +1285,7 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
         int i;
         widths[1] = 80; widths[2] = 130; widths[0] = main_w - 12 - widths[1] - widths[2];
         for (i = 0; i < 3; i++) {
-            char label[32], id[16];
+            char label[32], id[24];
             snprintf(label, sizeof label, "%s%s", heads[i], f->sort == i ? (f->reverse ? "  v" : "  ^") : "");
             snprintf(id, sizeof id, "##sort%d", i);
             if (lg_interact(id, hx, cy, widths[i], 24)) {

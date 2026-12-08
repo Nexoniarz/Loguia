@@ -722,10 +722,26 @@ static int lg__x_begin_frame(void) {
     lg__x.last = now;
     return 1;
 }
+/* the pointer from the desktop's cursor theme, through libXcursor when it is there; the old
+   shapes built into X otherwise */
+static Cursor lg__x_themed(const char *name, unsigned int fallback) {
+    static void *lib;
+    static Cursor (*load)(Display *, const char *);
+    static int looked;
+    Cursor c = 0;
+    if (!looked) {
+        looked = 1;
+        lib = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) lib = dlopen("libXcursor.so", RTLD_NOW | RTLD_LOCAL);
+        if (lib) *(void **)&load = dlsym(lib, "XcursorLibraryLoadCursor");
+    }
+    if (load) c = load(lg__x.dpy, name);
+    return c ? c : XCreateFontCursor(lg__x.dpy, fallback);
+}
 static void lg__x_pointer(void) {
     int shape = lg_mouse_cursor();
     if (shape < 0 || shape > LG_CURSOR_HAND || shape == lg__x.cursor) return;
-    if (shape && !lg__x.cursors[shape]) lg__x.cursors[shape] = XCreateFontCursor(lg__x.dpy, shape == LG_CURSOR_TEXT ? XC_xterm : XC_hand2);
+    if (shape && !lg__x.cursors[shape]) lg__x.cursors[shape] = shape == LG_CURSOR_TEXT ? lg__x_themed("text", XC_xterm) : lg__x_themed("pointer", XC_hand2);
     if (shape) XDefineCursor(lg__x.dpy, lg__x.win, lg__x.cursors[shape]);
     else XUndefineCursor(lg__x.dpy, lg__x.win);
     lg__x.cursor = shape;
