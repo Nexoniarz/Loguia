@@ -775,6 +775,27 @@ static void v081(void) {
     CHECK(!lg_key_pressed(LG_KEY_ESCAPE));
 }
 
+/* 0.9.0: a window the user cannot move or resize follows the rectangle given each frame */
+static float v090_x = 100;
+static float v090_at, v090_w;
+static void v090_ui(void) {
+    float x, w;
+    lg_begin_frame(W, H, 1.0f / 60);
+    lg_begin("pinned", v090_x, 20, v090_x + 100, 80, LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE);
+    lg_button("here");
+    lg_item_rect(&x, 0, &w, 0);
+    v090_at = x; v090_w = lg_available_width();
+    lg_end();
+    lg_end_frame();
+}
+static void v090(void) {
+    float before, width;
+    v090_ui(); v090_ui();
+    before = v090_at; width = v090_w;
+    v090_x = 160; v090_ui(); v090_ui();
+    CHECK(v090_at == before + 60 && v090_w == width + 60);
+}
+
 /* style packs: the same few parts in each look, with a menu open */
 static char sty_text[64] = "Some text";
 static int sty_check = 1, sty_pick = 1;
@@ -2671,6 +2692,7 @@ int main(int argc, char **argv) {
     v05(dir);
     v06(dir);
     v081();
+    v090();
     accessibility(dir);
     drag_and_drop(dir);
     styles(dir);

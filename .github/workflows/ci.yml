@@ -32,6 +32,7 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -O2 -DLOGUIA_WAYLAND demo_window.c -o demo_wl -lwayland-client -lxkbcommon -lX11
           c++ -x c++ -Wall -Wextra -O1 -DLOGUIA_RETAINED demo_window.c -o demo_cpp -lX11
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_css.c -o demo_css -lX11
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 -DLOGUIA_GL3 demo_window.c -o demo_gl -lX11 -ldl
           cc -std=c99 -Wall -Wextra -O1 demo_glfw.c -o demo_glfw -lglfw -lGL
   windows:
     runs-on: windows-latest
@@ -39,7 +40,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ilammy/msvc-dev-cmd@v1
       - name: build with MSVC
-        run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib
+        run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib && cl /nologo /W3 /O2 /DLOGUIA_GL3 demo_window.c /Fe:demo_gl.exe user32.lib gdi32.lib imm32.lib
       - name: Windows accessibility tests
         run: cd examples && cl /nologo /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
       - name: Direct3D 11 pixel checks with WARP

@@ -4,6 +4,9 @@
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <locale.h>
+#ifdef LOGUIA_GL3
+#include <dlfcn.h>
+#endif
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -22,6 +25,9 @@ static struct {
     int bgr;
     int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
+#ifdef LOGUIA_GL3
+    void *gl_lib, *gl_context;
+#endif
     struct {                        /* drag and drop, XDND (version 5) */
         Atom aware, enter, position, status, leave, drop, finished, selection, type_list, copy, move, got;
         /* a drag from another program over us */
@@ -484,6 +490,76 @@ static const char *lg__x_get_clip(void *user) {
     }
     return "";
 }
+#ifdef LOGUIA_GL3
+/* GLX is loaded while running: no GL headers or libraries are needed to build, and a system
+   without them still gets a window. */
+static struct {
+    void **(*choose)(Display *, int, const int *, int *);
+    XVisualInfo *(*visual)(Display *, void *);
+    int (*current)(Display *, unsigned long, void *);
+    void (*swap)(Display *, unsigned long);
+    void (*destroy)(Display *, void *);
+    lg_gl3_proc (*address)(const unsigned char *);
+    void *config;
+} lg__glx;
+
+static lg_gl3_proc lg__x_gl_load(const char *name) {
+    lg_gl3_proc f = lg__glx.address((const unsigned char *)name);
+    return f ? f : lg__wgpu_proc(dlsym(lg__x.gl_lib, name));
+}
+static int lg__x_gl_sym(void *to, const char *name) {
+    void *p = dlsym(lg__x.gl_lib, name);
+    memcpy(to, &p, sizeof p);
+    return p != 0;
+}
+/* before the window exists: the picture format it has to be made with, or NULL */
+static XVisualInfo *lg__x_gl_choose(Display *d, int screen) {
+    static const int want[] = { 0x8012 /* X renderable */, 1, 0x8010 /* drawable */, 1 /* window */, 0x8011 /* render */, 1 /* RGBA */,
+                                8, 8, 9, 8, 10, 8, 5 /* double buffer */, 1, 0 };
+    XVisualInfo *found = 0;
+    void **configs;
+    int n = 0, i;
+    if (lg__wgpu_wanted() < 0) return 0;
+    lg__x.gl_lib = dlopen("libGL.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lg__x.gl_lib) lg__x.gl_lib = dlopen("libGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lg__x.gl_lib) return 0;
+    if (!lg__x_gl_sym(&lg__glx.choose, "glXChooseFBConfig") || !lg__x_gl_sym(&lg__glx.visual, "glXGetVisualFromFBConfig") ||
+        !lg__x_gl_sym(&lg__glx.current, "glXMakeCurrent") || !lg__x_gl_sym(&lg__glx.swap, "glXSwapBuffers") ||
+        !lg__x_gl_sym(&lg__glx.destroy, "glXDestroyContext") || !lg__x_gl_sym(&lg__glx.address, "glXGetProcAddressARB")) return 0;
+    configs = lg__glx.choose(d, screen, want, &n);
+    for (i = 0; configs && i < n && !found; i++) {      /* 24 bits: a see-through format would show the desktop */
+        XVisualInfo *v = lg__glx.visual(d, configs[i]);
+        if (v && v->depth == DefaultDepth(d, screen) && v->red_mask == DefaultVisual(d, screen)->red_mask) { found = v; lg__glx.config = configs[i]; }
+        else if (v) XFree(v);
+    }
+    if (configs) XFree(configs);
+    return found;
+}
+static void lg__x_gl_stop(void) {
+    if (lg__x.gl_context) {
+        if (lg__wgpu.renderer) lg_gl3_destroy(lg__wgpu.renderer);
+        lg__glx.current(lg__x.dpy, 0, 0);
+        lg__glx.destroy(lg__x.dpy, lg__x.gl_context);
+        lg__x.gl_context = 0;
+    }
+    memset(&lg__wgpu, 0, sizeof lg__wgpu);
+}
+static void lg__x_gl_start(void) {
+    static const int version[] = { 0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0 };
+    void *(*create)(Display *, void *, void *, int, const int *);
+    void (*interval)(Display *, unsigned long, int);
+    lg_gl3_proc f = lg__glx.address((const unsigned char *)"glXCreateContextAttribsARB");
+    memcpy(&create, &f, sizeof f);
+    if (!create) return;
+    lg__x.gl_context = create(lg__x.dpy, lg__glx.config, 0, 1, version);
+    XSync(lg__x.dpy, False);                /* a refusal arrives as an error, which is ignored */
+    if (!lg__x.gl_context) return;
+    if (!lg__glx.current(lg__x.dpy, lg__x.win, lg__x.gl_context) || !lg__wgpu_start(lg__x_gl_load)) { lg__x_gl_stop(); return; }
+    f = lg__glx.address((const unsigned char *)"glXSwapIntervalEXT");
+    memcpy(&interval, &f, sizeof f);
+    if (interval) interval(lg__x.dpy, lg__x.win, 1);
+}
+#endif
 static int lg__x_open(const char *title, int width, int height) {
     Display *d;
     Visual *vis;
@@ -508,6 +584,21 @@ static int lg__x_open(const char *title, int width, int height) {
         for (; *dpi >= '0' && *dpi <= '9'; dpi++) v = v * 10 + (float)(*dpi - '0');
         if (v >= 96 && v <= 960) lg__w.scale = v / 96;
     }
+#ifdef LOGUIA_GL3
+    {
+        XVisualInfo *gl = lg__x_gl_choose(d, screen);
+        if (gl) {
+            XSetWindowAttributes a;
+            memset(&a, 0, sizeof a);
+            a.colormap = XCreateColormap(d, RootWindow(d, screen), gl->visual, AllocNone);
+            lg__x.win = XCreateWindow(d, RootWindow(d, screen), 0, 0, (unsigned int)((float)width * lg__w.scale),
+                                      (unsigned int)((float)height * lg__w.scale), 0, gl->depth, InputOutput, gl->visual,
+                                      CWColormap | CWBorderPixel, &a);
+            XFree(gl);
+        }
+    }
+    if (!lg__x.win)
+#endif
     lg__x.win = XCreateSimpleWindow(d, RootWindow(d, screen), 0, 0, (unsigned int)((float)width * lg__w.scale),
                                     (unsigned int)((float)height * lg__w.scale), 0, 0, 0);
     XSelectInput(d, lg__x.win, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
@@ -573,6 +664,9 @@ static int lg__x_open(const char *title, int width, int height) {
     lg_set_clipboard(lg__x_get_clip, lg__x_set_clip, 0);
     lg__x_resize((int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
     XMapWindow(d, lg__x.win);
+#ifdef LOGUIA_GL3
+    if (lg__glx.config) lg__x_gl_start();
+#endif
     clock_gettime(CLOCK_MONOTONIC, &lg__x.last);
     lg__w.open = 1;
 #ifdef LOGUIA_ATSPI
@@ -616,6 +710,16 @@ static int lg__x_begin_frame(void) {
     return 1;
 }
 static void lg__x_end_frame(unsigned int background_rgba) {
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        lg__wgpu_draw(background_rgba);
+        lg__x_dnd_answer();
+        lg__glx.swap(lg__x.dpy, lg__x.win);
+        lg__x_ime();
+        XFlush(lg__x.dpy);
+        return;
+    }
+#endif
     lg__w_draw(background_rgba, lg__x.bgr);
     lg__x_dnd_answer();
     XPutImage(lg__x.dpy, lg__x.win, lg__x.gc, lg__x.img, 0, 0, 0, 0, (unsigned int)lg__w.w, (unsigned int)lg__w.h);
@@ -624,6 +728,10 @@ static void lg__x_end_frame(unsigned int background_rgba) {
 }
 static void lg__x_close(void) {
     if (lg__x.dpy) {
+#ifdef LOGUIA_GL3
+        lg__x_gl_stop();
+        memset(&lg__glx, 0, sizeof lg__glx);
+#endif
         if (lg__x.img) { lg__x.img->data = 0; XDestroyImage(lg__x.img); }
         if (lg__x.ic) XDestroyIC(lg__x.ic);
         if (lg__x.im) XCloseIM(lg__x.im);

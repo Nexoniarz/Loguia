@@ -166,6 +166,8 @@ Define `LOGUIA_SOFTWARE`. After `lg_end_frame()`, call `lg_soft_render(pixels, w
 
 Use `LOGUIA_GL3` with an OpenGL 3.3 core or OpenGL ES 3.0 context. Give `lg_gl3_create` your window library's function loader, such as `glfwGetProcAddress`. Pass 0 for desktop OpenGL or 1 for OpenGL ES. After `lg_end_frame()`, call `lg_gl3_render(renderer, width, height)` to draw into the bound framebuffer. Call `lg_gl3_destroy(renderer)` while the same GL context is current.
 
+The built-in window can use it too: define `LOGUIA_GL3` together with `LOGUIA_WINDOW`, and the X11 and Windows windows draw with OpenGL 3.3, falling back to software without a suitable driver (`lg_window_renderer()` says which; `LOGUIA_RENDERER=software` forces it). On macOS and Wayland the window still draws in software. With glibc older than 2.34, link `-ldl`.
+
 For an OpenGL 1.1 compatibility context, define `LOGUIA_GL` and use `lg_gl_render(width, height)` and `lg_gl_shutdown()`. With either module, include `<stdint.h>` and pass a texture name cast as `(void *)(uintptr_t)texture` to draw an image. The [GLFW demo](examples/demo_glfw.c) uses the compatibility module, and the [OpenGL test](examples/gl3_test.c) draws with both core OpenGL and OpenGL ES.
 
 ### Drawing with Vulkan

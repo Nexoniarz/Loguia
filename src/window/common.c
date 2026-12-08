@@ -14,14 +14,17 @@ static void lg__w_size(int w, int h) {
     lg__w.px = (unsigned char *)LOGUIA_REALLOC(lg__w.px, (size_t)lg__w.w * (size_t)lg__w.h * 4);
     lg__w.idle = 3;
 }
-/* ends the frame and draws it; bgr: the system wants blue first */
-static void lg__w_draw(unsigned int bg, int bgr) {
-    unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
+static void lg__w_finish(void) {
     lg_end_frame();
 #ifdef LOGUIA_ATSPI
     lg_atspi_frame();           /* what changed, for screen readers */
 #endif
     if (lg_wants_frame() && lg__w.idle < 1) lg__w.idle = 1;     /* a popup opened from code shows at once */
+}
+/* ends the frame and draws it; bgr: the system wants blue first */
+static void lg__w_draw(unsigned int bg, int bgr) {
+    unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
+    lg__w_finish();
     for (; p < end; p += 4) { p[0] = (unsigned char)(bg >> 24); p[1] = (unsigned char)(bg >> 16); p[2] = (unsigned char)(bg >> 8); p[3] = 255; }
     lg_soft_render(lg__w.px, lg__w.w, lg__w.h);
     if (bgr) for (p = lg__w.px; p < end; p += 4) { t = p[0]; p[0] = p[2]; p[2] = t; }
@@ -30,6 +33,65 @@ static void lg__w_begin(float dt) {
     if (lg__w.idle > 0) lg__w.idle--;
     lg_set_pixel_scale(lg__w.scale);
     lg_begin_frame((float)lg__w.w / lg__w.scale, (float)lg__w.h / lg__w.scale, dt);
+}
+#ifdef LOGUIA_GL3
+/* the parts of an OpenGL window that are the same on every system */
+#ifdef _WIN32
+#define LG__WGPU_CALL __stdcall
+#else
+#define LG__WGPU_CALL
+#endif
+static struct {
+    lg_gl3 *renderer;
+    void (LG__WGPU_CALL *viewport)(int, int, int, int);
+    void (LG__WGPU_CALL *clear_color)(float, float, float, float);
+    void (LG__WGPU_CALL *clear)(unsigned int);
+    void (LG__WGPU_CALL *disable)(unsigned int);
+} lg__wgpu;
+
+static int lg__wgpu_wanted(void) {          /* -1: no, 1: yes even on a software driver, 0: if the driver is real */
+    const char *v = getenv("LOGUIA_RENDERER");
+    if (v && !strcmp(v, "software")) return -1;
+    return v && !strcmp(v, "opengl");
+}
+/* a function pointer from an address, without a cast that strict compilers refuse */
+static lg_gl3_proc lg__wgpu_proc(void *address) {
+    lg_gl3_proc f;
+    memcpy(&f, &address, sizeof f);
+    return f;
+}
+/* the context is current: 1 when it is worth using and the renderer is ready */
+static int lg__wgpu_start(lg_gl3_load load) {
+    const unsigned char *(LG__WGPU_CALL *get_string)(unsigned int);
+    lg_gl3_proc f;
+    const char *name;
+    f = load("glGetString"); memcpy(&get_string, &f, sizeof f);
+    f = load("glViewport"); memcpy(&lg__wgpu.viewport, &f, sizeof f);
+    f = load("glClearColor"); memcpy(&lg__wgpu.clear_color, &f, sizeof f);
+    f = load("glClear"); memcpy(&lg__wgpu.clear, &f, sizeof f);
+    f = load("glDisable"); memcpy(&lg__wgpu.disable, &f, sizeof f);
+    if (!get_string || !lg__wgpu.viewport || !lg__wgpu.clear_color || !lg__wgpu.clear || !lg__wgpu.disable) return 0;
+    name = (const char *)get_string(0x1F01 /* renderer */);
+    /* drawing GL on the processor is slower than the software module */
+    if (lg__wgpu_wanted() == 0 && name && (strstr(name, "llvmpipe") || strstr(name, "softpipe") ||
+        strstr(name, "Software Rasterizer") || strstr(name, "GDI Generic"))) return 0;
+    lg__wgpu.renderer = lg_gl3_create(load, 0);
+    return lg__wgpu.renderer != 0;
+}
+static void lg__wgpu_draw(unsigned int bg) {
+    lg__w_finish();
+    lg__wgpu.viewport(0, 0, lg__w.w, lg__w.h);
+    lg__wgpu.disable(0x0C11 /* scissor test */);
+    lg__wgpu.clear_color((float)(bg >> 24) / 255, (float)((bg >> 16) & 255) / 255, (float)((bg >> 8) & 255) / 255, 1);
+    lg__wgpu.clear(0x4000 /* colour buffer */);
+    lg_gl3_render(lg__wgpu.renderer, lg__w.w, lg__w.h);
+}
+#endif
+LGDEF const char *lg_window_renderer(void) {
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) return "opengl";
+#endif
+    return "software";
 }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }

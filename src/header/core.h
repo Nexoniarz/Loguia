@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.2"
+#define LOGUIA_VERSION "0.9.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -242,7 +242,7 @@ LGDEF void lg_set_keyboard_nav(int on);     /* Tab / arrows / Enter between widg
 
 enum {
     LG_WINDOW_NO_TITLE      = 1,
-    LG_WINDOW_NO_MOVE       = 2,
+    LG_WINDOW_NO_MOVE       = 2,     /* with NO_RESIZE as well, x, y, w, h apply on every frame */
     LG_WINDOW_NO_RESIZE     = 4,
     LG_WINDOW_NO_SCROLL     = 8,
     LG_WINDOW_NO_BACKGROUND = 16,

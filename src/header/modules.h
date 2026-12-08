@@ -76,6 +76,11 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h);
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_WINDOW)
 LGDEF void lg_window_fixed_size(int fixed);                    /* before lg_window_open: 1 = the user cannot resize it */
 LGDEF int lg_window_open(const char *title, int width, int height);
+/* With LOGUIA_GL3 also defined, the X11 and Windows windows draw with OpenGL 3.3 and fall back
+   to software when there is no such driver, or only a software one. The environment variable
+   LOGUIA_RENDERER set to "software" or "opengl" overrides the choice. This says what is in use:
+   "opengl" or "software". */
+LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);

@@ -121,7 +121,11 @@ static int lg__begin_window(unsigned int id, const char *title, float x, float y
     c->nids = c->nclips = 0;
     b = lg__get_box(id ? id : lg__id(title), &is_new);
     if (is_new) b->z = ++c->top_z;
-    if (!b->placed) { b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h; }
+    /* a window the user can neither move nor resize is wherever the program says now: a dialog
+       kept in the middle of the screen follows the screen when that changes size */
+    if (!b->placed || (flags & (LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE)) == (LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE)) {
+        b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h;
+    }
     b->is_window = 1;
     b->is_popup = 0;
     b->parent = 0;

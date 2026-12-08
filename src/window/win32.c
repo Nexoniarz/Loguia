@@ -582,6 +582,68 @@ static void lg__w32_set_clip(void *user, const char *text) {
         CloseClipboard();
     } else GlobalFree(h);
 }
+#ifdef LOGUIA_GL3
+/* WGL is loaded while running, so opengl32.lib is not needed */
+static struct {
+    HMODULE lib;
+    HDC dc;
+    HGLRC context;
+    HGLRC (WINAPI *create)(HDC);
+    BOOL (WINAPI *current)(HDC, HGLRC);
+    BOOL (WINAPI *destroy)(HGLRC);
+    PROC (WINAPI *address)(LPCSTR);
+} lg__wgl;
+
+static lg_gl3_proc lg__w32_gl_load(const char *name) {
+    PROC p = lg__wgl.address(name);
+    if ((INT_PTR)p >= -1 && (INT_PTR)p <= 3) p = (PROC)GetProcAddress(lg__wgl.lib, name);     /* the old functions live in the DLL */
+    return (lg_gl3_proc)p;
+}
+static void lg__w32_gl_stop(void) {
+    if (lg__wgl.context) {
+        if (lg__wgpu.renderer) lg_gl3_destroy(lg__wgpu.renderer);
+        lg__wgl.current(0, 0);
+        lg__wgl.destroy(lg__wgl.context);
+    }
+    if (lg__wgl.dc) ReleaseDC(lg__w32.hwnd, lg__wgl.dc);
+    if (lg__wgl.lib) FreeLibrary(lg__wgl.lib);
+    memset(&lg__wgl, 0, sizeof lg__wgl);
+    memset(&lg__wgpu, 0, sizeof lg__wgpu);
+}
+static void lg__w32_gl_start(void) {
+    static const int version[] = { 0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0 };
+    HGLRC (WINAPI *create)(HDC, HGLRC, const int *);
+    BOOL (WINAPI *interval)(int);
+    PIXELFORMATDESCRIPTOR pf;
+    HGLRC old;
+    int format;
+    if (lg__wgpu_wanted() < 0) return;
+    lg__wgl.lib = LoadLibraryW(L"opengl32.dll");
+    if (!lg__wgl.lib) return;
+    lg__wgl.create = (HGLRC (WINAPI *)(HDC))GetProcAddress(lg__wgl.lib, "wglCreateContext");
+    lg__wgl.current = (BOOL (WINAPI *)(HDC, HGLRC))GetProcAddress(lg__wgl.lib, "wglMakeCurrent");
+    lg__wgl.destroy = (BOOL (WINAPI *)(HGLRC))GetProcAddress(lg__wgl.lib, "wglDeleteContext");
+    lg__wgl.address = (PROC (WINAPI *)(LPCSTR))GetProcAddress(lg__wgl.lib, "wglGetProcAddress");
+    if (!lg__wgl.create || !lg__wgl.current || !lg__wgl.destroy || !lg__wgl.address) { lg__w32_gl_stop(); return; }
+    lg__wgl.dc = GetDC(lg__w32.hwnd);
+    memset(&pf, 0, sizeof pf);
+    pf.nSize = sizeof pf; pf.nVersion = 1;
+    pf.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pf.iPixelType = PFD_TYPE_RGBA; pf.cColorBits = 32;
+    format = ChoosePixelFormat(lg__wgl.dc, &pf);
+    if (!format || !SetPixelFormat(lg__wgl.dc, format, &pf)) { lg__w32_gl_stop(); return; }
+    /* an old context first: it is what gives the function that makes a 3.3 one */
+    old = lg__wgl.create(lg__wgl.dc);
+    if (!old || !lg__wgl.current(lg__wgl.dc, old)) { if (old) lg__wgl.destroy(old); lg__w32_gl_stop(); return; }
+    create = (HGLRC (WINAPI *)(HDC, HGLRC, const int *))lg__wgl.address("wglCreateContextAttribsARB");
+    lg__wgl.context = create ? create(lg__wgl.dc, 0, version) : 0;
+    lg__wgl.current(0, 0);
+    lg__wgl.destroy(old);
+    if (!lg__wgl.context || !lg__wgl.current(lg__wgl.dc, lg__wgl.context) || !lg__wgpu_start(lg__w32_gl_load)) { lg__w32_gl_stop(); return; }
+    interval = (BOOL (WINAPI *)(int))lg__wgl.address("wglSwapIntervalEXT");
+    if (interval) interval(1);
+}
+#endif
 static int lg__window_open(const char *title, int width, int height) {
     WNDCLASSW wc;
     RECT r;
@@ -595,6 +657,9 @@ static int lg__window_open(const char *title, int width, int height) {
     if (lg__w.scale < 1) lg__w.scale = 1;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = lg__w32_proc;
+#ifdef LOGUIA_GL3
+    wc.style = CS_OWNDC;                /* OpenGL keeps one drawing context for the window */
+#endif
     wc.hInstance = GetModuleHandleW(0);
     wc.hCursor = LoadCursor(0, IDC_ARROW);
     wc.lpszClassName = L"Loguia";
@@ -607,6 +672,9 @@ static int lg__window_open(const char *title, int width, int height) {
     lg__w.open = 1;
     lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, style, CW_USEDEFAULT, CW_USEDEFAULT,
                                    r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
+#ifdef LOGUIA_GL3
+    if (lg__w32.hwnd) lg__w32_gl_start();
+#endif
     if (!lg__w32.hwnd) { lg__w.open = 0; lg_shutdown(); return 0; }
     lg_set_clipboard(lg__w32_get_clip, lg__w32_set_clip, 0);
     lg__w32.imm = LoadLibraryA("imm32.dll");
@@ -645,7 +713,19 @@ static int lg__window_begin_frame(void) {
 }
 static void lg__window_end_frame(unsigned int background_rgba) {
     BITMAPINFO bi;
-    HDC dc = GetDC(lg__w32.hwnd);
+    HDC dc;
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        lg__wgpu_draw(background_rgba);
+        SwapBuffers(lg__wgl.dc);
+#ifndef LOGUIA_NO_UIA
+        lg__uia_frame();
+#endif
+        lg__w32_ime();
+        return;
+    }
+#endif
+    dc = GetDC(lg__w32.hwnd);
     lg__w_draw(background_rgba, 1);
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -664,6 +744,9 @@ static void lg__window_close(void) {
     lg__uia_close();
 #endif
     lg__w32_dnd_close();
+#ifdef LOGUIA_GL3
+    lg__w32_gl_stop();
+#endif
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
 #ifndef LOGUIA_NO_UIA
     if (uia_started) lg__uia_return(lg__w32.hwnd, 0, 0, NULL);

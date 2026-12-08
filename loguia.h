@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.2"
+#define LOGUIA_VERSION "0.9.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -361,7 +361,7 @@ LGDEF void lg_set_keyboard_nav(int on);     /* Tab / arrows / Enter between widg
 
 enum {
     LG_WINDOW_NO_TITLE      = 1,
-    LG_WINDOW_NO_MOVE       = 2,
+    LG_WINDOW_NO_MOVE       = 2,     /* with NO_RESIZE as well, x, y, w, h apply on every frame */
     LG_WINDOW_NO_RESIZE     = 4,
     LG_WINDOW_NO_SCROLL     = 8,
     LG_WINDOW_NO_BACKGROUND = 16,
@@ -872,6 +872,11 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h);
 #if !defined(LOGUIA_STATIC) || defined(LOGUIA_WINDOW)
 LGDEF void lg_window_fixed_size(int fixed);                    /* before lg_window_open: 1 = the user cannot resize it */
 LGDEF int lg_window_open(const char *title, int width, int height);
+/* With LOGUIA_GL3 also defined, the X11 and Windows windows draw with OpenGL 3.3 and fall back
+   to software when there is no such driver, or only a software one. The environment variable
+   LOGUIA_RENDERER set to "software" or "opengl" overrides the choice. This says what is in use:
+   "opengl" or "software". */
+LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
@@ -5144,7 +5149,11 @@ static int lg__begin_window(unsigned int id, const char *title, float x, float y
     c->nids = c->nclips = 0;
     b = lg__get_box(id ? id : lg__id(title), &is_new);
     if (is_new) b->z = ++c->top_z;
-    if (!b->placed) { b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h; }
+    /* a window the user can neither move nor resize is wherever the program says now: a dialog
+       kept in the middle of the screen follows the screen when that changes size */
+    if (!b->placed || (flags & (LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE)) == (LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE)) {
+        b->placed = 1; b->rect = lg__r(x, y, w, h); b->fw = w; b->fh = h;
+    }
     b->is_window = 1;
     b->is_popup = 0;
     b->parent = 0;
@@ -13818,14 +13827,17 @@ static void lg__w_size(int w, int h) {
     lg__w.px = (unsigned char *)LOGUIA_REALLOC(lg__w.px, (size_t)lg__w.w * (size_t)lg__w.h * 4);
     lg__w.idle = 3;
 }
-/* ends the frame and draws it; bgr: the system wants blue first */
-static void lg__w_draw(unsigned int bg, int bgr) {
-    unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
+static void lg__w_finish(void) {
     lg_end_frame();
 #ifdef LOGUIA_ATSPI
     lg_atspi_frame();           /* what changed, for screen readers */
 #endif
     if (lg_wants_frame() && lg__w.idle < 1) lg__w.idle = 1;     /* a popup opened from code shows at once */
+}
+/* ends the frame and draws it; bgr: the system wants blue first */
+static void lg__w_draw(unsigned int bg, int bgr) {
+    unsigned char *p = lg__w.px, *end = p + (size_t)lg__w.w * (size_t)lg__w.h * 4, t;
+    lg__w_finish();
     for (; p < end; p += 4) { p[0] = (unsigned char)(bg >> 24); p[1] = (unsigned char)(bg >> 16); p[2] = (unsigned char)(bg >> 8); p[3] = 255; }
     lg_soft_render(lg__w.px, lg__w.w, lg__w.h);
     if (bgr) for (p = lg__w.px; p < end; p += 4) { t = p[0]; p[0] = p[2]; p[2] = t; }
@@ -13834,6 +13846,65 @@ static void lg__w_begin(float dt) {
     if (lg__w.idle > 0) lg__w.idle--;
     lg_set_pixel_scale(lg__w.scale);
     lg_begin_frame((float)lg__w.w / lg__w.scale, (float)lg__w.h / lg__w.scale, dt);
+}
+#ifdef LOGUIA_GL3
+/* the parts of an OpenGL window that are the same on every system */
+#ifdef _WIN32
+#define LG__WGPU_CALL __stdcall
+#else
+#define LG__WGPU_CALL
+#endif
+static struct {
+    lg_gl3 *renderer;
+    void (LG__WGPU_CALL *viewport)(int, int, int, int);
+    void (LG__WGPU_CALL *clear_color)(float, float, float, float);
+    void (LG__WGPU_CALL *clear)(unsigned int);
+    void (LG__WGPU_CALL *disable)(unsigned int);
+} lg__wgpu;
+
+static int lg__wgpu_wanted(void) {          /* -1: no, 1: yes even on a software driver, 0: if the driver is real */
+    const char *v = getenv("LOGUIA_RENDERER");
+    if (v && !strcmp(v, "software")) return -1;
+    return v && !strcmp(v, "opengl");
+}
+/* a function pointer from an address, without a cast that strict compilers refuse */
+static lg_gl3_proc lg__wgpu_proc(void *address) {
+    lg_gl3_proc f;
+    memcpy(&f, &address, sizeof f);
+    return f;
+}
+/* the context is current: 1 when it is worth using and the renderer is ready */
+static int lg__wgpu_start(lg_gl3_load load) {
+    const unsigned char *(LG__WGPU_CALL *get_string)(unsigned int);
+    lg_gl3_proc f;
+    const char *name;
+    f = load("glGetString"); memcpy(&get_string, &f, sizeof f);
+    f = load("glViewport"); memcpy(&lg__wgpu.viewport, &f, sizeof f);
+    f = load("glClearColor"); memcpy(&lg__wgpu.clear_color, &f, sizeof f);
+    f = load("glClear"); memcpy(&lg__wgpu.clear, &f, sizeof f);
+    f = load("glDisable"); memcpy(&lg__wgpu.disable, &f, sizeof f);
+    if (!get_string || !lg__wgpu.viewport || !lg__wgpu.clear_color || !lg__wgpu.clear || !lg__wgpu.disable) return 0;
+    name = (const char *)get_string(0x1F01 /* renderer */);
+    /* drawing GL on the processor is slower than the software module */
+    if (lg__wgpu_wanted() == 0 && name && (strstr(name, "llvmpipe") || strstr(name, "softpipe") ||
+        strstr(name, "Software Rasterizer") || strstr(name, "GDI Generic"))) return 0;
+    lg__wgpu.renderer = lg_gl3_create(load, 0);
+    return lg__wgpu.renderer != 0;
+}
+static void lg__wgpu_draw(unsigned int bg) {
+    lg__w_finish();
+    lg__wgpu.viewport(0, 0, lg__w.w, lg__w.h);
+    lg__wgpu.disable(0x0C11 /* scissor test */);
+    lg__wgpu.clear_color((float)(bg >> 24) / 255, (float)((bg >> 16) & 255) / 255, (float)((bg >> 8) & 255) / 255, 1);
+    lg__wgpu.clear(0x4000 /* colour buffer */);
+    lg_gl3_render(lg__wgpu.renderer, lg__w.w, lg__w.h);
+}
+#endif
+LGDEF const char *lg_window_renderer(void) {
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) return "opengl";
+#endif
+    return "software";
 }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
@@ -16371,6 +16442,68 @@ static void lg__w32_set_clip(void *user, const char *text) {
         CloseClipboard();
     } else GlobalFree(h);
 }
+#ifdef LOGUIA_GL3
+/* WGL is loaded while running, so opengl32.lib is not needed */
+static struct {
+    HMODULE lib;
+    HDC dc;
+    HGLRC context;
+    HGLRC (WINAPI *create)(HDC);
+    BOOL (WINAPI *current)(HDC, HGLRC);
+    BOOL (WINAPI *destroy)(HGLRC);
+    PROC (WINAPI *address)(LPCSTR);
+} lg__wgl;
+
+static lg_gl3_proc lg__w32_gl_load(const char *name) {
+    PROC p = lg__wgl.address(name);
+    if ((INT_PTR)p >= -1 && (INT_PTR)p <= 3) p = (PROC)GetProcAddress(lg__wgl.lib, name);     /* the old functions live in the DLL */
+    return (lg_gl3_proc)p;
+}
+static void lg__w32_gl_stop(void) {
+    if (lg__wgl.context) {
+        if (lg__wgpu.renderer) lg_gl3_destroy(lg__wgpu.renderer);
+        lg__wgl.current(0, 0);
+        lg__wgl.destroy(lg__wgl.context);
+    }
+    if (lg__wgl.dc) ReleaseDC(lg__w32.hwnd, lg__wgl.dc);
+    if (lg__wgl.lib) FreeLibrary(lg__wgl.lib);
+    memset(&lg__wgl, 0, sizeof lg__wgl);
+    memset(&lg__wgpu, 0, sizeof lg__wgpu);
+}
+static void lg__w32_gl_start(void) {
+    static const int version[] = { 0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0 };
+    HGLRC (WINAPI *create)(HDC, HGLRC, const int *);
+    BOOL (WINAPI *interval)(int);
+    PIXELFORMATDESCRIPTOR pf;
+    HGLRC old;
+    int format;
+    if (lg__wgpu_wanted() < 0) return;
+    lg__wgl.lib = LoadLibraryW(L"opengl32.dll");
+    if (!lg__wgl.lib) return;
+    lg__wgl.create = (HGLRC (WINAPI *)(HDC))GetProcAddress(lg__wgl.lib, "wglCreateContext");
+    lg__wgl.current = (BOOL (WINAPI *)(HDC, HGLRC))GetProcAddress(lg__wgl.lib, "wglMakeCurrent");
+    lg__wgl.destroy = (BOOL (WINAPI *)(HGLRC))GetProcAddress(lg__wgl.lib, "wglDeleteContext");
+    lg__wgl.address = (PROC (WINAPI *)(LPCSTR))GetProcAddress(lg__wgl.lib, "wglGetProcAddress");
+    if (!lg__wgl.create || !lg__wgl.current || !lg__wgl.destroy || !lg__wgl.address) { lg__w32_gl_stop(); return; }
+    lg__wgl.dc = GetDC(lg__w32.hwnd);
+    memset(&pf, 0, sizeof pf);
+    pf.nSize = sizeof pf; pf.nVersion = 1;
+    pf.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pf.iPixelType = PFD_TYPE_RGBA; pf.cColorBits = 32;
+    format = ChoosePixelFormat(lg__wgl.dc, &pf);
+    if (!format || !SetPixelFormat(lg__wgl.dc, format, &pf)) { lg__w32_gl_stop(); return; }
+    /* an old context first: it is what gives the function that makes a 3.3 one */
+    old = lg__wgl.create(lg__wgl.dc);
+    if (!old || !lg__wgl.current(lg__wgl.dc, old)) { if (old) lg__wgl.destroy(old); lg__w32_gl_stop(); return; }
+    create = (HGLRC (WINAPI *)(HDC, HGLRC, const int *))lg__wgl.address("wglCreateContextAttribsARB");
+    lg__wgl.context = create ? create(lg__wgl.dc, 0, version) : 0;
+    lg__wgl.current(0, 0);
+    lg__wgl.destroy(old);
+    if (!lg__wgl.context || !lg__wgl.current(lg__wgl.dc, lg__wgl.context) || !lg__wgpu_start(lg__w32_gl_load)) { lg__w32_gl_stop(); return; }
+    interval = (BOOL (WINAPI *)(int))lg__wgl.address("wglSwapIntervalEXT");
+    if (interval) interval(1);
+}
+#endif
 static int lg__window_open(const char *title, int width, int height) {
     WNDCLASSW wc;
     RECT r;
@@ -16384,6 +16517,9 @@ static int lg__window_open(const char *title, int width, int height) {
     if (lg__w.scale < 1) lg__w.scale = 1;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = lg__w32_proc;
+#ifdef LOGUIA_GL3
+    wc.style = CS_OWNDC;                /* OpenGL keeps one drawing context for the window */
+#endif
     wc.hInstance = GetModuleHandleW(0);
     wc.hCursor = LoadCursor(0, IDC_ARROW);
     wc.lpszClassName = L"Loguia";
@@ -16396,6 +16532,9 @@ static int lg__window_open(const char *title, int width, int height) {
     lg__w.open = 1;
     lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, style, CW_USEDEFAULT, CW_USEDEFAULT,
                                    r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
+#ifdef LOGUIA_GL3
+    if (lg__w32.hwnd) lg__w32_gl_start();
+#endif
     if (!lg__w32.hwnd) { lg__w.open = 0; lg_shutdown(); return 0; }
     lg_set_clipboard(lg__w32_get_clip, lg__w32_set_clip, 0);
     lg__w32.imm = LoadLibraryA("imm32.dll");
@@ -16434,7 +16573,19 @@ static int lg__window_begin_frame(void) {
 }
 static void lg__window_end_frame(unsigned int background_rgba) {
     BITMAPINFO bi;
-    HDC dc = GetDC(lg__w32.hwnd);
+    HDC dc;
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        lg__wgpu_draw(background_rgba);
+        SwapBuffers(lg__wgl.dc);
+#ifndef LOGUIA_NO_UIA
+        lg__uia_frame();
+#endif
+        lg__w32_ime();
+        return;
+    }
+#endif
+    dc = GetDC(lg__w32.hwnd);
     lg__w_draw(background_rgba, 1);
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -16453,6 +16604,9 @@ static void lg__window_close(void) {
     lg__uia_close();
 #endif
     lg__w32_dnd_close();
+#ifdef LOGUIA_GL3
+    lg__w32_gl_stop();
+#endif
     if (lg__w32.hwnd) DestroyWindow(lg__w32.hwnd);
 #ifndef LOGUIA_NO_UIA
     if (uia_started) lg__uia_return(lg__w32.hwnd, 0, 0, NULL);
@@ -18446,6 +18600,9 @@ static void lg__wl_end_frame(unsigned int background_rgba) {
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <locale.h>
+#ifdef LOGUIA_GL3
+#include <dlfcn.h>
+#endif
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -18464,6 +18621,9 @@ static struct {
     int bgr;
     int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
+#ifdef LOGUIA_GL3
+    void *gl_lib, *gl_context;
+#endif
     struct {                        /* drag and drop, XDND (version 5) */
         Atom aware, enter, position, status, leave, drop, finished, selection, type_list, copy, move, got;
         /* a drag from another program over us */
@@ -18926,6 +19086,76 @@ static const char *lg__x_get_clip(void *user) {
     }
     return "";
 }
+#ifdef LOGUIA_GL3
+/* GLX is loaded while running: no GL headers or libraries are needed to build, and a system
+   without them still gets a window. */
+static struct {
+    void **(*choose)(Display *, int, const int *, int *);
+    XVisualInfo *(*visual)(Display *, void *);
+    int (*current)(Display *, unsigned long, void *);
+    void (*swap)(Display *, unsigned long);
+    void (*destroy)(Display *, void *);
+    lg_gl3_proc (*address)(const unsigned char *);
+    void *config;
+} lg__glx;
+
+static lg_gl3_proc lg__x_gl_load(const char *name) {
+    lg_gl3_proc f = lg__glx.address((const unsigned char *)name);
+    return f ? f : lg__wgpu_proc(dlsym(lg__x.gl_lib, name));
+}
+static int lg__x_gl_sym(void *to, const char *name) {
+    void *p = dlsym(lg__x.gl_lib, name);
+    memcpy(to, &p, sizeof p);
+    return p != 0;
+}
+/* before the window exists: the picture format it has to be made with, or NULL */
+static XVisualInfo *lg__x_gl_choose(Display *d, int screen) {
+    static const int want[] = { 0x8012 /* X renderable */, 1, 0x8010 /* drawable */, 1 /* window */, 0x8011 /* render */, 1 /* RGBA */,
+                                8, 8, 9, 8, 10, 8, 5 /* double buffer */, 1, 0 };
+    XVisualInfo *found = 0;
+    void **configs;
+    int n = 0, i;
+    if (lg__wgpu_wanted() < 0) return 0;
+    lg__x.gl_lib = dlopen("libGL.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lg__x.gl_lib) lg__x.gl_lib = dlopen("libGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lg__x.gl_lib) return 0;
+    if (!lg__x_gl_sym(&lg__glx.choose, "glXChooseFBConfig") || !lg__x_gl_sym(&lg__glx.visual, "glXGetVisualFromFBConfig") ||
+        !lg__x_gl_sym(&lg__glx.current, "glXMakeCurrent") || !lg__x_gl_sym(&lg__glx.swap, "glXSwapBuffers") ||
+        !lg__x_gl_sym(&lg__glx.destroy, "glXDestroyContext") || !lg__x_gl_sym(&lg__glx.address, "glXGetProcAddressARB")) return 0;
+    configs = lg__glx.choose(d, screen, want, &n);
+    for (i = 0; configs && i < n && !found; i++) {      /* 24 bits: a see-through format would show the desktop */
+        XVisualInfo *v = lg__glx.visual(d, configs[i]);
+        if (v && v->depth == DefaultDepth(d, screen) && v->red_mask == DefaultVisual(d, screen)->red_mask) { found = v; lg__glx.config = configs[i]; }
+        else if (v) XFree(v);
+    }
+    if (configs) XFree(configs);
+    return found;
+}
+static void lg__x_gl_stop(void) {
+    if (lg__x.gl_context) {
+        if (lg__wgpu.renderer) lg_gl3_destroy(lg__wgpu.renderer);
+        lg__glx.current(lg__x.dpy, 0, 0);
+        lg__glx.destroy(lg__x.dpy, lg__x.gl_context);
+        lg__x.gl_context = 0;
+    }
+    memset(&lg__wgpu, 0, sizeof lg__wgpu);
+}
+static void lg__x_gl_start(void) {
+    static const int version[] = { 0x2091 /* major */, 3, 0x2092 /* minor */, 3, 0x9126 /* profile */, 1 /* core */, 0 };
+    void *(*create)(Display *, void *, void *, int, const int *);
+    void (*interval)(Display *, unsigned long, int);
+    lg_gl3_proc f = lg__glx.address((const unsigned char *)"glXCreateContextAttribsARB");
+    memcpy(&create, &f, sizeof f);
+    if (!create) return;
+    lg__x.gl_context = create(lg__x.dpy, lg__glx.config, 0, 1, version);
+    XSync(lg__x.dpy, False);                /* a refusal arrives as an error, which is ignored */
+    if (!lg__x.gl_context) return;
+    if (!lg__glx.current(lg__x.dpy, lg__x.win, lg__x.gl_context) || !lg__wgpu_start(lg__x_gl_load)) { lg__x_gl_stop(); return; }
+    f = lg__glx.address((const unsigned char *)"glXSwapIntervalEXT");
+    memcpy(&interval, &f, sizeof f);
+    if (interval) interval(lg__x.dpy, lg__x.win, 1);
+}
+#endif
 static int lg__x_open(const char *title, int width, int height) {
     Display *d;
     Visual *vis;
@@ -18950,6 +19180,21 @@ static int lg__x_open(const char *title, int width, int height) {
         for (; *dpi >= '0' && *dpi <= '9'; dpi++) v = v * 10 + (float)(*dpi - '0');
         if (v >= 96 && v <= 960) lg__w.scale = v / 96;
     }
+#ifdef LOGUIA_GL3
+    {
+        XVisualInfo *gl = lg__x_gl_choose(d, screen);
+        if (gl) {
+            XSetWindowAttributes a;
+            memset(&a, 0, sizeof a);
+            a.colormap = XCreateColormap(d, RootWindow(d, screen), gl->visual, AllocNone);
+            lg__x.win = XCreateWindow(d, RootWindow(d, screen), 0, 0, (unsigned int)((float)width * lg__w.scale),
+                                      (unsigned int)((float)height * lg__w.scale), 0, gl->depth, InputOutput, gl->visual,
+                                      CWColormap | CWBorderPixel, &a);
+            XFree(gl);
+        }
+    }
+    if (!lg__x.win)
+#endif
     lg__x.win = XCreateSimpleWindow(d, RootWindow(d, screen), 0, 0, (unsigned int)((float)width * lg__w.scale),
                                     (unsigned int)((float)height * lg__w.scale), 0, 0, 0);
     XSelectInput(d, lg__x.win, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
@@ -19015,6 +19260,9 @@ static int lg__x_open(const char *title, int width, int height) {
     lg_set_clipboard(lg__x_get_clip, lg__x_set_clip, 0);
     lg__x_resize((int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
     XMapWindow(d, lg__x.win);
+#ifdef LOGUIA_GL3
+    if (lg__glx.config) lg__x_gl_start();
+#endif
     clock_gettime(CLOCK_MONOTONIC, &lg__x.last);
     lg__w.open = 1;
 #ifdef LOGUIA_ATSPI
@@ -19058,6 +19306,16 @@ static int lg__x_begin_frame(void) {
     return 1;
 }
 static void lg__x_end_frame(unsigned int background_rgba) {
+#ifdef LOGUIA_GL3
+    if (lg__wgpu.renderer) {
+        lg__wgpu_draw(background_rgba);
+        lg__x_dnd_answer();
+        lg__glx.swap(lg__x.dpy, lg__x.win);
+        lg__x_ime();
+        XFlush(lg__x.dpy);
+        return;
+    }
+#endif
     lg__w_draw(background_rgba, lg__x.bgr);
     lg__x_dnd_answer();
     XPutImage(lg__x.dpy, lg__x.win, lg__x.gc, lg__x.img, 0, 0, 0, 0, (unsigned int)lg__w.w, (unsigned int)lg__w.h);
@@ -19066,6 +19324,10 @@ static void lg__x_end_frame(unsigned int background_rgba) {
 }
 static void lg__x_close(void) {
     if (lg__x.dpy) {
+#ifdef LOGUIA_GL3
+        lg__x_gl_stop();
+        memset(&lg__glx, 0, sizeof lg__glx);
+#endif
         if (lg__x.img) { lg__x.img->data = 0; XDestroyImage(lg__x.img); }
         if (lg__x.ic) XDestroyIC(lg__x.ic);
         if (lg__x.im) XCloseIM(lg__x.im);
