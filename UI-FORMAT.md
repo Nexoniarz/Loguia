@@ -207,7 +207,8 @@ input { border-color: var(--edge, #444); }      /* the second part is used when 
 
 Variables are looked up on the widget, then on what it is inside, then in `:root`. A value whose
 variable is missing and has no fallback, or that makes no sense once filled in, is ignored; this
-shows up when drawing, not when the sheet is loaded. `var()` works for colours, sizes and the
+shows up when drawing. A `var()` without a fallback that names a variable set nowhere in the
+sheet, such as a misspelt one, is an error when the sheet is loaded. `var()` works for colours, sizes and the
 other single values, not in `transition`, `animation` or the font properties other than
 `font-size`. `calc()` takes `+ - * /` and brackets; `+` and `-` need spaces around them and one
 unit on both sides (`px` with `px`, not `px` with `%` or `em`).
@@ -228,6 +229,7 @@ The features are `min-width`, `max-width`, `min-height`, `max-height` (the size 
 | Property | Value | Notes |
 | --- | --- | --- |
 | `margin` | one to four lengths | top, right, bottom, left; margins add up, they do not collapse |
+| `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | length | |
 | `min-width`, `min-height` | length | |
 | `outline` | `none`, or a width, optionally `solid` and a colour | takes no room |
 | `outline-width`, `outline-color`, `outline-offset` | | |
@@ -244,4 +246,4 @@ half strength and take no input; `:disabled` rules style them further.
 ## Not there yet
 
 - `:nth-child`, `:not` and other pseudo-classes.
-- `margin-left` and the other single sides, percentages for sizes, gradients and images.
+- Single sides of `padding` and borders, percentages for sizes, gradients and images.

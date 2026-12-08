@@ -12074,7 +12074,8 @@ LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, i
 
 enum { LG__P_COLOR, LG__P_BACKGROUND, LG__P_BORDER_COLOR, LG__P_ACCENT, LG__P_TITLE, LG__P_SHADOW_COLOR, LG__P_OUTLINE_COLOR,     /* colours first */
        LG__P_BORDER_WIDTH, LG__P_RADIUS, LG__P_PADDING, LG__P_GAP, LG__P_WIDTH, LG__P_HEIGHT, LG__P_SHADOW,
-       LG__P_MARGIN, LG__P_MIN_WIDTH, LG__P_MIN_HEIGHT, LG__P_OUTLINE_WIDTH, LG__P_OUTLINE_OFFSET,
+       LG__P_MARGIN, LG__P_MARGIN_RIGHT, LG__P_MARGIN_BOTTOM, LG__P_MARGIN_LEFT,    /* LG__P_MARGIN: the top one */
+       LG__P_MIN_WIDTH, LG__P_MIN_HEIGHT, LG__P_OUTLINE_WIDTH, LG__P_OUTLINE_OFFSET,
        LG__P_OPACITY, LG__P_TRANSLATE,
        LG__P_SCALE, LG__P_ROTATE, LG__P_FONT, LG__P_JUSTIFY, LG__P_ALIGN, LG__P_WRAP, LG__P_COUNT };
 #define LG__P_FAMILY LG__P_COUNT        /* a name, not a number: only an inherit bit */
@@ -12113,7 +12114,7 @@ typedef struct {
     int media, root;                    /* the @media it is in, from 1; root: the :root rule */
     int decl, ndecl;                    /* its --variables and the values that use var() */
 } lg__css_rule;
-typedef struct { char name[32], value[160]; } lg__css_decl;
+typedef struct { char name[32], value[160]; int line; } lg__css_decl;
 enum { LG__M_MIN_W, LG__M_MAX_W, LG__M_MIN_H, LG__M_MAX_H, LG__M_SCHEME, LG__M_MOTION };
 typedef struct { int n; struct { int feature, either; float value; } is[8]; } lg__css_query;   /* either: starts a new "or" */
 typedef struct {                        /* one step of an @keyframes */
@@ -12276,7 +12277,8 @@ static const struct { const char *name; int prop; } lg__css_names[] = {
     {"color", LG__P_COLOR}, {"background", LG__P_BACKGROUND}, {"background-color", LG__P_BACKGROUND},
     {"border-color", LG__P_BORDER_COLOR}, {"accent-color", LG__P_ACCENT}, {"title-background", LG__P_TITLE}, {"border-width", LG__P_BORDER_WIDTH},
     {"border-radius", LG__P_RADIUS}, {"padding", LG__P_PADDING}, {"gap", LG__P_GAP}, {"width", LG__P_WIDTH},
-    {"height", LG__P_HEIGHT}, {"box-shadow", LG__P_SHADOW}, {"margin", LG__P_MARGIN}, {"min-width", LG__P_MIN_WIDTH},
+    {"height", LG__P_HEIGHT}, {"box-shadow", LG__P_SHADOW}, {"margin-top", LG__P_MARGIN}, {"margin-right", LG__P_MARGIN_RIGHT},
+    {"margin-bottom", LG__P_MARGIN_BOTTOM}, {"margin-left", LG__P_MARGIN_LEFT}, {"min-width", LG__P_MIN_WIDTH},
     {"min-height", LG__P_MIN_HEIGHT}, {"outline-width", LG__P_OUTLINE_WIDTH}, {"outline-color", LG__P_OUTLINE_COLOR},
     {"outline-offset", LG__P_OUTLINE_OFFSET},
     {"opacity", LG__P_OPACITY}, {"translate", LG__P_TRANSLATE},
@@ -12288,6 +12290,14 @@ static int lg__css_prop(const char *name) {
     for (i = 0; i < (int)(sizeof lg__css_names / sizeof lg__css_names[0]); i++)
         if (!strcmp(name, lg__css_names[i].name)) return lg__css_names[i].prop;
     return -1;
+}
+/* the properties a name gives, as bits; the shorthands give several. 0: no such property */
+static unsigned int lg__css_bits(const char *name) {
+    int prop;
+    if (!strcmp(name, "margin")) return 15u << LG__P_MARGIN;
+    if (!strcmp(name, "outline")) return 1u << LG__P_OUTLINE_WIDTH | 1u << LG__P_OUTLINE_COLOR;
+    prop = lg__css_prop(name);
+    return prop < 0 ? 0 : 1u << prop;
 }
 static int lg__css_time(lg__cp *c, float *out) {
     if (!lg__css_number(c, out)) return 0;
@@ -12374,12 +12384,13 @@ static int lg__css_transition(lg__cp *c, lg__css *css, lg__css_rule *r) {
     do {
         char word[32];
         float time;
-        int prop, i;
+        unsigned int which;
+        int i;
         lg__css_ease e;
         if (!lg__css_word(c, word, sizeof word)) return lg__css_fail(c, "expected a property, all or none");
         if (!strcmp(word, "none")) return 1;
-        prop = !strcmp(word, "all") ? LG__P_COUNT : lg__css_prop(word);
-        if (prop < 0) return lg__css_fail(c, "unknown property in transition");
+        which = !strcmp(word, "all") ? ~0u : lg__css_bits(word);
+        if (!which) return lg__css_fail(c, "unknown property in transition");
         if (!lg__css_time(c, &time)) return 0;
         memset(&e, 0, sizeof e);
         e.curve = LG_EASE_IN_OUT;
@@ -12388,7 +12399,7 @@ static int lg__css_transition(lg__cp *c, lg__css *css, lg__css_rule *r) {
             if (!lg__css_word(c, word, sizeof word) || !lg__css_easing(c, word, &e)) return lg__css_fail(c, "unknown easing");
         }
         for (i = 0; i < LG__P_COUNT; i++)
-            if (prop == LG__P_COUNT || prop == i) { r->seconds[i] = time; r->ease[i] = css->neases; }
+            if (which >> i & 1) { r->seconds[i] = time; r->ease[i] = css->neases; }
         if (!lg__css_keep_ease(c, css, &e)) return 0;
     } while (lg__css_take(c, ','));
     return 1;
@@ -12528,6 +12539,20 @@ static int lg__css_value(lg__cp *c, lg__css *css, lg__css_rule *r, const char *n
         r->set |= 1u << LG__P_OUTLINE_COLOR;
         return lg__css_color(c, r->value[LG__P_OUTLINE_COLOR]);
     }
+    if (!strcmp(name, "margin")) {          /* top, right, bottom, left, filled in as in CSS */
+        float m[4];
+        int n = 0, i;
+        do {
+            if (!lg__css_length(c, &m[n++])) return 0;
+            lg__css_space(c);
+        } while (n < 4 && *c->p != ';' && *c->p != '}');
+        if (n < 2) m[1] = m[0];
+        if (n < 3) m[2] = m[0];
+        if (n < 4) m[3] = m[1];
+        for (i = 0; i < 4; i++) r->value[LG__P_MARGIN + i][0] = m[i];
+        r->set |= 15u << LG__P_MARGIN;
+        return 1;
+    }
     if ((prop = lg__css_prop(name)) < 0) return lg__css_fail(c, "unknown property");
     v = r->value[prop];
     r->set |= 1u << prop;
@@ -12596,17 +12621,6 @@ static int lg__css_value(lg__cp *c, lg__css *css, lg__css_rule *r, const char *n
         if (c->p[0] == 'p' && c->p[1] == 'x') c->p += 2;
         return 1;
     }
-    if (prop == LG__P_MARGIN) {             /* top, right, bottom, left, filled in as in CSS */
-        int n = 0;
-        do {
-            if (!lg__css_length(c, &v[n++])) return 0;
-            lg__css_space(c);
-        } while (n < 4 && *c->p != ';' && *c->p != '}');
-        if (n < 2) v[1] = v[0];
-        if (n < 3) v[2] = v[0];
-        if (n < 4) v[3] = v[1];
-        return 1;
-    }
     if (!lg__css_length(c, v)) return 0;
     if (prop == LG__P_PADDING) {            /* one value, or up-and-down then left-and-right as in CSS */
         v[1] = v[0];
@@ -12628,6 +12642,7 @@ static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const cha
     if (!r->ndecl) r->decl = css->ndecls;
     d = &css->decls[css->ndecls++];
     strcpy(d->name, name);
+    d->line = c->line;
     memcpy(d->value, value, n); d->value[n] = 0;
     r->ndecl++;
     return 1;
@@ -12652,14 +12667,24 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
         c->p = end;
         return lg__css_keep_decl(c, css, r, name, start, (size_t)(end - start));
     }
-    /* what a later plain value replaces */
-    for (i = r->decl; i < r->decl + r->ndecl; i++) if (!strcmp(css->decls[i].name, name)) css->decls[i].name[0] = 0;
-    if (var) {
-        int prop = lg__css_prop(name);
-        if (prop < 0 && strcmp(name, "outline")) return lg__css_fail(c, "var() cannot be used for this property");
-        if (prop >= 0) r->set |= 1u << prop; else r->set |= 1u << LG__P_OUTLINE_WIDTH;
-        c->p = end;
-        return lg__css_keep_decl(c, css, r, name, start, (size_t)(end - start));
+    /* A later value replaces what it covers. One that covers only part of an earlier var() is kept
+       as text too, so that the two are read in the order written. */
+    {
+        unsigned int bits = lg__css_bits(name);
+        int after = 0;
+        for (i = r->decl; i < r->decl + r->ndecl; i++) {
+            unsigned int old = css->decls[i].name[0] == '-' ? 0 : lg__css_bits(css->decls[i].name);
+            if (old && !(old & ~bits)) css->decls[i].name[0] = 0;
+            else if (old & bits) after = 1;
+        }
+        if (var) {
+            if (!bits) return lg__css_fail(c, "var() cannot be used for this property");
+            r->set |= bits;
+        }
+        if (var || after) {
+            if (!lg__css_keep_decl(c, css, r, name, start, (size_t)(end - start))) return 0;
+            if (var) { c->p = end; return 1; }
+        }
     }
     if (calc) {
         char raw[192];
@@ -12892,6 +12917,20 @@ static lg__css *lg__css_parse(const char *text, char *error, int error_size) {
                 for (k = 0; k < css->nkeys && strcmp(css->keys[k].name, css->rules[i].animations[n].name); k++) ;
                 if (k == css->nkeys) lg__css_fail(&c, "an animation names no @keyframes");
             }
+    }
+    if (!c.failed) {                    /* a var() without a fallback names a variable that is set somewhere */
+        int i, k;
+        for (i = 0; i < css->ndecls && !c.failed; i++) {
+            const char *p = css->decls[i].value;
+            while ((p = strstr(p, "var(")) != 0) {
+                size_t n = 0;
+                for (p += 4; *p == ' '; p++) ;
+                while (p[n] && p[n] != ' ' && p[n] != ',' && p[n] != ')') n++;
+                if (p[n + strspn(p + n, " ")] == ',') continue;
+                for (k = 0; k < css->ndecls && !(strlen(css->decls[k].name) == n && !memcmp(css->decls[k].name, p, n)); k++) ;
+                if (k == css->ndecls) { c.line = css->decls[i].line; lg__css_fail(&c, "a var() names a variable that is never set"); break; }
+            }
+        }
     }
     if (c.failed) { lg__css_free(css); return 0; }
     return css;
@@ -13158,7 +13197,7 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
                 if (!(has_late || plain) || (best[p] && r->weight < best[p]->weight)) continue;
                 if (plain && !has_late && r->ndecl) {       /* a var() that came to nothing gives no value */
                     int k, lost = 0;
-                    for (k = r->decl; k < r->decl + r->ndecl; k++) if (lg__css_prop(css->decls[k].name) == p) lost = 1;
+                    for (k = r->decl; k < r->decl + r->ndecl; k++) if (css->decls[k].name[0] != '-' && (lg__css_bits(css->decls[k].name) >> p & 1)) lost = 1;
                     if (lost) continue;
                 }
                 best[p] = r;
@@ -13259,7 +13298,7 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
         else if (p == LG__P_ROTATE) effect[5] = shown[0];
         else if (p == LG__P_FONT) lg__c.style.font_scale = lg__clamp(before.font_scale * shown[0] + shown[1] / lg__font_em(), 0.25f, 16);
         else if (p >= LG__P_JUSTIFY) effect[6 + p - LG__P_JUSTIFY] = shown[0];
-        else if (p == LG__P_MARGIN) for (k = 0; k < 4; k++) effect[9 + k] = lg__max(0, shown[k]);
+        else if (p >= LG__P_MARGIN && p <= LG__P_MARGIN_LEFT) effect[9 + p - LG__P_MARGIN] = lg__max(0, shown[0]);
         else if (p == LG__P_MIN_WIDTH) effect[13] = shown[0];
         else if (p == LG__P_MIN_HEIGHT) effect[14] = shown[0];
         else if (p == LG__P_OUTLINE_WIDTH) effect[15] = lg__max(0, shown[0]);

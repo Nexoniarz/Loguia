@@ -1662,7 +1662,7 @@ static void more_frame(void) {
 static void more_features(void) {
     static const char *const bad[] = {"a { width: calc(1px+2px) }", "button { width: calc(1px + 2) }", "button { width: calc(2px * 2px) }",
         "button { width: calc(2px / 0) }", "@media (colour: red) { }", "@media (min-width: 1px) { button { }", ":root { color: red }",
-        "button { transition: var(--x) }", "button { width: var(--x }", "button:odd { }"};
+        "button { transition: var(--x) }", "button { color: var(--typo) }", "button { width: var(--x }", "button:odd { }"};
     lg_stylesheet *sheet;
     lg_retained *tree;
     lg_style before;
@@ -1702,6 +1702,17 @@ static void more_features(void) {
         CHECK(clicks_ == !off_);
     }
     off_ = 0;
+    lg_stylesheet_free(sheet);
+
+    sheet = lg_stylesheet_load(":root { --g: 4px } button { margin: var(--g); margin-left: 20px }"
+        " button.spaced { margin-top: 9px; margin: var(--g) 0 } button.themed { margin-top: 11px }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_set_stylesheet(sheet);
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 3; i++) more_frame();
+    CHECK(mx_[1] == mx_[0] - 20 && mx_[2] == mx_[0]);              /* a later shorthand covers an earlier side */
+    CHECK(my_[1] == my_[0] + mh_[0] + 4 + gap + 4);
+    CHECK(my_[2] == my_[1] + mh_[1] + 4 + gap + 11);
     lg_stylesheet_free(sheet);
 
     tree = lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"window\",\"rect\":[0,0,600,300],\"children\":[{\"type\":\"row\",\"children\":["
