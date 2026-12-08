@@ -297,6 +297,7 @@ LGDEF int lg_ui_reload_file(lg_retained **tree, const char *path, char *error, i
     /* what the user has set or typed stays, in nodes with the same id and type */
     for (n = fresh->roots.first; n; n = lg__node_following(n)) {
         if (!n->name || !(old = lg_ui_find(*tree, n->name)) || old->desc.kind != n->desc.kind) continue;
+        n->id = old->id;        /* so a moved window, scrolling and focus stay too */
         if (n->text) lg_node_set_text(n, old->text);
         else if (n->desc.kind != LG_NODE_PROGRESS) lg_node_set_value(n, old->value);
     }

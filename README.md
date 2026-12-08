@@ -380,6 +380,7 @@ Changing the target mid-animation starts from the value on screen. Both function
 cd examples
 cc demo_window.c -o demo_window -lX11 && ./demo_window      # every widget in one window
 ./demo_window NotoSansCJK.ttc Inter.ttf                     # the same with fonts of your choice
+cc demo_css.c -o demo_css -lX11 && ./demo_css              # .ui and .css, reloaded as you edit them
 cc demo_glfw.c -o demo -lglfw -lGL                          # through GLFW and OpenGL
 cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no window: plays the mouse and keyboard, checks every widget, saves pictures
 ```

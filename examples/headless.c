@@ -1041,6 +1041,7 @@ static void retained_custom(void *user) {
     lg_button("Immediate control");
 }
 
+static void css_frame(lg_retained *tree, float dt);
 static void ui_files(void) {
     const char *good = "{\"version\":1,\"root\":[{\"type\":\"window\",\"id\":\"w\",\"label\":\"U\\u0069\",\"rect\":[10,10,300,200],"
         "\"children\":[{\"type\":\"checkbox\",\"id\":\"sound\",\"label\":\"Sound\",\"value\":true},"
@@ -1081,9 +1082,20 @@ static void ui_files(void) {
         CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 1);
         CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 0);
         lg_node_set_value(lg_ui_find(tree, "vol"), 75);
+        lg_init();
+        lg_input_mouse_pos(700, 500); css_frame(tree, 0.1f);
+        lg_input_mouse_pos(60, 18); css_frame(tree, 0.1f);
+        lg_input_mouse_button(0, 1); css_frame(tree, 0.1f);
+        lg_input_mouse_pos(160, 118); css_frame(tree, 0.1f);
+        lg_input_mouse_button(0, 0); css_frame(tree, 0.1f);
         f = fopen(path, "wb"); fputs(good, f); fputs("\n", f); fclose(f);
         CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == 1);
         CHECK(lg_node_value(lg_ui_find(tree, "vol")) == 75);       /* what was set survives */
+        css_frame(tree, 0.1f);
+        lg_input_mouse_pos(130, 130); css_frame(tree, 0.1f);       /* inside only if the window is still where it was put */
+        CHECK(lg_wants_mouse());
+        lg_input_mouse_pos(30, 30); css_frame(tree, 0.1f);
+        CHECK(!lg_wants_mouse());
         f = fopen(path, "wb"); fputs("{", f); fclose(f);
         CHECK(lg_ui_reload_file(&tree, path, error, sizeof error) == -1 && lg_ui_find(tree, "vol"));
         lg_retained_destroy(tree);

@@ -1,0 +1,23 @@
+window {
+    background: #1b1430;
+    title-background: #2c2152;
+    border-color: #7c5cff;
+    border-radius: 12px;
+    padding: 16px;
+    color: #efe9ff;
+    accent-color: #ff7ab6;
+    gap: 10px;
+}
+button {
+    background: #3a2d63;
+    border-radius: 10px;
+    padding: 8px 14px;
+    transition: background 180ms ease-out, border-radius 450ms spring;
+}
+button:hover  { background: #4d3b85; border-radius: 4px; }
+button:active { background: #2c2152; }
+
+button.primary       { background: #7c5cff; box-shadow: 10px #7c5cff88; }
+button.primary:hover { background: #9478ff; }
+
+input, editor, slider, checkbox { background: #2a2147; }
