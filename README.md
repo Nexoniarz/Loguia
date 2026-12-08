@@ -454,7 +454,7 @@ cc -std=c99 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headle
 ./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 ```
 
-The platform jobs also check offscreen drawing and native accessibility. The drawing tests cover OpenGL and Vulkan on Linux, Metal on macOS, and Direct3D 11 and 12 with WARP on Windows. The Metal test builds on macOS and runs its pixel checks when a Metal device is available. The [CI workflow](.github/workflows/ci.yml) has the build and run commands for each platform.
+`examples/` also has tests for offscreen drawing (`gl3_test.c`, `vulkan_test.c`, `metal_test.m`, `d3d11_test.c`, `d3d12_test.c`) and for Windows accessibility (`win32_access_test.c`). Each runs on its own platform. The Direct3D tests use the software WARP device unless you pass `--hardware`.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how the parts fit together.
 
