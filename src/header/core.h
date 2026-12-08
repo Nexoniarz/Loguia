@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.1"
+#define LOGUIA_VERSION "0.8.2"
 
 /* ---------------------------------------------------------------- style */
 
@@ -221,9 +221,14 @@ LGDEF void lg_input_scroll(float dx, float dy);
 LGDEF void lg_input_key(int key, int down);                 /* call again for key repeats */
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
+/* Puts text on the clipboard, for a "Copy" button. Nothing happens before lg_set_clipboard
+   (the window modules call it for you). */
+LGDEF void lg_copy_text(const char *text);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
 LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
+/* it was pressed since the last frame, even if it is already up again: for shortcuts */
+LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
    text is shown at the caret: pass it here, with the caret as a byte offset into it, and NULL
    or "" when the composing ends. The finished text arrives through lg_input_char as usual.

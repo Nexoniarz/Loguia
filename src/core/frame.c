@@ -106,9 +106,11 @@ LGDEF int lg_ime_rect(float *x, float *y, float *w, float *h) {
 LGDEF void lg_set_clipboard(const char *(*get)(void *), void (*set)(void *, const char *), void *user) {
     lg__c.clip_get = get; lg__c.clip_set = set; lg__c.clip_user = user;
 }
+LGDEF void lg_copy_text(const char *text) { if (lg__c.clip_set && text) lg__c.clip_set(lg__c.clip_user, text); }
 LGDEF int lg_wants_mouse(void) { return lg__c.hover_win != 0 || lg__c.active != 0; }
 LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show || lg__c.npopups > 0; }
 LGDEF int lg_key_down(int key) { return key >= 0 && key < LG_KEY_COUNT && lg__c.key_down[key]; }
+LGDEF int lg_key_pressed(int key) { return key > 0 && key < LG_KEY_COUNT && lg__c.key_pressed[key]; }
 LGDEF void lg_set_keyboard_nav(int on) { lg__c.nav_off = !on; if (!on) lg__c.nav_show = 0; }
 
 static void lg__close_popups(int keep) {

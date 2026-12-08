@@ -675,6 +675,8 @@ static void v06(const char *dir) {
     lg_input_key(LG_KEY_Z, 1); v06_ui(); lg_input_key(LG_KEY_Z, 0); v06_ui();
     lg_input_key(LG_KEY_CTRL, 0); v06_ui();
     CHECK(v06_copied[0] == 0);                              /* nothing was copied */
+    lg_copy_text("by button"); CHECK(strcmp(v06_copied, "by button") == 0);
+    memset(v06_copied, 0, sizeof v06_copied);
     CHECK(strcmp(v06_secret, "hunter2") == 0);              /* and there was no history to undo */
     CHECK(v06_w == lg_text_width("Wide words"));            /* measuring outside the field is not masked */
     shot(dir, "17-password");
@@ -767,6 +769,10 @@ static void v081(void) {
     CHECK((v081_result & LG_INPUT_ENTER) && strcmp(v081_text, "a\nb") == 0);
     lg_input_char('c'); v081_ui();
     CHECK(strcmp(v081_text, "a\nbc") == 0);                /* the keyboard stayed */
+    lg_input_key(LG_KEY_ESCAPE, 1); lg_input_key(LG_KEY_ESCAPE, 0);    /* a tap between two frames */
+    CHECK(lg_key_pressed(LG_KEY_ESCAPE) && !lg_key_down(LG_KEY_ESCAPE));
+    v081_ui();
+    CHECK(!lg_key_pressed(LG_KEY_ESCAPE));
 }
 
 /* style packs: the same few parts in each look, with a menu open */

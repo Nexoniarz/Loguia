@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.1"
+#define LOGUIA_VERSION "0.8.2"
 
 /* ---------------------------------------------------------------- style */
 
@@ -340,9 +340,14 @@ LGDEF void lg_input_scroll(float dx, float dy);
 LGDEF void lg_input_key(int key, int down);                 /* call again for key repeats */
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
+/* Puts text on the clipboard, for a "Copy" button. Nothing happens before lg_set_clipboard
+   (the window modules call it for you). */
+LGDEF void lg_copy_text(const char *text);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
 LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
+/* it was pressed since the last frame, even if it is already up again: for shortcuts */
+LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
    text is shown at the caret: pass it here, with the caret as a byte offset into it, and NULL
    or "" when the composing ends. The finished text arrives through lg_input_char as usual.
@@ -4266,9 +4271,11 @@ LGDEF int lg_ime_rect(float *x, float *y, float *w, float *h) {
 LGDEF void lg_set_clipboard(const char *(*get)(void *), void (*set)(void *, const char *), void *user) {
     lg__c.clip_get = get; lg__c.clip_set = set; lg__c.clip_user = user;
 }
+LGDEF void lg_copy_text(const char *text) { if (lg__c.clip_set && text) lg__c.clip_set(lg__c.clip_user, text); }
 LGDEF int lg_wants_mouse(void) { return lg__c.hover_win != 0 || lg__c.active != 0; }
 LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show || lg__c.npopups > 0; }
 LGDEF int lg_key_down(int key) { return key >= 0 && key < LG_KEY_COUNT && lg__c.key_down[key]; }
+LGDEF int lg_key_pressed(int key) { return key > 0 && key < LG_KEY_COUNT && lg__c.key_pressed[key]; }
 LGDEF void lg_set_keyboard_nav(int on) { lg__c.nav_off = !on; if (!on) lg__c.nav_show = 0; }
 
 static void lg__close_popups(int keep) {

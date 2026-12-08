@@ -95,9 +95,11 @@ For a custom host, send events before `lg_begin_frame`. Send printable text as U
 | `void lg_input_compose(const char *text, int caret)` | Sets UTF-8 preedit text and the caret's byte offset. Pass `NULL` or an empty string when composition ends. |
 | `int lg_ime_rect(float *x, float *y, float *w, float *h)` | Returns 1 and writes the edit caret rectangle when available. Convert it to the host's candidate-window coordinates. |
 | `void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user)` | Installs UTF-8 clipboard read and write callbacks and their user pointer. Pass null callbacks to disconnect them. |
+| `void lg_copy_text(const char *text)` | Puts text on the clipboard, for a Copy button. |
 | `int lg_wants_mouse(void)` | Reports whether the interface is under the pointer or interacting with the mouse. |
 | `int lg_wants_keyboard(void)` | Reports whether editing, keyboard navigation or an open popup wants keyboard input. |
 | `int lg_key_down(int key)` | Reports whether an `LG_KEY_*` key is held. |
+| `int lg_key_pressed(int key)` | 1 if the key was pressed since the last frame, even if already released. For shortcuts. |
 | `void lg_set_keyboard_nav(int on)` | Enables or disables built-in keyboard navigation between widgets. |
 | `void lg_mouse(float *x, float *y)` | Writes the current logical mouse position. |
 | `float lg_mouse_wheel(void)` | Returns vertical wheel movement for this frame. Scroll containers can consume it. |
