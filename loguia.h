@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.20.0"
+#define LOGUIA_VERSION "0.20.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -386,7 +386,7 @@ LGDEF int lg_ctrl_pressed(int key);
 /* Pictures in place of text, such as colour emoji from a font of your own reading. Asked where
    a character past U+2000 begins: return how many bytes from text (not past end) one picture
    stands for and set *texture to it, or return 0 to draw the text as usual. The picture is a
-   square as tall as the text. Text fields still draw the characters. 0 switches it off. */
+   square as tall as the text. In text fields the caret steps over it as one. 0 switches it off. */
 typedef int (*lg_picture_fn)(void *user, const char *text, const char *end, void **texture);
 LGDEF void lg_text_pictures(lg_picture_fn fn, void *user);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
@@ -7111,8 +7111,31 @@ LGDEF void lg_shaped_label(const char *text, int direction) {
 /* -------- src/core/edit.c */
 /* ---------------------------------------------------------------- text fields */
 
-static int lg__prev_char(const char *s, int i) { do i--; while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80); return i < 0 ? 0 : i; }
-static int lg__next_char(const char *s, int i, int len) { if (i < len) i++; while (i < len && ((unsigned char)s[i] & 0xC0) == 0x80) i++; return i; }
+/* One step of the caret: a character, or everything one picture stands for (lg_text_pictures),
+   so an emoji made of several is never cut in two. */
+static int lg__next_char(const char *s, int i, int len) {
+    void *texture;
+    int n = i < len ? lg__picture(s + i, s + len, &texture) : 0;
+    if (n) return i + n;
+    if (i < len) i++;
+    while (i < len && ((unsigned char)s[i] & 0xC0) == 0x80) i++;
+    return i;
+}
+static int lg__prev_char(const char *s, int i) {
+    int at = i - 1, from;
+    while (at > 0 && ((unsigned char)s[at] & 0xC0) == 0x80) at--;
+    if (at <= 0) return 0;
+    if (!lg__c.picture) return at;
+    /* walk forward from a plain character before it, which no picture reaches across */
+    from = i - 1;
+    while (from > 0 && ((unsigned char)s[from] >= 0x80)) from--;
+    while (from < i) {
+        int next = lg__next_char(s, from, (int)strlen(s));
+        if (next >= i) return from;
+        from = next;
+    }
+    return at;
+}
 static int lg__line_start(const char *s, int i) { while (i > 0 && s[i - 1] != '\n') i--; return i; }
 static int lg__line_end(const char *s, int i, int len) { while (i < len && s[i] != '\n') i++; return i; }
 
