@@ -2,8 +2,8 @@
 typedef struct { int line, at; } lg__sel_pos;
 static struct {
     char region[64];
-    lg__sel_pos from, to, near;     /* anchor, other end, and where the pointer is this frame */
-    int has, dragging, pressed, line, active, last_count, near_set, want_menu, click_line;
+    lg__sel_pos from, to, aim;     /* anchor, other end, and where the pointer is this frame */
+    int has, dragging, pressed, line, active, last_count, aim_set, want_menu, click_line;
     double click_time;
     char *copy;
     size_t len, cap;
@@ -52,7 +52,7 @@ LGDEF void lg_select_begin(const char *id) {
     lg__sel.line = 0;
     lg__sel.len = 0;
     lg__sel.pressed = 0;
-    lg__sel.near_set = 0;
+    lg__sel.aim_set = 0;
 }
 LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join) {
     float h, w, mx, my;
@@ -63,10 +63,10 @@ LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba,
     h = lg_line_height();
     w = lg_text_width(text);
     lg_mouse(&mx, &my);
-    if (my >= y || !lg__sel.near_set) {      /* the last line starting above the pointer */
-        lg__sel.near.line = line;
-        lg__sel.near.at = my < y ? 0 : lg__sel_offset(text, mx - x);
-        lg__sel.near_set = 1;
+    if (my >= y || !lg__sel.aim_set) {      /* the last line starting above the pointer */
+        lg__sel.aim.line = line;
+        lg__sel.aim.at = my < y ? 0 : lg__sel_offset(text, mx - x);
+        lg__sel.aim_set = 1;
     }
     if (lg__hover(lg__r(x - 4, y - 2, w + 24, h + 4)) && !lg__c.disabled) {
         lg_set_mouse_cursor(LG_CURSOR_TEXT);
@@ -110,7 +110,7 @@ LGDEF int lg_select_end(void) {
     lg__sel.last_count = lg__sel.line;
     if (lg__sel.dragging) {
         if (lg_mouse_down(0)) {
-            if (lg__sel.near_set) lg__sel.to = lg__sel.near;
+            if (lg__sel.aim_set) lg__sel.to = lg__sel.aim;
             lg_request_frame();
         } else lg__sel.dragging = 0;
     }
