@@ -13,6 +13,8 @@ typedef struct lg__box {            /* a window or a panel */
     unsigned int id;
     lg__rect rect, inner;
     float scroll, content_w, content_h, pad;
+    float scroll_to;                /* asked for by lg_set_scroll_y, */
+    int scroll_asked;               /* applied once the contents are measured */
     float row_height;
     int row_count;
     int z, flags, last_frame, is_window, is_popup, has_bar;

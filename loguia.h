@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.0"
+#define LOGUIA_VERSION "0.8.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -399,6 +399,15 @@ LGDEF void lg_dock_load(const char *text);
 LGDEF void lg_begin_panel(const char *name, float w, float h, int flags);
 LGDEF void lg_end_panel(void);
 
+/* Scrolling from code, for the panel or window being filled. Positions are in pixels from the
+   top. lg_scroll_max_y is how far it could be scrolled when it was last drawn, 0 if it all fits.
+   lg_set_scroll_y takes effect when the panel or window ends and is kept within its contents,
+   so a very large number means "to the end". To follow a log unless the user scrolled up:
+       if (lg_scroll_max_y() - lg_scroll_y() < 40) lg_set_scroll_y(1e9f); */
+LGDEF float lg_scroll_y(void);
+LGDEF float lg_scroll_max_y(void);
+LGDEF void lg_set_scroll_y(float y);
+
 /* A popup floats above everything and closes on a click outside it or on Escape.
        if (lg_button("Menu")) lg_open_popup("menu");
        if (lg_begin_popup("menu")) { if (lg_selectable("Save", 0)) save(); lg_end_popup(); }
@@ -489,7 +498,8 @@ enum {
     LG_EDIT_READ_ONLY       = 2,     /* the text can be selected and copied, not changed */
     LG_EDIT_NO_LINE_NUMBERS = 4,
     LG_EDIT_PASSWORD        = 8,     /* one-line fields: every character shows as a dot, nothing is copied */
-    LG_EDIT_KEEP_FOCUS      = 16     /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_KEEP_FOCUS      = 16,    /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_ENTER_SUBMITS   = 32     /* editors: Enter returns LG_INPUT_ENTER, Shift+Enter starts a new line */
 };
 
 LGDEF void lg_text(const char *text);
@@ -535,7 +545,8 @@ LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, 
    of it is kept. hint may be 0. Showing the same label with lg_input_text_hint reveals the text. */
 LGDEF int lg_input_password(const char *label, const char *hint, char *buffer, int capacity);
 /* An editor for text with many lines, with line numbers and undo. w, h as for a panel.
-   The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_CHANGED or 0. */
+   The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_* bits; LG_INPUT_ENTER only with
+   LG_EDIT_ENTER_SUBMITS, for a message box or a console line that may hold several lines. */
 LGDEF int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags);
 /* A drop-down list: 1 when another item was picked. */
 LGDEF int lg_combo(const char *label, int *current, const char *const *items, int count);
@@ -1896,6 +1907,8 @@ typedef struct lg__box {            /* a window or a panel */
     unsigned int id;
     lg__rect rect, inner;
     float scroll, content_w, content_h, pad;
+    float scroll_to;                /* asked for by lg_set_scroll_y, */
+    int scroll_asked;               /* applied once the contents are measured */
     float row_height;
     int row_count;
     int z, flags, last_frame, is_window, is_popup, has_bar;
@@ -5053,6 +5066,12 @@ static void lg__box_end(lg__box *b) {
     b->content_h = b->lay.max_y - (b->inner.y + pad - b->scroll);
     needs_bar = !(b->flags & LG_WINDOW_NO_SCROLL) && b->content_h > view + 0.5f;
     if (b->has_bar != needs_bar) lg_request_frame();            /* the next layout uses the new width */
+    if (b->scroll_asked) {      /* only now: changing it earlier would upset the measuring above */
+        float to = needs_bar ? lg__floor(lg__clamp(b->scroll_to, 0, b->content_h - view)) : 0;
+        if (needs_bar && to != b->scroll) { b->scroll = to; lg_request_frame(); }
+        /* when the scrollbar has just come or gone, the contents rewrap: ask once more */
+        if (b->has_bar == needs_bar) b->scroll_asked = 0;
+    }
     if (!needs_bar) {
         b->scroll = 0;
         if (c->scroll_box == b) c->scroll_box = 0;
@@ -5081,6 +5100,21 @@ static void lg__box_end(lg__box *b) {
     }
     lg__pop_clip();
     lg_pop_id();
+}
+
+LGDEF float lg_scroll_y(void) { return lg__c.box ? lg__c.box->scroll : 0; }
+
+LGDEF float lg_scroll_max_y(void) {
+    lg__box *b = lg__c.box;
+    if (!b || (b->flags & LG_WINDOW_NO_SCROLL)) return 0;
+    return lg__max(0, b->content_h - lg__max(0, b->inner.h - 2 * b->pad));
+}
+
+LGDEF void lg_set_scroll_y(float y) {
+    lg__box *b = lg__c.box;
+    if (!b || y != y) return;           /* not a number */
+    b->scroll_to = y;
+    b->scroll_asked = 1;
 }
 
 enum {
@@ -7122,6 +7156,7 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
     int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), result = 0, i, a, e, kind = 0, pushed = 0;
     const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
+    int submits = multi && !fixed && (flags & LG_EDIT_ENTER_SUBMITS) && !sh[LG_KEY_ENTER];
 
     c->focus_seen = 1;
     if (c->caret > len) c->caret = len;
@@ -7134,7 +7169,7 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
     if (!fixed) {
         if (c->nchars) kind = 1;
         if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
-            (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
+            (multi && !by_key && ((c->key_pressed[LG_KEY_ENTER] && !submits) || c->key_pressed[LG_KEY_TAB]))) kind = 2;
         if (secret) kind = 0;           /* no copies of a password in the history */
         if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
     }
@@ -7143,7 +7178,8 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
         result |= lg__type(buf, cap, u, lg__utf8_put(c->chars[i], u));
     }
     if (multi && !by_key && !fixed) {
-        for (i = c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
+        for (i = submits ? 0 : c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
+        if (submits && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) result |= LG_INPUT_ENTER;
         for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
     }
     len = (int)strlen(buf);

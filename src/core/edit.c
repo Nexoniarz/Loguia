@@ -234,6 +234,7 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
     int multi = flags & LG__EDIT_MULTI, fixed = flags & LG_EDIT_READ_ONLY, secret = !multi && (flags & LG_EDIT_PASSWORD);
     int len = (int)strlen(buf), result = 0, i, a, e, kind = 0, pushed = 0;
     const unsigned char *ctrl = c->key_ctrl, *sh = c->key_shift;
+    int submits = multi && !fixed && (flags & LG_EDIT_ENTER_SUBMITS) && !sh[LG_KEY_ENTER];
 
     c->focus_seen = 1;
     if (c->caret > len) c->caret = len;
@@ -246,7 +247,7 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
     if (!fixed) {
         if (c->nchars) kind = 1;
         if (c->key_pressed[LG_KEY_BACKSPACE] || c->key_pressed[LG_KEY_DELETE] || ctrl[LG_KEY_X] || ctrl[LG_KEY_V] ||
-            (multi && !by_key && (c->key_pressed[LG_KEY_ENTER] || c->key_pressed[LG_KEY_TAB]))) kind = 2;
+            (multi && !by_key && ((c->key_pressed[LG_KEY_ENTER] && !submits) || c->key_pressed[LG_KEY_TAB]))) kind = 2;
         if (secret) kind = 0;           /* no copies of a password in the history */
         if (kind && !(kind == 1 && c->undo_kind == 1 && c->nundo && c->time - c->undo_time < 1.0)) pushed = lg__snap_push(c->undo, &c->nundo, buf);
     }
@@ -255,7 +256,8 @@ static int lg__edit_keys(unsigned int id, char *buf, int cap, int flags, float w
         result |= lg__type(buf, cap, u, lg__utf8_put(c->chars[i], u));
     }
     if (multi && !by_key && !fixed) {
-        for (i = c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
+        for (i = submits ? 0 : c->key_pressed[LG_KEY_ENTER]; i > 0; i--) result |= lg__type(buf, cap, "\n", 1);
+        if (submits && c->key_pressed[LG_KEY_ENTER] && !c->compose[0]) result |= LG_INPUT_ENTER;
         for (i = c->key_pressed[LG_KEY_TAB]; i > 0; i--) result |= lg__type(buf, cap, "    ", 4);
     }
     len = (int)strlen(buf);

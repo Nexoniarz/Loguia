@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.8.0"
+#define LOGUIA_VERSION "0.8.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -280,6 +280,15 @@ LGDEF void lg_dock_load(const char *text);
 LGDEF void lg_begin_panel(const char *name, float w, float h, int flags);
 LGDEF void lg_end_panel(void);
 
+/* Scrolling from code, for the panel or window being filled. Positions are in pixels from the
+   top. lg_scroll_max_y is how far it could be scrolled when it was last drawn, 0 if it all fits.
+   lg_set_scroll_y takes effect when the panel or window ends and is kept within its contents,
+   so a very large number means "to the end". To follow a log unless the user scrolled up:
+       if (lg_scroll_max_y() - lg_scroll_y() < 40) lg_set_scroll_y(1e9f); */
+LGDEF float lg_scroll_y(void);
+LGDEF float lg_scroll_max_y(void);
+LGDEF void lg_set_scroll_y(float y);
+
 /* A popup floats above everything and closes on a click outside it or on Escape.
        if (lg_button("Menu")) lg_open_popup("menu");
        if (lg_begin_popup("menu")) { if (lg_selectable("Save", 0)) save(); lg_end_popup(); }
@@ -370,7 +379,8 @@ enum {
     LG_EDIT_READ_ONLY       = 2,     /* the text can be selected and copied, not changed */
     LG_EDIT_NO_LINE_NUMBERS = 4,
     LG_EDIT_PASSWORD        = 8,     /* one-line fields: every character shows as a dot, nothing is copied */
-    LG_EDIT_KEEP_FOCUS      = 16     /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_KEEP_FOCUS      = 16,    /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_ENTER_SUBMITS   = 32     /* editors: Enter returns LG_INPUT_ENTER, Shift+Enter starts a new line */
 };
 
 LGDEF void lg_text(const char *text);
@@ -416,7 +426,8 @@ LGDEF int lg_input_text_hint(const char *label, const char *hint, char *buffer, 
    of it is kept. hint may be 0. Showing the same label with lg_input_text_hint reveals the text. */
 LGDEF int lg_input_password(const char *label, const char *hint, char *buffer, int capacity);
 /* An editor for text with many lines, with line numbers and undo. w, h as for a panel.
-   The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_CHANGED or 0. */
+   The label is only its name. flags: LG_EDIT_* (0 for none). Returns LG_INPUT_* bits; LG_INPUT_ENTER only with
+   LG_EDIT_ENTER_SUBMITS, for a message box or a console line that may hold several lines. */
 LGDEF int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags);
 /* A drop-down list: 1 when another item was picked. */
 LGDEF int lg_combo(const char *label, int *current, const char *const *items, int count);

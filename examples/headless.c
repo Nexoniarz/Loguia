@@ -714,6 +714,61 @@ static void v06(const char *dir) {
     lg_set_clipboard(0, 0, 0);
 }
 
+/* 0.8.1: scrolling from code, and an editor where Enter submits */
+static int v081_rows = 3, v081_follow, v081_to = -1, v081_result;
+static float v081_y, v081_max;
+static char v081_text[64];
+static void v081_ui(void) {
+    int i;
+    lg_begin_frame(W, H, 1.0f / 60);
+    lg_begin("v081", 20, 20, 300, 320, 0);
+    lg_begin_panel("log", 0, 120, 0);
+    for (i = 0; i < v081_rows; i++) lg_text("a line");
+    v081_y = lg_scroll_y(); v081_max = lg_scroll_max_y();
+    if (v081_follow) lg_set_scroll_y(1e30f);
+    if (v081_to >= 0) { lg_set_scroll_y((float)v081_to); v081_to = -1; }
+    lg_end_panel();
+    v081_result |= lg_input_text_multiline("##say", v081_text, sizeof v081_text, 0, 100,
+                                           LG_EDIT_ENTER_SUBMITS | LG_EDIT_NO_LINE_NUMBERS);
+    lg_end();
+    lg_end_frame();
+}
+static void v081(void) {
+    int i;
+    float end;
+    v081_follow = 1;
+    for (i = 0; i < 3; i++) v081_ui();
+    CHECK(v081_y == 0 && v081_max == 0);                    /* it all fits: nothing to scroll */
+    v081_rows = 40;
+    for (i = 0; i < 4; i++) v081_ui();
+    CHECK(v081_max > 0 && v081_y >= v081_max - 1);          /* followed to the end */
+    end = v081_max;
+    for (i = 0; i < 4; i++) v081_ui();
+    CHECK(v081_max == end);                                 /* scrolling does not change the measured height */
+    v081_follow = 0; v081_to = 10; v081_ui(); v081_ui();
+    CHECK(v081_y == 10);
+    v081_to = -1; v081_rows = 2; v081_ui(); v081_ui(); v081_ui();
+    CHECK(v081_y == 0 && v081_max == 0);
+
+    {   /* click into the editor */
+        lg_input_mouse_pos(120, 230); v081_ui();
+        lg_input_mouse_button(0, 1); v081_ui();
+        lg_input_mouse_button(0, 0); v081_ui();
+    }
+    lg_input_char('a'); v081_ui();
+    CHECK(strcmp(v081_text, "a") == 0);
+    lg_input_key(LG_KEY_SHIFT, 1);
+    lg_input_key(LG_KEY_ENTER, 1); v081_ui(); lg_input_key(LG_KEY_ENTER, 0);
+    lg_input_key(LG_KEY_SHIFT, 0); v081_ui();
+    CHECK(strcmp(v081_text, "a\n") == 0);                  /* Shift+Enter: a new line */
+    v081_result = 0;
+    lg_input_char('b');
+    lg_input_key(LG_KEY_ENTER, 1); lg_input_key(LG_KEY_ENTER, 0); v081_ui();    /* a tap within one frame */
+    CHECK((v081_result & LG_INPUT_ENTER) && strcmp(v081_text, "a\nb") == 0);
+    lg_input_char('c'); v081_ui();
+    CHECK(strcmp(v081_text, "a\nbc") == 0);                /* the keyboard stayed */
+}
+
 /* style packs: the same few parts in each look, with a menu open */
 static char sty_text[64] = "Some text";
 static int sty_check = 1, sty_pick = 1;
@@ -2609,6 +2664,7 @@ int main(int argc, char **argv) {
 
     v05(dir);
     v06(dir);
+    v081();
     accessibility(dir);
     drag_and_drop(dir);
     styles(dir);

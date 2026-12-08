@@ -149,6 +149,9 @@ These functions manage Loguia containers inside a frame. Call `lg_end` after eve
 | `void lg_end(void)` | Ends the Loguia window opened by `lg_begin`. |
 | `void lg_begin_panel(const char *name, float w, float h, int flags)` | Begins a scrolling panel inside the current container. Positive sizes are fixed, zero fills the available space and a negative size leaves that much space free. |
 | `void lg_end_panel(void)` | Ends the current panel. |
+| `float lg_scroll_y(void)` | How far the current panel or window is scrolled, in pixels. |
+| `float lg_scroll_max_y(void)` | How far it could be scrolled when last drawn; 0 if everything fits. |
+| `void lg_set_scroll_y(float y)` | Scrolls the current panel or window when it ends. Kept within the contents, so a very large number means "to the end". |
 | `void lg_dock_window(const char *title, const char *next_to, int side, float share)` | Docks a window by title next to another titled window or against the screen when `next_to` is `NULL`. `share` is the fraction to take, with zero using the default. Use `LG_DOCK_NONE` to float it. |
 | `void lg_dock_space(float *x, float *y, float *w, float *h)` | Writes the rectangle left by docked windows and the main menu bar. |
 | `int lg_dock_save(char *buffer, int capacity)` | Writes saved dock and window geometry as text. Returns the required length excluding the terminator. The text fits when the result is less than `capacity`. |
@@ -225,7 +228,7 @@ Pass mutable state for controls that edit a value. Text buffers hold null-termin
 | `void lg_set_edit_menu_words(const char *const words[6])` | Localizes Undo, Cut, Copy, Paste, Delete and Select all, in that order. Keep the array and strings alive while in use. Pass `NULL` to restore English. |
 | `int lg_input_text_hint(const char *label, const char *hint, char *buffer, int capacity)` | Edits one line and shows a hint while the field is empty. Returns `LG_INPUT_*` bits. |
 | `int lg_input_password(const char *label, const char *hint, char *buffer, int capacity)` | Edits a masked single line with an optional hint. Disables copy, cut and password undo snapshots. Returns `LG_INPUT_*` bits. The caller retains the original buffer. |
-| `int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags)` | Edits multiple lines with the supplied dimensions and `LG_EDIT_*` flags. Returns `LG_INPUT_CHANGED` when the buffer changes. |
+| `int lg_input_text_multiline(const char *label, char *buffer, int capacity, float w, float h, int flags)` | Edits multiple lines with the supplied dimensions and `LG_EDIT_*` flags. Returns `LG_INPUT_CHANGED` when the buffer changes, and `LG_INPUT_ENTER` on Enter with `LG_EDIT_ENTER_SUBMITS`. |
 | `int lg_combo(const char *label, int *current, const char *const *items, int count)` | Shows a drop-down with a supplied array of choices and updates the current index. Returns 1 when the choice changes. |
 | `int lg_begin_combo(const char *label, const char *preview)` | Opens a drop-down for custom contents. Use `lg_end_popup` after a successful begin. |
 | `int lg_tabs(const char *name, const char *const *labels, int count, int *current)` | Draws a tab bar and updates the selected index. Returns 1 when the selection changes. Draw the selected tab's body separately. |
@@ -618,7 +621,8 @@ enum {
     LG_EDIT_READ_ONLY       = 2,     /* the text can be selected and copied, not changed */
     LG_EDIT_NO_LINE_NUMBERS = 4,
     LG_EDIT_PASSWORD        = 8,     /* one-line fields: every character shows as a dot, nothing is copied */
-    LG_EDIT_KEEP_FOCUS      = 16     /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_KEEP_FOCUS      = 16,    /* one-line fields: Enter leaves the keyboard in the field, as in a search box */
+    LG_EDIT_ENTER_SUBMITS   = 32     /* editors: Enter returns LG_INPUT_ENTER, Shift+Enter starts a new line */
 };
 
 typedef const char *(*lg_list_text)(int row, void *user);

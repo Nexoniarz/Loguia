@@ -50,6 +50,12 @@ static void lg__box_end(lg__box *b) {
     b->content_h = b->lay.max_y - (b->inner.y + pad - b->scroll);
     needs_bar = !(b->flags & LG_WINDOW_NO_SCROLL) && b->content_h > view + 0.5f;
     if (b->has_bar != needs_bar) lg_request_frame();            /* the next layout uses the new width */
+    if (b->scroll_asked) {      /* only now: changing it earlier would upset the measuring above */
+        float to = needs_bar ? lg__floor(lg__clamp(b->scroll_to, 0, b->content_h - view)) : 0;
+        if (needs_bar && to != b->scroll) { b->scroll = to; lg_request_frame(); }
+        /* when the scrollbar has just come or gone, the contents rewrap: ask once more */
+        if (b->has_bar == needs_bar) b->scroll_asked = 0;
+    }
     if (!needs_bar) {
         b->scroll = 0;
         if (c->scroll_box == b) c->scroll_box = 0;
@@ -78,6 +84,21 @@ static void lg__box_end(lg__box *b) {
     }
     lg__pop_clip();
     lg_pop_id();
+}
+
+LGDEF float lg_scroll_y(void) { return lg__c.box ? lg__c.box->scroll : 0; }
+
+LGDEF float lg_scroll_max_y(void) {
+    lg__box *b = lg__c.box;
+    if (!b || (b->flags & LG_WINDOW_NO_SCROLL)) return 0;
+    return lg__max(0, b->content_h - lg__max(0, b->inner.h - 2 * b->pad));
+}
+
+LGDEF void lg_set_scroll_y(float y) {
+    lg__box *b = lg__c.box;
+    if (!b || y != y) return;           /* not a number */
+    b->scroll_to = y;
+    b->scroll_asked = 1;
 }
 
 enum {
