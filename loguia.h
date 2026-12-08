@@ -7602,14 +7602,23 @@ LGDEF void lg_soft_render(unsigned char *rgba, int w, int h) {
 
 LGDEF void lg_gl_init(void) {
     const lg_font *f = lg_get_font();
+    /* the host's texture binding and upload settings come back afterwards; a row length
+       or skip left set by the host would also garble the font */
+    glPushAttrib(GL_TEXTURE_BIT);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     if (!lg__current->gl_font) glGenTextures(1, &lg__current->gl_font);
     glBindTexture(GL_TEXTURE_2D, lg__current->gl_font);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, f->width, f->height, 0, GL_ALPHA, GL_UNSIGNED_BYTE, f->pixels);
     lg__current->gl_pixels = f->pixels;
     lg__current->gl_version = f->version;
+    glPopClientAttrib();
+    glPopAttrib();
 }
 LGDEF void lg_gl_shutdown(void) {
     if (lg__current->gl_font) glDeleteTextures(1, &lg__current->gl_font);
@@ -15779,9 +15788,13 @@ static const char *lg__mac_get_clip(void *user) {
     const char *utf8 = text ? ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String")) : 0;
     (void)user;
     if (!utf8) return "";
-    LOGUIA_FREE(lg__w.clip);            /* the system's own copy lives only until the end of the frame */
-    lg__w.clip = (char *)LOGUIA_MALLOC(strlen(utf8) + 1);
-    strcpy(lg__w.clip, utf8);
+    {                                   /* the system's own copy lives only until the end of the frame */
+        char *copy = (char *)LOGUIA_MALLOC(strlen(utf8) + 1);
+        if (!copy) return "";
+        strcpy(copy, utf8);
+        LOGUIA_FREE(lg__w.clip);
+        lg__w.clip = copy;
+    }
     return lg__w.clip;
 }
 static void lg__mac_set_clip(void *user, const char *text) {

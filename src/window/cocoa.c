@@ -76,9 +76,13 @@ static const char *lg__mac_get_clip(void *user) {
     const char *utf8 = text ? ((const char *(*)(id, SEL))objc_msgSend)(text, sel_registerName("UTF8String")) : 0;
     (void)user;
     if (!utf8) return "";
-    LOGUIA_FREE(lg__w.clip);            /* the system's own copy lives only until the end of the frame */
-    lg__w.clip = (char *)LOGUIA_MALLOC(strlen(utf8) + 1);
-    strcpy(lg__w.clip, utf8);
+    {                                   /* the system's own copy lives only until the end of the frame */
+        char *copy = (char *)LOGUIA_MALLOC(strlen(utf8) + 1);
+        if (!copy) return "";
+        strcpy(copy, utf8);
+        LOGUIA_FREE(lg__w.clip);
+        lg__w.clip = copy;
+    }
     return lg__w.clip;
 }
 static void lg__mac_set_clip(void *user, const char *text) {
