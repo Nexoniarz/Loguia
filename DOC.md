@@ -842,3 +842,7 @@ An "open file" / "choose folder" browser drawn with the current style. Define `L
 Not there yet: image thumbnails, drag and drop, and labels in other languages.
 
 Drag items onto a folder or a place in the sidebar to move them (nothing is overwritten). `lg_files_translate` replaces the English labels.
+
+## Selecting text
+
+Draw lines with `lg_select_text` between `lg_select_begin(id)` and `lg_select_end()` and the user can drag across them, double-click a word and copy with Ctrl+C or the right-click menu. `LG_FILES_SAVE` turns the file manager into a "save as" dialog (`lg_files_set_name` offers a name).

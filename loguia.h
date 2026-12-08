@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.14.0"
+#define LOGUIA_VERSION "0.15.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -360,6 +360,15 @@ LGDEF void lg_input_scroll(float dx, float dy);
 LGDEF void lg_input_key(int key, int down);                 /* call again for key repeats */
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
+/* Text that can be selected with the pointer and copied (Ctrl+C or the right-click menu), over
+   any number of lines. Draw the lines in reading order between begin and end. join: how a line
+   continues the one before it in the copy: 1 the same sentence (a wrapped line), 0 a new line,
+   -1 after an empty line. */
+LGDEF void lg_select_begin(const char *id);
+LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join);
+LGDEF int lg_select_end(void);                              /* 1 when something is selected */
+LGDEF const char *lg_select_get(void);                      /* the selected text */
+LGDEF void lg_select_labels(const char *copy, const char *select_all);   /* menu words, 0 for English */
 /* Puts text on the clipboard, for a "Copy" button. Nothing happens before lg_set_clipboard
    (the window modules call it for you). */
 LGDEF void lg_copy_text(const char *text);
@@ -951,7 +960,7 @@ LGDEF void lg_atspi_close(void);
        if (done > 0) use(lg_files_path(f, 0));
        if (done) { lg_files_close(f); f = 0; }                                                   */
 typedef struct lg_files lg_files;
-enum { LG_FILES_FOLDER = 1, LG_FILES_MULTIPLE = 2 };
+enum { LG_FILES_FOLDER = 1, LG_FILES_MULTIPLE = 2, LG_FILES_SAVE = 4 };
 LGDEF lg_files *lg_files_open(const char *folder, int flags);     /* folder: where to start, 0 for home */
 LGDEF int lg_files_show(lg_files *f, float w, float h);          /* 0 still choosing, 1 chosen, -1 cancelled */
 LGDEF int lg_files_count(const lg_files *f);                     /* how many were chosen */
@@ -959,6 +968,7 @@ LGDEF const char *lg_files_path(lg_files *f, int i);             /* UTF-8; valid
 LGDEF const char *lg_files_folder(const lg_files *f);            /* the folder being looked at */
 LGDEF void lg_files_go(lg_files *f, const char *folder);
 LGDEF void lg_files_close(lg_files *f);
+LGDEF void lg_files_set_name(lg_files *f, const char *name);   /* LG_FILES_SAVE: the name offered */
 /* Labels in another language: return the text for an English one, or 0 to keep it. */
 LGDEF void lg_files_translate(const char *(*translate)(const char *english));
 /* -------- src/header/retained.h */
@@ -8035,6 +8045,143 @@ LGDEF int lg_list_view(const char *name, int count, int *selected, lg_list_text 
     lg_virtual_list_end();
     return *selected != old;
 }
+/* -------- src/core/select.c */
+/* Selecting and copying drawn text: a chat, a log, a document. See lg_select_begin. */
+typedef struct { int line, at; } lg__sel_pos;
+static struct {
+    char region[64];
+    lg__sel_pos from, to, near;     /* anchor, other end, and where the pointer is this frame */
+    int has, dragging, pressed, line, active, last_count, near_set, want_menu, click_line;
+    double click_time;
+    char *copy;
+    size_t len, cap;
+} lg__sel;
+static const char *lg__sel_copy_label = "Copy", *lg__sel_all_label = "Select all";
+LGDEF void lg_select_labels(const char *copy, const char *select_all) {
+    lg__sel_copy_label = copy ? copy : "Copy";
+    lg__sel_all_label = select_all ? select_all : "Select all";
+}
+static int lg__sel_before(lg__sel_pos a, lg__sel_pos b) { return a.line < b.line || (a.line == b.line && a.at < b.at); }
+static void lg__sel_append(const char *s, size_t n) {
+    if (lg__sel.len + n + 1 > lg__sel.cap) {
+        size_t cap = (lg__sel.len + n + 1) * 2;
+        char *more = (char *)LOGUIA_MALLOC(cap);
+        if (!more) return;
+        if (lg__sel.len) memcpy(more, lg__sel.copy, lg__sel.len);
+        LOGUIA_FREE(lg__sel.copy);
+        lg__sel.copy = more;
+        lg__sel.cap = cap;
+    }
+    memcpy(lg__sel.copy + lg__sel.len, s, n);
+    lg__sel.len += n;
+    lg__sel.copy[lg__sel.len] = 0;
+}
+/* the byte offset whose left edge is nearest to x pixels into the text */
+static int lg__sel_offset(const char *s, float x) {
+    int i = 0, n = (int)strlen(s), next;
+    float before = 0, after;
+    while (i < n) {
+        for (next = i + 1; next < n && ((unsigned char)s[next] & 0xC0) == 0x80; next++) {}
+        after = lg__text_w(s, s + next);
+        if (x < (before + after) / 2) break;
+        before = after;
+        i = next;
+    }
+    return i;
+}
+static int lg__sel_word(unsigned char ch) { return ch >= 0x80 || ch == '_' || (ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'z'); }
+LGDEF void lg_select_begin(const char *id) {
+    if (strncmp(lg__sel.region, id, sizeof lg__sel.region - 1)) {
+        memset(lg__sel.region, 0, sizeof lg__sel.region);
+        strncpy(lg__sel.region, id, sizeof lg__sel.region - 1);
+        lg__sel.has = lg__sel.dragging = 0;
+    }
+    lg__sel.active = 1;
+    lg__sel.line = 0;
+    lg__sel.len = 0;
+    lg__sel.pressed = 0;
+    lg__sel.near_set = 0;
+}
+LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join) {
+    float h, w, mx, my;
+    int n, line, a = 0, b = 0;
+    if (!lg__sel.active) { lg_draw_text(x, y, text, rgba); return; }
+    line = lg__sel.line++;
+    n = (int)strlen(text);
+    h = lg_line_height();
+    w = lg_text_width(text);
+    lg_mouse(&mx, &my);
+    if (my >= y || !lg__sel.near_set) {      /* the last line starting above the pointer */
+        lg__sel.near.line = line;
+        lg__sel.near.at = my < y ? 0 : lg__sel_offset(text, mx - x);
+        lg__sel.near_set = 1;
+    }
+    if (lg__hover(lg__r(x - 4, y - 2, w + 24, h + 4)) && !lg__c.disabled) {
+        lg_set_mouse_cursor(LG_CURSOR_TEXT);
+        if (lg_mouse_pressed(0)) {
+            int twice = lg__sel.click_line == line && lg_time() - lg__sel.click_time < 0.4;
+            lg__sel.click_line = line;
+            lg__sel.click_time = lg_time();
+            lg__sel.from.line = lg__sel.to.line = line;
+            lg__sel.from.at = lg__sel.to.at = lg__sel_offset(text, mx - x);
+            lg__sel.pressed = lg__sel.has = 1;
+            lg__sel.dragging = !twice;
+            if (twice) {
+                while (lg__sel.from.at > 0 && lg__sel_word((unsigned char)text[lg__sel.from.at - 1])) lg__sel.from.at--;
+                while (lg__sel.to.at < n && lg__sel_word((unsigned char)text[lg__sel.to.at])) lg__sel.to.at++;
+            }
+        }
+        if (lg_mouse_pressed(1)) { lg__sel.want_menu = 1; lg__sel.pressed = 1; }
+    }
+    if (lg__sel.has) {
+        lg__sel_pos lo = lg__sel.from, hi = lg__sel.to;
+        if (lg__sel_before(hi, lo)) { lo = lg__sel.to; hi = lg__sel.from; }
+        if (line >= lo.line && line <= hi.line) {
+            a = line == lo.line ? (lo.at < n ? lo.at : n) : 0;
+            b = line == hi.line ? (hi.at < n ? hi.at : n) : n;
+            if (b > a) {
+                float left = lg__text_w(text, text + a), right = lg__text_w(text, text + b);
+                lg_draw_rect(x + left, y, right - left, h, lg_get_style()->colors[LG_COL_TEXT_SELECT]);
+            }
+            if (b > a || (line > lo.line && line < hi.line)) {
+                if (lg__sel.len) lg__sel_append(join > 0 ? " " : join < 0 ? "\n\n" : "\n", join < 0 ? 2 : 1);
+                lg__sel_append(text + a, (size_t)(b > a ? b - a : 0));
+            }
+        }
+    }
+    lg_draw_text(x, y, text, rgba);
+}
+LGDEF int lg_select_end(void) {
+    int some;
+    if (!lg__sel.active) return 0;
+    lg__sel.active = 0;
+    lg__sel.last_count = lg__sel.line;
+    if (lg__sel.dragging) {
+        if (lg_mouse_down(0)) {
+            if (lg__sel.near_set) lg__sel.to = lg__sel.near;
+            lg_request_frame();
+        } else lg__sel.dragging = 0;
+    }
+    /* a click on nothing, in this window, lets go of the selection */
+    if (lg_mouse_pressed(0) && !lg__sel.pressed && lg__c.win == lg__c.hover_win) lg__sel.has = 0;
+    some = lg__sel.has && lg__sel.len > 0;
+    if (some && lg_key_down(LG_KEY_CTRL) && lg_key_pressed(LG_KEY_C)) lg_copy_text(lg__sel.copy);
+    lg_push_id_str("##lgselect");
+    if (lg__sel.want_menu) { lg_open_popup("##menu"); lg__sel.want_menu = 0; }
+    if (lg_begin_popup("##menu")) {
+        if (some && lg_selectable(lg__sel_copy_label, 0)) lg_copy_text(lg__sel.copy);
+        if (lg_selectable(lg__sel_all_label, 0)) {
+            lg__sel.from.line = lg__sel.from.at = 0;
+            lg__sel.to.line = lg__sel.last_count - 1;
+            lg__sel.to.at = 1 << 28;
+            lg__sel.has = 1;
+        }
+        lg_end_popup();
+    }
+    lg_pop_id();
+    return some;
+}
+LGDEF const char *lg_select_get(void) { return lg__sel.has && lg__sel.len ? lg__sel.copy : ""; }
 /* -------- src/core/dock_text.c */
 /* ---------------------------------------------------------------- the docked layout as text */
 
@@ -19769,6 +19916,8 @@ struct lg_files {
     char drag[LG__FS_PATH], drop[LG__FS_PATH];
     float drag_x, drag_y;
     int dragging;
+    char save_name[LG__FS_NAME];
+    int replace;                    /* the name exists: a second press replaces it */
 };
 
 static const char *(*lg__fs_translate)(const char *english);
@@ -20274,6 +20423,11 @@ static int lg__fs_is_picked(const lg_files *f, const char *name) {
     return 0;
 }
 static void lg__fs_pick(lg_files *f, const char *name, int add) {
+    if (f->flags & LG_FILES_SAVE) {          /* picking a file offers its name */
+        char full[LG__FS_PATH];
+        lg__fs_entry e;
+        if (lg__fs_join(full, f->dir, name) && lg__fs_stat(full, &e) && !e.dir) { lg__fs_copy(f->save_name, name, sizeof f->save_name); f->replace = 0; }
+    }
     int i;
     if (!add) f->npicked = 0;
     for (i = 0; i < f->npicked; i++)
@@ -20289,7 +20443,28 @@ static void lg__fs_focus_path(const lg_files *f, char *out) {
     if (f->npicked) lg__fs_join(out, f->dir, f->picked[f->npicked - 1]);
     else lg__fs_copy(out, f->dir, LG__FS_PATH);
 }
+static void lg__fs_save(lg_files *f) {
+    char path[LG__FS_PATH];
+    lg__fs_entry e;
+    if (!f->save_name[0] || strchr(f->save_name, '/') || strchr(f->save_name, LG__FS_SEP) || !strcmp(f->save_name, ".") || !strcmp(f->save_name, "..")) {
+        lg__fs_copy(f->message, "That is not a name.", sizeof f->message);
+        return;
+    }
+    if (!lg__fs_join(path, f->dir, f->save_name)) return;
+    if (lg__fs_stat(path, &e)) {
+        if (e.dir) { lg__fs_go(f, path); return; }
+        if (!f->replace) { f->replace = 1; return; }
+    }
+    f->result = 1;
+}
 static void lg__fs_choose(lg_files *f) {
+    if (f->flags & LG_FILES_SAVE) {          /* Enter or a double click: a folder opens, else save */
+        char path[LG__FS_PATH];
+        lg__fs_entry e;
+        if (f->npicked == 1 && lg__fs_join(path, f->dir, f->picked[0]) && lg__fs_stat(path, &e) && e.dir) lg__fs_go(f, path);
+        else lg__fs_save(f);
+        return;
+    }
     char path[LG__FS_PATH];
     lg__fs_entry e;
     lg__fs_focus_path(f, path);
@@ -20899,14 +21074,17 @@ LGDEF void lg_files_go(lg_files *f, const char *folder) { if (f && folder) lg__f
 LGDEF const char *lg_files_folder(const lg_files *f) { return f ? f->dir : ""; }
 LGDEF int lg_files_count(const lg_files *f) {
     if (!f || f->result != 1) return 0;
+    if (f->flags & LG_FILES_SAVE) return 1;
     return f->npicked ? f->npicked : (f->flags & LG_FILES_FOLDER) ? 1 : 0;
 }
 LGDEF const char *lg_files_path(lg_files *f, int i) {
     if (!f || i < 0 || i >= lg_files_count(f)) return "";
+    if (f->flags & LG_FILES_SAVE) { lg__fs_join(f->result_path, f->dir, f->save_name); return f->result_path; }
     if (!f->npicked) return f->dir;
     lg__fs_join(f->result_path, f->dir, f->picked[i]);
     return f->result_path;
 }
+LGDEF void lg_files_set_name(lg_files *f, const char *name) { if (f && name) lg__fs_copy(f->save_name, name, sizeof f->save_name); }
 LGDEF void lg_files_close(lg_files *f) {
     int i;
     if (!f) return;
@@ -20918,7 +21096,7 @@ LGDEF void lg_files_close(lg_files *f) {
 }
 LGDEF int lg_files_show(lg_files *f, float w, float h) {
     lg_style *st = lg_get_style();
-    float x, y, side, info, main_w, top = 44, bottom = 46, body, spacing_x, spacing_y, pad, bx, cx, cy, view_w = 150, search_w;
+    float x, y, side, info, main_w, top = 44, bottom, body, spacing_x, spacing_y, pad, bx, cx, cy, view_w = 150, search_w;
     float padding_y;
     int result, typing = 0;
     if (!f) return -1;
@@ -20932,6 +21110,7 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
     padding_y = st->padding_y;
     if (lg_line_height() + 2 * st->padding_y > 30) st->padding_y = (30 - lg_line_height()) / 2;
     if (f->jobs || f->in) lg__fs_work(f);
+    bottom = (f->flags & LG_FILES_SAVE) ? 86.0f : 46.0f;
     lg_reserve(w, h, &x, &y);
     side = w >= 560 ? 180.0f : 0;
     info = w >= 760 ? 220.0f : 0;
@@ -21061,6 +21240,17 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
     /* the bottom row: a question, or the usual buttons */
     cy = y + h - bottom + 8;
     lg_draw_rect(x, y + h - bottom, w, 1, st->colors[LG_COL_SEPARATOR]);
+    if (f->flags & LG_FILES_SAVE) {
+        lg__fs_words(x + 4, cy + (30 - lg_line_height()) / 2, 90, lg__fs_t("Name"), st->colors[LG_COL_TEXT_DIM]);
+        lg_set_cursor(x + 96, cy + (30 - lg_line_height() - 2 * st->padding_y) / 2);
+        lg_set_next_width(w - 100);
+        if (lg_input_text("##savename", f->save_name, (int)sizeof f->save_name) & LG_INPUT_CHANGED) f->replace = 0;
+        if (lg_item_focused()) {
+            typing = 1;
+            if (lg_key_pressed(LG_KEY_ENTER)) lg__fs_save(f);
+        }
+        cy += 40;
+    }
     if (f->ask) {
         char question[LG__FS_NAME + 64];
         const char *yes = f->ask == LG__FS_ASK_TRASH ? "Move to trash" : f->ask == LG__FS_ASK_RENAME ? "Rename" : "Create";
@@ -21098,9 +21288,11 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
         lg__fs_words(x + 318, cy + (30 - lg_line_height()) / 2, w - 318 - 240, status, st->colors[LG_COL_TEXT_DIM]);
         lg__fs_focus_path(f, path);
         can = (f->flags & LG_FILES_FOLDER) ? 1 : f->npicked && lg__fs_stat(path, &e) && !e.dir;
+        if (f->flags & LG_FILES_SAVE) can = f->save_name[0] != 0;
         if (lg__fs_button("##cancel", lg__fs_t("Cancel"), x + w - 230, cy, 90, 30, 0, 1)) f->result = -1;
-        if (lg__fs_button("##choose", lg__fs_t((f->flags & LG_FILES_FOLDER) ? "Choose folder" : "Open"), x + w - 134, cy, 134, 30, 1, can))
-            lg__fs_choose(f);
+        if (lg__fs_button("##choose", lg__fs_t((f->flags & LG_FILES_SAVE) ? (f->replace ? "Replace?" : "Save") : (f->flags & LG_FILES_FOLDER) ? "Choose folder" : "Open"), x + w - 134, cy, 134, 30, 1, can)) {
+            if (f->flags & LG_FILES_SAVE) lg__fs_save(f); else lg__fs_choose(f);
+        }
     }
     lg__fs_dragged(f);
     f->drop[0] = 0;

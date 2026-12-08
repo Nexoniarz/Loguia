@@ -133,7 +133,7 @@ LGDEF void lg_atspi_close(void);
        if (done > 0) use(lg_files_path(f, 0));
        if (done) { lg_files_close(f); f = 0; }                                                   */
 typedef struct lg_files lg_files;
-enum { LG_FILES_FOLDER = 1, LG_FILES_MULTIPLE = 2 };
+enum { LG_FILES_FOLDER = 1, LG_FILES_MULTIPLE = 2, LG_FILES_SAVE = 4 };
 LGDEF lg_files *lg_files_open(const char *folder, int flags);     /* folder: where to start, 0 for home */
 LGDEF int lg_files_show(lg_files *f, float w, float h);          /* 0 still choosing, 1 chosen, -1 cancelled */
 LGDEF int lg_files_count(const lg_files *f);                     /* how many were chosen */
@@ -141,5 +141,6 @@ LGDEF const char *lg_files_path(lg_files *f, int i);             /* UTF-8; valid
 LGDEF const char *lg_files_folder(const lg_files *f);            /* the folder being looked at */
 LGDEF void lg_files_go(lg_files *f, const char *folder);
 LGDEF void lg_files_close(lg_files *f);
+LGDEF void lg_files_set_name(lg_files *f, const char *name);   /* LG_FILES_SAVE: the name offered */
 /* Labels in another language: return the text for an English one, or 0 to keep it. */
 LGDEF void lg_files_translate(const char *(*translate)(const char *english));

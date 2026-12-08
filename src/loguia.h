@@ -165,6 +165,7 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #endif
 #include "core/edit.c"
 #include "core/controls.c"
+#include "core/select.c"
 #include "core/dock_text.c"
 
 #ifdef LOGUIA_SOFTWARE

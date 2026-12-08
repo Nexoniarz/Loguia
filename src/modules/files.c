@@ -83,6 +83,8 @@ struct lg_files {
     char drag[LG__FS_PATH], drop[LG__FS_PATH];
     float drag_x, drag_y;
     int dragging;
+    char save_name[LG__FS_NAME];
+    int replace;                    /* the name exists: a second press replaces it */
 };
 
 static const char *(*lg__fs_translate)(const char *english);
@@ -588,6 +590,11 @@ static int lg__fs_is_picked(const lg_files *f, const char *name) {
     return 0;
 }
 static void lg__fs_pick(lg_files *f, const char *name, int add) {
+    if (f->flags & LG_FILES_SAVE) {          /* picking a file offers its name */
+        char full[LG__FS_PATH];
+        lg__fs_entry e;
+        if (lg__fs_join(full, f->dir, name) && lg__fs_stat(full, &e) && !e.dir) { lg__fs_copy(f->save_name, name, sizeof f->save_name); f->replace = 0; }
+    }
     int i;
     if (!add) f->npicked = 0;
     for (i = 0; i < f->npicked; i++)
@@ -603,7 +610,28 @@ static void lg__fs_focus_path(const lg_files *f, char *out) {
     if (f->npicked) lg__fs_join(out, f->dir, f->picked[f->npicked - 1]);
     else lg__fs_copy(out, f->dir, LG__FS_PATH);
 }
+static void lg__fs_save(lg_files *f) {
+    char path[LG__FS_PATH];
+    lg__fs_entry e;
+    if (!f->save_name[0] || strchr(f->save_name, '/') || strchr(f->save_name, LG__FS_SEP) || !strcmp(f->save_name, ".") || !strcmp(f->save_name, "..")) {
+        lg__fs_copy(f->message, "That is not a name.", sizeof f->message);
+        return;
+    }
+    if (!lg__fs_join(path, f->dir, f->save_name)) return;
+    if (lg__fs_stat(path, &e)) {
+        if (e.dir) { lg__fs_go(f, path); return; }
+        if (!f->replace) { f->replace = 1; return; }
+    }
+    f->result = 1;
+}
 static void lg__fs_choose(lg_files *f) {
+    if (f->flags & LG_FILES_SAVE) {          /* Enter or a double click: a folder opens, else save */
+        char path[LG__FS_PATH];
+        lg__fs_entry e;
+        if (f->npicked == 1 && lg__fs_join(path, f->dir, f->picked[0]) && lg__fs_stat(path, &e) && e.dir) lg__fs_go(f, path);
+        else lg__fs_save(f);
+        return;
+    }
     char path[LG__FS_PATH];
     lg__fs_entry e;
     lg__fs_focus_path(f, path);
@@ -1213,14 +1241,17 @@ LGDEF void lg_files_go(lg_files *f, const char *folder) { if (f && folder) lg__f
 LGDEF const char *lg_files_folder(const lg_files *f) { return f ? f->dir : ""; }
 LGDEF int lg_files_count(const lg_files *f) {
     if (!f || f->result != 1) return 0;
+    if (f->flags & LG_FILES_SAVE) return 1;
     return f->npicked ? f->npicked : (f->flags & LG_FILES_FOLDER) ? 1 : 0;
 }
 LGDEF const char *lg_files_path(lg_files *f, int i) {
     if (!f || i < 0 || i >= lg_files_count(f)) return "";
+    if (f->flags & LG_FILES_SAVE) { lg__fs_join(f->result_path, f->dir, f->save_name); return f->result_path; }
     if (!f->npicked) return f->dir;
     lg__fs_join(f->result_path, f->dir, f->picked[i]);
     return f->result_path;
 }
+LGDEF void lg_files_set_name(lg_files *f, const char *name) { if (f && name) lg__fs_copy(f->save_name, name, sizeof f->save_name); }
 LGDEF void lg_files_close(lg_files *f) {
     int i;
     if (!f) return;
@@ -1232,7 +1263,7 @@ LGDEF void lg_files_close(lg_files *f) {
 }
 LGDEF int lg_files_show(lg_files *f, float w, float h) {
     lg_style *st = lg_get_style();
-    float x, y, side, info, main_w, top = 44, bottom = 46, body, spacing_x, spacing_y, pad, bx, cx, cy, view_w = 150, search_w;
+    float x, y, side, info, main_w, top = 44, bottom, body, spacing_x, spacing_y, pad, bx, cx, cy, view_w = 150, search_w;
     float padding_y;
     int result, typing = 0;
     if (!f) return -1;
@@ -1246,6 +1277,7 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
     padding_y = st->padding_y;
     if (lg_line_height() + 2 * st->padding_y > 30) st->padding_y = (30 - lg_line_height()) / 2;
     if (f->jobs || f->in) lg__fs_work(f);
+    bottom = (f->flags & LG_FILES_SAVE) ? 86.0f : 46.0f;
     lg_reserve(w, h, &x, &y);
     side = w >= 560 ? 180.0f : 0;
     info = w >= 760 ? 220.0f : 0;
@@ -1375,6 +1407,17 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
     /* the bottom row: a question, or the usual buttons */
     cy = y + h - bottom + 8;
     lg_draw_rect(x, y + h - bottom, w, 1, st->colors[LG_COL_SEPARATOR]);
+    if (f->flags & LG_FILES_SAVE) {
+        lg__fs_words(x + 4, cy + (30 - lg_line_height()) / 2, 90, lg__fs_t("Name"), st->colors[LG_COL_TEXT_DIM]);
+        lg_set_cursor(x + 96, cy + (30 - lg_line_height() - 2 * st->padding_y) / 2);
+        lg_set_next_width(w - 100);
+        if (lg_input_text("##savename", f->save_name, (int)sizeof f->save_name) & LG_INPUT_CHANGED) f->replace = 0;
+        if (lg_item_focused()) {
+            typing = 1;
+            if (lg_key_pressed(LG_KEY_ENTER)) lg__fs_save(f);
+        }
+        cy += 40;
+    }
     if (f->ask) {
         char question[LG__FS_NAME + 64];
         const char *yes = f->ask == LG__FS_ASK_TRASH ? "Move to trash" : f->ask == LG__FS_ASK_RENAME ? "Rename" : "Create";
@@ -1412,9 +1455,11 @@ LGDEF int lg_files_show(lg_files *f, float w, float h) {
         lg__fs_words(x + 318, cy + (30 - lg_line_height()) / 2, w - 318 - 240, status, st->colors[LG_COL_TEXT_DIM]);
         lg__fs_focus_path(f, path);
         can = (f->flags & LG_FILES_FOLDER) ? 1 : f->npicked && lg__fs_stat(path, &e) && !e.dir;
+        if (f->flags & LG_FILES_SAVE) can = f->save_name[0] != 0;
         if (lg__fs_button("##cancel", lg__fs_t("Cancel"), x + w - 230, cy, 90, 30, 0, 1)) f->result = -1;
-        if (lg__fs_button("##choose", lg__fs_t((f->flags & LG_FILES_FOLDER) ? "Choose folder" : "Open"), x + w - 134, cy, 134, 30, 1, can))
-            lg__fs_choose(f);
+        if (lg__fs_button("##choose", lg__fs_t((f->flags & LG_FILES_SAVE) ? (f->replace ? "Replace?" : "Save") : (f->flags & LG_FILES_FOLDER) ? "Choose folder" : "Open"), x + w - 134, cy, 134, 30, 1, can)) {
+            if (f->flags & LG_FILES_SAVE) lg__fs_save(f); else lg__fs_choose(f);
+        }
     }
     lg__fs_dragged(f);
     f->drop[0] = 0;

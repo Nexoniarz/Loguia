@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.14.0"
+#define LOGUIA_VERSION "0.15.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -241,6 +241,15 @@ LGDEF void lg_input_scroll(float dx, float dy);
 LGDEF void lg_input_key(int key, int down);                 /* call again for key repeats */
 LGDEF void lg_input_char(unsigned int codepoint);           /* typed text, as Unicode */
 LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *user, const char *text), void *user);
+/* Text that can be selected with the pointer and copied (Ctrl+C or the right-click menu), over
+   any number of lines. Draw the lines in reading order between begin and end. join: how a line
+   continues the one before it in the copy: 1 the same sentence (a wrapped line), 0 a new line,
+   -1 after an empty line. */
+LGDEF void lg_select_begin(const char *id);
+LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join);
+LGDEF int lg_select_end(void);                              /* 1 when something is selected */
+LGDEF const char *lg_select_get(void);                      /* the selected text */
+LGDEF void lg_select_labels(const char *copy, const char *select_all);   /* menu words, 0 for English */
 /* Puts text on the clipboard, for a "Copy" button. Nothing happens before lg_set_clipboard
    (the window modules call it for you). */
 LGDEF void lg_copy_text(const char *text);
