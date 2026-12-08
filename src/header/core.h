@@ -146,6 +146,9 @@ LGDEF void lg_font_fallback(lg_font *font, lg_font *other);
    own picture at its size and line height. Both come from lg_font_load, and face has to stay alive
    as long as font is used. NULL takes the name away. Returns 0 when it cannot. */
 LGDEF int lg_font_family(lg_font *font, const char *name, lg_font *face);
+/* The built-in font as one that takes faces and fallbacks: use it like a loaded font, and
+   lg_font_free it. NULL with LOGUIA_NO_DEFAULT_FONT or without memory. */
+LGDEF lg_font *lg_font_builtin(void);
 
 LGDEF void lg_set_font(const lg_font *font);
 LGDEF const lg_font *lg_get_font(void);

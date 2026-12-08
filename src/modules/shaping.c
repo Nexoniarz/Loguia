@@ -5,6 +5,7 @@
 #include <limits.h>
 
 static hb_font_t *lg__shape_font(lg__tt *font) {
+    if (!font->data) return NULL;
     if (!font->shaper) {
         hb_blob_t *blob = hb_blob_create((const char *)font->data, (unsigned int)font->size, HB_MEMORY_MODE_READONLY, NULL, NULL);
         hb_face_t *face = hb_face_create(blob, 0);
@@ -64,7 +65,7 @@ static float lg__shape_part(const char *text, const char *end, const char *parag
     int *offsets = NULL;
     hb_script_t *scripts = NULL, script;
     hb_buffer_t *buffer = NULL;
-    lg__tt *font = (lg__tt *)lg__c.font.source;
+    lg__tt *font = lg__c.font.source && !((lg__tt *)lg__c.font.source)->builtin ? (lg__tt *)lg__c.font.source : NULL;
     FriBidiParType base = direction == LG_TEXT_RTL ? FRIBIDI_PAR_RTL : direction == LG_TEXT_LTR ? FRIBIDI_PAR_LTR : FRIBIDI_PAR_ON;
     const char *p;
     int n = 0, first = 0, last = 0, i, shaped = 0;

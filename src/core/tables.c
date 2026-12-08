@@ -29,6 +29,8 @@ LGDEF void lg_begin_table(const char *name, int columns, const float *widths, in
     int i, shared = 0;
     LOGUIA_ASSERT(c->box && !t->on && "tables go inside a window, and not inside each other");
     LOGUIA_ASSERT(columns >= 1 && columns <= LOGUIA_MAX_COLUMNS && "raise LOGUIA_MAX_COLUMNS");
+    lg__im_begin(LG__CSS_TABLE, lg__id(name), name, 0, 0);
+    lg__im_mark(t);
     l = &c->box->lay;
     l->same_line = 0;
     t->colx[0] = l->x0 + l->indent;
@@ -115,6 +117,7 @@ LGDEF void lg_end_table(void) {
     l->max_y = lg__max(l->max_y, t->bottom);
     l->same_line = 0; l->has_item = 1;
     t->on = 0;
+    lg__im_close(t);
 }
 LGDEF int lg_table_sort(int *column, int *descending) {
     int v;

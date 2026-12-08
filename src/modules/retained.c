@@ -10,8 +10,14 @@ enum { LG__S_HOVER = 1, LG__S_ACTIVE = 2, LG__S_FOCUS = 4, LG__S_CHECKED = 8 };
 typedef struct lg__css lg__css;
 struct lg__css_node;
 static void lg__css_free(lg__css *css);
+/* a widget and what it is inside, for selectors such as `panel button` */
+typedef struct lg__css_who {
+    int kind, states;
+    const char *name, *classes;
+    const struct lg__css_who *up;
+} lg__css_who;
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
-                                  int states, float *width, float *height, float *effect);
+                                  int states, const lg__css_who *up, float *width, float *height, float *effect);
 /* What lies around a styled widget while it draws: the same for retained and immediate mode. */
 typedef struct {
     lg_style prior, own;                /* before the widget's rules, and with them */
@@ -21,7 +27,7 @@ typedef struct {
     lg__rect clip0;
 } lg__css_scope;
 static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_node *fx, int kind, const char *name,
-                          const char *classes, int states, float *width, float *height);
+                          const char *classes, int states, const lg__css_who *up, float *width, float *height);
 static void lg__css_leave(lg__css_scope *s);
 static struct lg__css_node *lg__css_node_new(void);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
@@ -305,11 +311,25 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
 }
 
 /* the width a row's child asks for, from its .css or its own w; 0: a share of what is left */
+#define LG__CSS_DEEP 32
+/* the node's ancestors, nearest first, written into `chain` */
+static const lg__css_who *lg__node_above(const lg_node *node, lg__css_who *chain) {
+    const lg_node *p;
+    int n = 0, i;
+    for (p = node->parent; p && n < LG__CSS_DEEP; p = p->parent, n++) {
+        chain[n].kind = p->desc.kind; chain[n].states = p->states;
+        chain[n].name = p->name; chain[n].classes = p->classes;
+        chain[n].up = 0;
+    }
+    for (i = 0; i + 1 < n; i++) chain[i].up = &chain[i + 1];
+    return n ? chain : 0;
+}
 static float lg__node_wanted(lg_node *node) {
     float effect[9], w = -1, h;
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         lg_style outer = lg__c.style;
-        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &w, &h, effect);
+        lg__css_who chain[LG__CSS_DEEP];
+        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, lg__node_above(node, chain), &w, &h, effect);
         lg__c.style = outer;
     }
     if (w > 0) return w;
@@ -438,7 +458,8 @@ static int lg__node_draw(lg_node *node) {
     }
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
-        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h);
+        lg__css_who chain[LG__CSS_DEEP];
+        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, lg__node_above(node, chain), &w, &h);
         styled = 1;
         node->justify = (int)(scope.effect[6] + 0.5f); node->align = (int)(scope.effect[7] + 0.5f); node->wrap = scope.effect[8] > 0.5f;
         if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }

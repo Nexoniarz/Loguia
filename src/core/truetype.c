@@ -28,6 +28,7 @@ typedef struct lg__tt {
     struct lg__tt *next;            /* where missing characters come from */
     struct lg__tt *faces[3];        /* see lg_font_family */
     char face_names[3][32];
+    int builtin;                    /* made from the built-in picture: it has no outlines of its own */
     lg_glyph *glyphs;
     int count, cap, pen_x, pen_y, row_h, full;
     unsigned char *pixels_own;
@@ -482,11 +483,41 @@ static void lg__tt_sync(lg__tt *f) {
     f->font.version++;
     if (lg__c.font.source == f) lg__c.font = f->font;
 }
+#ifndef LOGUIA_NO_DEFAULT_FONT
+/* the built-in characters, with room below them for those of faces and fallbacks */
+static void lg__tt_builtin(lg__tt *f, int big) {
+    const char *const *rle = lg__font_rle;
+    const lg_glyph *glyphs = lg__glyphs;
+    int w = LG__ATLAS_W, h = LG__ATLAS_H, n = LG__FONT_GLYPHS, i;
+    float line = LG__FONT_LINE, scale = 1;
+    unsigned char *pixels;
+    lg_glyph *own;
+#ifdef LG__FONT2_GLYPHS
+    if (big) { rle = lg__font2_rle; glyphs = lg__glyphs2; w = LG__ATLAS2_W; h = LG__ATLAS2_H; n = LG__FONT2_GLYPHS; line = LG__FONT2_LINE; scale = 2; }
+#endif
+    (void)big;
+    pixels = lg__unpack_font(rle, w * h);
+    own = (lg_glyph *)LOGUIA_MALLOC((size_t)n * sizeof *own);
+    if (!pixels || !own) { LOGUIA_FREE(pixels); LOGUIA_FREE(own); return; }
+    memcpy(own, glyphs, (size_t)n * sizeof *own);
+    LOGUIA_FREE(f->pixels_own); LOGUIA_FREE(f->glyphs);
+    f->pixels_own = pixels; f->glyphs = own; f->count = f->cap = n; f->full = 0;
+    f->font.width = w; f->font.height = h;
+    f->font.line_height = line; f->font.scale = scale;
+    f->top = 0;
+    for (i = 0; i < n; i++) if (own[i].cp == 'H') f->top = (float)(own[i].yo + own[i].h);     /* the baseline */
+    f->pen_x = 0; f->pen_y = h; f->row_h = 0;
+    lg__tt_sync(f);
+}
+#endif
 /* starts the picture again: for another screen scale, or when it is full */
 static void lg__tt_reset(lg__tt *f, float scale) {
     float lh;
     if (scale <= 0) scale = 1;
     f->scale = scale;
+#ifndef LOGUIA_NO_DEFAULT_FONT
+    if (f->builtin) { lg__tt_builtin(f, scale >= 1.25f); return; }
+#endif
     f->k = f->pixels * scale / (float)f->units;
     lh = (float)(f->ascent - f->descent + f->gap) * f->k;
     f->font.line_height = lg__floor(lh + 0.5f);
@@ -540,18 +571,19 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     float zoom = eighths ? (float)eighths / 8 : 1;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
     if (key & LG__GLYPH_ID) {
+        if (f->builtin) return 0;
         if (cp >= (unsigned int)f->glyphs_total) return 0;
         gid = (int)cp;
     } else {
         int face = (int)(((key >> 29) & 1u) | ((key >> 31) << 1));
         if (face && f->faces[face - 1] && (gid = lg__tt_gid(f->faces[face - 1], cp)) != 0) src = f->faces[face - 1];
-        else for (; src && guard < 16; src = src->next, guard++) if ((gid = lg__tt_gid(src, cp)) != 0) break;
+        else for (; src && guard < 16; src = src->next, guard++) if (!src->builtin && (gid = lg__tt_gid(src, cp)) != 0) break;
         if (!gid || !src) return 0;
     }
     if (f->full) return 0;
     memset(&p, 0, sizeof p);
     memset(&g, 0, sizeof g);
-    p.k = f->pixels * f->scale * zoom / (float)src->units;
+    p.k = f->pixels * f->font.scale * zoom / (float)src->units;
     if (src->cff) lg__cff_outline(src, gid, &p);
     else { static const float id[6] = { 1, 0, 0, 1, 0, 0 }; lg__glyf_outline(src, gid, &p, id, 0); }
     for (i = 0; i < p.n; i++) {
@@ -710,6 +742,19 @@ static int lg__font_face(const char *name) {
 }
 /* the size of the current font's letters, what `font-size: 15px` is compared with */
 static float lg__font_em(void) { return lg__c.font.source ? ((lg__tt *)lg__c.font.source)->pixels : 15; }
+LGDEF lg_font *lg_font_builtin(void) {
+#ifndef LOGUIA_NO_DEFAULT_FONT
+    lg__tt *f = (lg__tt *)LOGUIA_MALLOC(sizeof *f);
+    if (!f) return 0;
+    memset(f, 0, sizeof *f);
+    f->builtin = 1; f->units = 1; f->pixels = 15;
+    f->font.source = f;
+    lg__tt_reset(f, lg__c.pixel_scale > 0 ? lg__c.pixel_scale : 1);
+    if (f->pixels_own) return &f->font;
+    LOGUIA_FREE(f);
+#endif
+    return 0;
+}
 LGDEF void lg_font_free(lg_font *font) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
     lg_context *ctx, *previous = lg__current;
@@ -751,6 +796,10 @@ LGDEF void lg_set_pixel_scale(float scale) {
 static unsigned int lg__zoom_eighths(void) {
     float z = lg__c.style.font_scale;
     if (!lg__c.font.source || (z > 0.99f && z < 1.01f)) return 0;
+    if (((lg__tt *)lg__c.font.source)->builtin) {       /* its own characters can only be stretched */
+        int face = lg__c.style.font_face;
+        if (face < 1 || face > 3 || !((lg__tt *)lg__c.font.source)->faces[face - 1]) return 0;
+    }
     z = lg__floor(z * 8 + 0.5f);
     return z < 1 ? 1 : z > 255 ? 255 : (unsigned int)z;
 }

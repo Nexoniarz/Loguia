@@ -27,16 +27,22 @@ static int lg__choice(const char *label, int value, int radio) {
     return clicked;
 }
 LGDEF int lg_radio(const char *label, int *selection, int choice) {
-    if (lg__choice(label, *selection == choice, 1) && *selection != choice) { *selection = choice; return 1; }
-    return 0;
+    int changed = 0;
+    lg__im_begin(LG__CSS_RADIO, lg__id(label), label, 0, 0);
+    if (lg__choice(label, *selection == choice, 1) && *selection != choice) { *selection = choice; changed = 1; }
+    lg__im_end(*selection == choice);
+    return changed;
 }
 LGDEF int lg_toggle(const char *label, int *value) {
-    if (!lg__choice(label, *value != 0, 0)) return 0;
-    *value = !*value;
-    return 1;
+    int clicked;
+    lg__im_begin(LG__CSS_TOGGLE, lg__id(label), label, 0, 0);
+    clicked = lg__choice(label, *value != 0, 0);
+    if (clicked) *value = !*value;
+    lg__im_end(*value != 0);
+    return clicked;
 }
 
-LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step) {
+static int lg__spin_int(const char *label, int *value, int min, int max, int step) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     unsigned int id = lg__id(label);
@@ -98,8 +104,15 @@ LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step)
     if (*value != old) lg_request_frame();
     return *value != old;
 }
+LGDEF int lg_spin_int(const char *label, int *value, int min, int max, int step) {
+    int result;
+    lg__im_begin(LG__CSS_SPIN, lg__id(label), label, 0, 0);
+    result = lg__spin_int(label, value, min, max, step);
+    lg__im_end(0);
+    return result;
+}
 
-LGDEF int lg_splitter(const char *name, lg_rect area, int axis, float *first_size, float first_min, float second_min,
+static int lg__splitter(const char *name, lg_rect area, int axis, float *first_size, float first_min, float second_min,
                       lg_rect *first, lg_rect *second) {
     lg__ctx *c = &lg__c;
     float length = axis == LG_VERTICAL ? area.h : area.w, bar, lo, hi, pos, mouse, requested;
@@ -139,12 +152,23 @@ LGDEF int lg_splitter(const char *name, lg_rect area, int axis, float *first_siz
     lg_request_frame();
     return 1;
 }
+LGDEF int lg_splitter(const char *name, lg_rect area, int axis, float *first_size, float first_min, float second_min,
+                      lg_rect *first, lg_rect *second) {
+    int result;
+    lg__im_begin(LG__CSS_SPLITTER, lg__id(name), name, 0, 0);
+    result = lg__splitter(name, area, axis, first_size, first_min, second_min, first, second);
+    lg__im_end(0);
+    return result;
+}
 
 LGDEF void lg_begin_toolbar(const char *name) {
-    lg__layout *lay = &lg__c.box->lay;
+    lg__layout *lay;
+    lg__im_begin(LG__CSS_TOOLBAR, lg__id(name), name, 0, 0);
+    lay = &lg__c.box->lay;
     lg_access_begin_group(LG_ROLE_TOOLBAR, name, lg__next_x(), lay->cy, lg_available_width(),
                           lg__line_h() + 2 * lg__c.style.padding_y);
     lg_push_id_str(name);
+    lg__im_mark((const void *)(size_t)(0x10000 + lg__c.nids));
 }
 LGDEF int lg_toolbar_button(const char *label) {
     int clicked = lg_button(label);
@@ -152,11 +176,15 @@ LGDEF int lg_toolbar_button(const char *label) {
     return clicked;
 }
 LGDEF void lg_toolbar_separator(void) {
-    lg__rect r = lg__place(1, lg__line_h());
+    lg__rect r;
+    lg__im_begin(LG_NODE_SEPARATOR, 0, 0, 0, 0);
+    r = lg__place(1, lg__line_h());
     lg__fill(r, lg__col(LG_COL_SEPARATOR));
+    lg__im_end(0);
     lg_same_line();
 }
 LGDEF void lg_end_toolbar(void) {
+    lg__im_close((const void *)(size_t)(0x10000 + lg__c.nids));
     lg__c.box->lay.same_line = 0;
     lg_pop_id();
     lg_access_end_group();
@@ -177,7 +205,9 @@ LGDEF int lg_virtual_list_begin(const char *name, int count, float row_height, f
     if (!b || (b->id == id && b->last_frame == c->frame)) return 0;
     total = row_height * (float)count;
     if (b->id == id) b->content_h = total;
+    lg__im_begin(LG__CSS_LIST, id, name, &w, &h);
     lg__begin_panel(id, name, w, h, 0);
+    lg__im_mark(c->box);             /* lg_end_panel closes it */
     b = c->box;
     b->row_height = row_height; b->row_count = count;
     view = lg__max(0, b->inner.h - 2 * b->pad);

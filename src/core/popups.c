@@ -96,7 +96,17 @@ static int lg__begin_popup(unsigned int id) {
 }
 LGDEF void lg_open_popup(const char *name) { lg__open_popup(lg__id(name), lg__c.mx, lg__c.my, 0); }
 LGDEF void lg_open_popup_at(const char *name, float x, float y) { lg__open_popup(lg__id(name), x, y, 0); }
-LGDEF int lg_begin_popup(const char *name) { return lg__begin_popup(lg__id(name)); }
+/* a popup with its `popup` rules on, until lg_end_popup */
+static int lg__styled_popup(unsigned int id, const char *name) {
+    int open;
+    if (!lg__c.sheet || !lg__popup_is_open(id)) return lg__begin_popup(id);
+    lg__im_begin(LG__CSS_POPUP, id, name, 0, 0);
+    open = lg__begin_popup(id);
+    if (open) lg__im_mark(lg__c.box);
+    else lg__im_end(0);
+    return open;
+}
+LGDEF int lg_begin_popup(const char *name) { return lg__styled_popup(lg__id(name), name); }
 LGDEF void lg_end_popup(void) {
     lg__ctx *c = &lg__c;
     lg__box *b = c->box;
@@ -110,11 +120,12 @@ LGDEF void lg_end_popup(void) {
     c->box = sv->box; c->win = sv->win; c->layer = sv->layer; c->nids = sv->nids; c->nclips = sv->nclips;
     c->item_id = sv->item_id; c->item_rect = sv->item_rect;
     c->item_hovered = sv->item_hovered; c->item_pressed = sv->item_pressed; c->item_key = sv->item_key;
+    lg__im_close(b);
 }
 LGDEF void lg_close_popup(void) { if (lg__c.pdepth > 0) lg__close_popups(lg__c.pdepth - 1); }
 LGDEF void lg_close_popups(void) { lg__close_popups(0); }
 
-LGDEF void lg_tooltip(const char *text) {
+static void lg__tooltip(const char *text) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     const char *p, *e;
@@ -155,4 +166,10 @@ LGDEF void lg_tooltip(const char *text) {
     }
     lg__pop_clip();
     c->layer = layer;
+}
+LGDEF void lg_tooltip(const char *text) {
+    if (!lg__c.sheet || !lg__c.item_hovered) { lg__tooltip(text); return; }    /* nothing will show */
+    lg__im_begin(LG__CSS_TOOLTIP, 0, 0, 0, 0);
+    lg__tooltip(text);
+    lg__im_end(0);
 }

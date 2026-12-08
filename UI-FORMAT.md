@@ -75,7 +75,9 @@ It looks like CSS but is not a browser. Anything unsupported is an error with it
 
 **Selectors:** a type, `*`, `.class`, `#id` and the states `:hover`, `:active`, `:focus`,
 `:checked`, combined (`button.primary:hover`) or listed (`input, slider`). One class per
-selector. No descendant or child selectors. `#id` beats `.class` and states, which beat a type;
+selector. `panel button` (anywhere inside) and `row > button` (directly inside) work, up to four
+parts. A state on an outer part only matches for widgets that have states, so `tree:checked label`
+works and `panel:hover button` never does. `#id` beats `.class` and states, which beat a type;
 between equals the later rule wins.
 
 | Property | Value | Notes |
@@ -155,8 +157,8 @@ reapplied, for example by `:hover`. Without `forwards`, the widget's own style r
 
 ## Fonts
 
-`font-family` picks a face you registered on the app's font. Both come from `lg_font_load`; the
-built-in font takes no faces. Line height stays the main font's, and shaped text (`LOGUIA_SHAPING`)
+`font-family` picks a face you registered on the app's font. Faces come from `lg_font_load`; the
+font is one from there too, or the built-in one through `lg_font_builtin()`. Line height stays the main font's, and shaped text (`LOGUIA_SHAPING`)
 keeps the main font.
 
 ```c
@@ -179,13 +181,16 @@ lg_set_next_class("primary");
 if (lg_button("Save##save")) save();          /* button.primary, #save */
 ```
 
-It styles windows, panels, trees, `lg_text`, `lg_text_wrapped`, buttons, checkboxes, sliders,
-inputs, selectables, progress bars and separators. Other widgets (menus, combos, tabs, tables,
-radio buttons) keep `lg_style`. `lg_text_colored` keeps your colour. `#name` is the label, or
-what follows `##` in it. There are no `row` or `column` rules: immediate mode lays out in code.
+It styles every widget. Besides the `.ui` types there are `radio`, `toggle`, `spin`, `toolbar`,
+`list`, `splitter`, `image`, `header`, `menubar`, `menu`, `menuitem`, `combo`, `tabs`, `table`,
+`popup` and `tooltip`. A `menu` or `combo` rule styles the word or field; its list is a `popup`.
+`tabs` styles the whole tab bar, and `table` everything in the table. `lg_text_colored` keeps
+your colour. `#name` is the label, or what follows `##` in it. There are no `row` or `column`
+rules: immediate mode lays out in code.
 To reload, load a new sheet, set it, and free the old one.
 
 ## Not there yet
 
-- Descendant and child selectors.
-- Rules for menus, combos, tabs, tables and radio buttons.
+- `+` and `~` sibling selectors, and more than one class in one part.
+- Single tabs, table rows and cells have no selectors of their own.
+- Font weight and style: add a bold or italic file as a face and name it in `font-family`.

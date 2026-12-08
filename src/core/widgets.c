@@ -243,9 +243,12 @@ LGDEF void lg_progress(float fraction, const char *text) {
 }
 
 LGDEF void lg_image(void *texture, float w, float h) {
-    lg__rect r = lg__place(w, h);
+    lg__rect r;
+    lg__im_begin(LG__CSS_IMAGE, 0, 0, 0, 0);
+    r = lg__place(w, h);
     lg__ax_add(LG_ROLE_IMAGE, 0, r, 0, 0, 0);
     lg__quad(r.x, r.y, r.w, r.h, 0, 0, 1, 1, 0xFFFFFFFF, texture);
+    lg__im_end(0);
 }
 
 /* a full-width row: used by selectables, tree nodes and headers. natural: the width it really
@@ -308,14 +311,15 @@ LGDEF int lg_begin_menu_bar(void) {
     float h = lg__line_h() + 2 * s->padding_y;
     LOGUIA_ASSERT(!c->in_bar && "lg_begin_menu_bar inside a menu bar");
     c->main_bar = !c->box;
+    lg__im_begin(LG__CSS_MENUBAR, 0, 0, 0, 0);
     if (c->main_bar) {          /* the main menu bar is a window that is nothing but its bar */
-        lg_begin("##mainmenu", 0, 0, 0, h, LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE | LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG__WINDOW_BAR);
+        lg__begin_window(0, "##mainmenu", 0, 0, 0, h, LG_WINDOW_NO_TITLE | LG_WINDOW_NO_MOVE | LG_WINDOW_NO_RESIZE | LG_WINDOW_NO_SCROLL | LG_WINDOW_NO_BACKGROUND | LG__WINDOW_BAR);
         c->bar_frame = c->frame; c->bar_h = h;
     }
     b = c->box;
     LOGUIA_ASSERT(b->is_window && !b->is_popup && "a menu bar goes right after lg_begin, not into a panel or a popup");
     b->bar = c->frame;          /* the window keeps room for the bar from the next frame on */
-    if (b->bar_h <= 0 || b->hidden) return 0;
+    if (b->bar_h <= 0 || b->hidden) { lg__im_end(0); return 0; }
     strip = lg__r(b->inner.x, b->bar_y, b->inner.w, b->bar_h);
     c->bar_lay = b->lay;
     lg__push_clip_raw(strip);
@@ -330,6 +334,7 @@ LGDEF int lg_begin_menu_bar(void) {
     c->in_bar = 1;
     c->ax_bar_mark = c->nax_stack;
     if (!c->main_bar) lg__ax_push(lg__ax_add(LG_ROLE_MENU_BAR, lg__hash("#menubar", 8, b->id), strip, 0, 0, 0));
+    lg__im_mark(&c->bar_lay);
     return 1;
 }
 LGDEF void lg_end_menu_bar(void) {
@@ -341,15 +346,18 @@ LGDEF void lg_end_menu_bar(void) {
     c->in_bar = 0;
     if (c->main_bar) lg_end();
     c->main_bar = 0;
+    lg__im_close(&c->bar_lay);
 }
 LGDEF int lg_begin_menu(const char *label) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     const char *e = lg__label_end(label);
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
-    float tw = lg__text_w(label, e);
+    float tw;
     int hov, clicked, open = lg__popup_is_open(pid);
     lg__rect r;
+    lg__im_begin(LG__CSS_MENU, id, label, 0, 0);
+    tw = lg__text_w(label, e);
     LOGUIA_ASSERT(c->box && "menus go into a menu bar or a popup");
     if (c->in_bar && !c->box->is_popup) {           /* in the bar: a word that opens the menu under it */
         lg__layout *l = &c->box->lay;
@@ -382,10 +390,11 @@ LGDEF int lg_begin_menu(const char *label) {
     open = lg__popup_is_open(pid);
     c->ax_popup_owner = lg__ax_add(LG_ROLE_MENU, id, r, label, e,
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
-    return lg__begin_popup(pid);
+    lg__im_end(open);
+    return lg__styled_popup(pid, label);
 }
 LGDEF void lg_end_menu(void) { lg_end_popup(); }
-LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
+static int lg__menu_item(const char *label, const char *shortcut, int checked) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     const char *e = lg__label_end(label);
@@ -403,6 +412,13 @@ LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
     if (hov && c->npopups > c->pdepth) lg__close_popups(c->pdepth);     /* a menu that was open beside another row closes */
     if (clicked) lg__close_popups(0);                                   /* picking closes the whole menu */
     return clicked;
+}
+LGDEF int lg_menu_item(const char *label, const char *shortcut, int checked) {
+    int result;
+    lg__im_begin(LG__CSS_MENUITEM, lg__id(label), label, 0, 0);
+    result = lg__menu_item(label, shortcut, checked);
+    lg__im_end(checked);
+    return result;
 }
 
 static int lg__tree_begin(unsigned int id, const char *label, int flags, int *open) {
@@ -447,7 +463,7 @@ LGDEF int lg_tree_begin(const char *label, int flags) {
 }
 LGDEF void lg_tree_end(void) { lg__im_close((const void *)(size_t)lg__c.nids); lg_unindent(0); lg_pop_id(); lg__ax_pop_to(lg__c.nax_stack - 1); }
 
-LGDEF int lg_header(const char *label, int default_open) {
+static int lg__header(const char *label, int default_open) {
     const char *e = lg__label_end(label);
     unsigned int id = lg__id(label);
     int hov, clicked, *open = lg__state(id, default_open);
@@ -464,13 +480,22 @@ LGDEF int lg_header(const char *label, int default_open) {
     lg__ring(r);
     return *open;
 }
+LGDEF int lg_header(const char *label, int default_open) {
+    int open;
+    lg__im_begin(LG__CSS_HEADER, lg__id(label), label, 0, 0);
+    open = lg__header(label, default_open);
+    lg__im_end(open);
+    return open;
+}
 
 LGDEF int lg_begin_combo(const char *label, const char *preview) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     unsigned int id = lg__id(label), pid = lg__hash("#popup", 6, id);
-    lg__rect r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y);
+    lg__rect r;
     int hov, open = lg__popup_is_open(pid), pressed;
+    lg__im_begin(LG__CSS_COMBO, id, label, 0, 0);
+    r = lg__place(lg__field_width(label), lg__line_h() + 2 * s->padding_y);
     lg__widget(id, r, &hov, 0);
     pressed = c->item_pressed || c->item_key;
     if (!lg__paint(LG_PART_COMBO, r, lg__hot(id, hov || open), 0, c->nav_show && c->nav_id == id, 0, open ? 1.0f : 0.0f, 0)) {
@@ -490,7 +515,8 @@ LGDEF int lg_begin_combo(const char *label, const char *preview) {
     c->ax_popup_owner = lg__ax_add(LG_ROLE_COMBO_BOX, id, r, label, lg__label_end(label),
                                    LG_ACCESS_FOCUSABLE | LG_ACCESS_EXPANDABLE | LG_ACCESS_HAS_POPUP | (open ? LG_ACCESS_EXPANDED : 0));
     lg__ax_set_text(c->ax_popup_owner, 2, preview, 0);
-    return lg__begin_popup(pid);
+    lg__im_end(0);
+    return lg__styled_popup(pid, label);
 }
 LGDEF int lg_combo(const char *label, int *current, const char *const *items, int count) {
     int i, changed = 0;
@@ -504,7 +530,7 @@ LGDEF int lg_combo(const char *label, int *current, const char *const *items, in
     return changed;
 }
 
-LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *current) {
+static int lg__tabs(const char *name, const char *const *labels, int count, int *current) {
     lg__ctx *c = &lg__c;
     lg_style *s = &c->style;
     lg__layout *l = &c->box->lay;
@@ -534,7 +560,14 @@ LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *c
     s->spacing_x = gap;
     lg__ax_pop_to(c->ax_tabs_mark);
     l->cy -= s->spacing_y;          /* the line sits right under the tabs */
-    lg_separator();
+    lg__separator(0);
     lg_pop_id();
     return changed;
+}
+LGDEF int lg_tabs(const char *name, const char *const *labels, int count, int *current) {
+    int result;
+    lg__im_begin(LG__CSS_TABS, lg__id(name), name, 0, 0);
+    result = lg__tabs(name, labels, count, current);
+    lg__im_end(0);
+    return result;
 }

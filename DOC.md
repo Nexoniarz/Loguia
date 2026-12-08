@@ -463,6 +463,7 @@ The format is described in [UI-FORMAT.md](UI-FORMAT.md).
 | `void lg_set_next_class(const char *classes)` | Classes for the next widget. |
 | `void lg_stylesheet_free(lg_stylesheet *sheet)` | Frees a sheet. |
 | `int lg_font_family(lg_font *font, const char *name, lg_font *face)` | Adds a named face for `font-family`. |
+| `lg_font *lg_font_builtin(void)` | The built-in font as one that takes faces and fallbacks. Free it with `lg_font_free`. |
 | `int lg_node_set_class(lg_node *node, const char *classes)` | Sets the names `.class` selectors match, separated by spaces. |
 
 ## Types and constants

@@ -227,6 +227,10 @@ static lg_context *lg__current = &lg__default_context;
 static lg_context *lg__native_context;
 #endif
 #define lg__c (lg__current->state)
+/* what a .css rule can name besides the node kinds: immediate-mode widgets */
+enum { LG__CSS_RADIO = 64, LG__CSS_TOGGLE, LG__CSS_SPIN, LG__CSS_TOOLBAR, LG__CSS_LIST, LG__CSS_SPLITTER, LG__CSS_IMAGE,
+       LG__CSS_HEADER, LG__CSS_MENUBAR, LG__CSS_MENU, LG__CSS_MENUITEM, LG__CSS_COMBO, LG__CSS_TABS, LG__CSS_TABLE,
+       LG__CSS_POPUP, LG__CSS_TOOLTIP, LG__CSS_END };
 /* .css on immediate-mode widgets (see css.c). All do nothing without lg_set_stylesheet. */
 static void lg__im_begin(int kind, unsigned int id, const char *label, float *w, float *h);
 static void lg__im_end(int checked);           /* a widget is done */
