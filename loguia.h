@@ -12113,6 +12113,7 @@ typedef struct {
     int bold, italic;                   /* 0: not given, 1: no, 2: yes */
     int media, root;                    /* the @media it is in, from 1; root: the :root rule */
     int decl, ndecl;                    /* its --variables and the values that use var() */
+    unsigned int late;                  /* what those values may give */
 } lg__css_rule;
 typedef struct { char name[32], value[160]; int line; } lg__css_decl;
 enum { LG__M_MIN_W, LG__M_MAX_W, LG__M_MIN_H, LG__M_MAX_H, LG__M_SCHEME, LG__M_MOTION };
@@ -12296,8 +12297,13 @@ static unsigned int lg__css_bits(const char *name) {
     int prop;
     if (!strcmp(name, "margin")) return 15u << LG__P_MARGIN;
     if (!strcmp(name, "outline")) return 1u << LG__P_OUTLINE_WIDTH | 1u << LG__P_OUTLINE_COLOR;
+    if (!strcmp(name, "box-shadow")) return 1u << LG__P_SHADOW | 1u << LG__P_SHADOW_COLOR;
     prop = lg__css_prop(name);
     return prop < 0 ? 0 : 1u << prop;
+}
+/* the ones it always gives: the colour of `outline` and `box-shadow` may be left out */
+static unsigned int lg__css_sure(const char *name) {
+    return lg__css_bits(name) & ~(!strcmp(name, "outline") ? 1u << LG__P_OUTLINE_COLOR : !strcmp(name, "box-shadow") ? 1u << LG__P_SHADOW_COLOR : 0u);
 }
 static int lg__css_time(lg__cp *c, float *out) {
     if (!lg__css_number(c, out)) return 0;
@@ -12629,9 +12635,9 @@ static int lg__css_value(lg__cp *c, lg__css *css, lg__css_rule *r, const char *n
     }
     return 1;
 }
-static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const char *name, const char *value, size_t n) {
+static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const char *name, const char *value) {
     lg__css_decl *d;
-    while (n && (value[n - 1] == ' ' || value[n - 1] == '\n' || value[n - 1] == '\t' || value[n - 1] == '\r')) n--;
+    size_t n = strlen(value);
     if (n >= sizeof d->value) return lg__css_fail(c, "value too long");
     if (css->ndecls == css->capdecls) {
         int cap = css->capdecls * 2 + 16;
@@ -12643,58 +12649,72 @@ static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const cha
     d = &css->decls[css->ndecls++];
     strcpy(d->name, name);
     d->line = c->line;
-    memcpy(d->value, value, n); d->value[n] = 0;
+    memcpy(d->value, value, n + 1);
     r->ndecl++;
     return 1;
 }
 /* name: value. Values with var() are kept as text until it is known which widget asks. */
 static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
-    char name[32], flat[192];
-    const char *start, *end;
-    int depth = 0, var = 0, calc = 0, i;
+    char name[32], text[192], flat[192];
+    const char *end;
+    int depth = 0, var, calc, i, n = 0, lines = 0, line;
     if (!lg__css_word(c, name, sizeof name)) return lg__css_fail(c, "expected a property");
     if (!lg__css_take(c, ':')) return lg__css_fail(c, "expected ':'");
     lg__css_space(c);
-    start = c->p;
-    for (end = start; *end && (depth || (*end != ';' && *end != '}')); end++) {
-        if (*end == '(') depth++;
-        else if (*end == ')') depth--;
-        if (!strncmp(end, "var(", 4)) var = 1;
-        if (!strncmp(end, "calc(", 5)) calc = 1;
+    /* the value as text: comments become spaces, and so do line breaks and tabs */
+    for (end = c->p; *end && (depth || (*end != ';' && *end != '}')); end++) {
+        char ch = *end;
+        if (end[0] == '/' && end[1] == '*') {
+            for (end += 2; *end && !(end[0] == '*' && end[1] == '/'); end++) lines += *end == '\n';
+            if (!*end) return lg__css_fail(c, "unfinished comment");
+            end++;
+            ch = ' ';
+        }
+        if (ch == '(') depth++;
+        else if (ch == ')') depth--;
+        else if (ch == '\n') { lines++; ch = ' '; }
+        else if (ch == '\t' || ch == '\r') ch = ' ';
+        if (ch == ' ' && (!n || text[n - 1] == ' ')) continue;
+        if (n < (int)sizeof text - 1) text[n] = ch;
+        n++;
     }
     if (depth) return lg__css_fail(c, "unmatched '('");
+    if (n >= (int)sizeof text) n = (int)sizeof text - 1;       /* too long for what stores it, which says so */
+    while (n && text[n - 1] == ' ') n--;
+    text[n] = 0;
+    var = strstr(text, "var(") != 0;
+    calc = strstr(text, "calc(") != 0;
+    line = c->line;
     if (name[0] == '-' && name[1] == '-') {
-        c->p = end;
-        return lg__css_keep_decl(c, css, r, name, start, (size_t)(end - start));
+        if (!lg__css_keep_decl(c, css, r, name, text)) return 0;
+        c->p = end; c->line = line + lines;
+        return 1;
     }
     /* A later value replaces what it covers. One that covers only part of an earlier var() is kept
        as text too, so that the two are read in the order written. */
     {
-        unsigned int bits = lg__css_bits(name);
+        unsigned int bits = lg__css_bits(name), sure = lg__css_sure(name);
         int after = 0;
         for (i = r->decl; i < r->decl + r->ndecl; i++) {
             unsigned int old = css->decls[i].name[0] == '-' ? 0 : lg__css_bits(css->decls[i].name);
-            if (old && !(old & ~bits)) css->decls[i].name[0] = 0;
+            if (old && !(old & ~sure)) css->decls[i].name[0] = 0;
             else if (old & bits) after = 1;
         }
         if (var) {
             if (!bits) return lg__css_fail(c, "var() cannot be used for this property");
-            r->set |= bits;
+            r->late |= bits;
         }
         if (var || after) {
-            if (!lg__css_keep_decl(c, css, r, name, start, (size_t)(end - start))) return 0;
-            if (var) { c->p = end; return 1; }
+            if (!lg__css_keep_decl(c, css, r, name, text)) return 0;
+            if (var) { c->p = end; c->line = line + lines; return 1; }
         }
     }
     if (calc) {
-        char raw[192];
         lg__cp sub;
-        if ((size_t)(end - start) >= sizeof raw) return lg__css_fail(c, "value too long");
-        memcpy(raw, start, (size_t)(end - start)); raw[end - start] = 0;
-        if (!lg__css_flatten(c, raw, flat, (int)sizeof flat)) return 0;
+        if (!lg__css_flatten(c, text, flat, (int)sizeof flat)) return 0;
         sub = *c; sub.p = flat;
         if (!lg__css_value(&sub, css, r, name) || !lg__css_take(&sub, ';')) { c->failed = sub.failed; return lg__css_fail(c, "unexpected text in a value"); }
-        c->p = end;
+        c->p = end; c->line = line + lines;
         return 1;
     }
     return lg__css_value(c, css, r, name);
@@ -12902,7 +12922,7 @@ static lg__css *lg__css_parse(const char *text, char *error, int error_size) {
             memcpy(r->animations, body.animations, sizeof r->animations);
             strcpy(r->family, body.family);
             r->bold = body.bold; r->italic = body.italic;
-            r->decl = body.decl; r->ndecl = body.ndecl; r->media = media;
+            r->decl = body.decl; r->ndecl = body.ndecl; r->late = body.late; r->media = media;
             if (r->root) {
                 int k;
                 for (k = body.decl; k < body.decl + body.ndecl; k++) if (css->decls[k].name[0] != '-') lg__css_fail(&c, ":root holds --variables only");
@@ -13142,7 +13162,8 @@ static int lg__css_resolve(const lg__css *css, const lg__css_who *who, const cha
     return n;
 }
 /* the rule's values that use var(), read for this widget; one that comes to nothing is left out */
-static void lg__css_late(const lg__css *css, const lg__css_rule *r, const lg__css_who *self, lg__css_rule *out) {
+/* lost: what a failed one would have given */
+static void lg__css_late(const lg__css *css, const lg__css_rule *r, const lg__css_who *self, lg__css_rule *out, unsigned int *lost) {
     int i;
     for (i = r->decl; i < r->decl + r->ndecl; i++) {
         const lg__css_decl *d = &css->decls[i];
@@ -13151,16 +13172,16 @@ static void lg__css_late(const lg__css *css, const lg__css_rule *r, const lg__cs
         int n;
         if (!d->name[0] || d->name[0] == '-') continue;
         n = lg__css_resolve(css, self, d->value, d->value + strlen(d->value), text, (int)sizeof text, 0, 0);
-        if (n < 0) continue;
+        if (n < 0) { *lost |= lg__css_sure(d->name); continue; }
         text[n] = 0;
         c.p = text; c.line = 1; c.failed = 0; c.error = 0; c.error_size = 0;
-        if (!lg__css_flatten(&c, text, flat, (int)sizeof flat)) continue;
+        if (!lg__css_flatten(&c, text, flat, (int)sizeof flat)) { *lost |= lg__css_sure(d->name); continue; }
         c.p = flat;
         {
             lg__css_rule one;
             int p;
             memset(&one, 0, sizeof one);
-            if (!lg__css_value(&c, (lg__css *)css, &one, d->name) || !lg__css_take(&c, ';')) continue;
+            if (!lg__css_value(&c, (lg__css *)css, &one, d->name) || !lg__css_take(&c, ';')) { *lost |= lg__css_sure(d->name); continue; }
             for (p = 0; p < LG__P_COUNT; p++)
                 if (one.set >> p & 1) { out->set |= 1u << p; memcpy(out->value[p], one.value[p], sizeof one.value[p]); }
         }
@@ -13183,23 +13204,19 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
         const lg__css_rule *r = &css->rules[i];
         if (r->root || !lg__css_active(css, r->media) || (*r->type && strcmp(r->type, type)) || (*r->id && (!id || strcmp(r->id, id))) ||
             !lg__css_has_all(classes, r->cls) || !lg__css_around(r, 0, self, 0)) continue;
-        ever |= r->set;
+        ever |= r->set | r->late;
         if ((r->states & states) != r->states || !lg__css_around(r, 0, self, 1)) continue;
         if (*r->family && (!family || r->weight >= familyweight)) { family = r->family; familyweight = r->weight; }
         if (r->bold && (!bold || r->weight >= bold->weight)) bold = r;
         if (r->italic && (!italic || r->weight >= italic->weight)) italic = r;
         {
             lg__css_rule late;
+            unsigned int lost = 0;
             late.set = 0;
-            if (r->ndecl) lg__css_late(css, r, self, &late);
+            if (r->ndecl) lg__css_late(css, r, self, &late, &lost);
             for (p = 0; p < LG__P_COUNT; p++) {
-                int has_late = late.set >> p & 1, plain = r->set >> p & 1;
+                int has_late = late.set >> p & 1, plain = (r->set & ~lost) >> p & 1;      /* a failed var() gives no value */
                 if (!(has_late || plain) || (best[p] && r->weight < best[p]->weight)) continue;
-                if (plain && !has_late && r->ndecl) {       /* a var() that came to nothing gives no value */
-                    int k, lost = 0;
-                    for (k = r->decl; k < r->decl + r->ndecl; k++) if (css->decls[k].name[0] != '-' && (lg__css_bits(css->decls[k].name) >> p & 1)) lost = 1;
-                    if (lost) continue;
-                }
                 best[p] = r;
                 memcpy(value[p], has_late ? late.value[p] : r->value[p], sizeof value[p]);
             }

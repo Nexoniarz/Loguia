@@ -1715,6 +1715,33 @@ static void more_features(void) {
     CHECK(my_[2] == my_[1] + mh_[1] + 4 + gap + 11);
     lg_stylesheet_free(sheet);
 
+    CHECK(!lg_stylesheet_load("button { --x: calc(1px\n+\n2px);\n color: var(--typo) }", error, sizeof error) && strstr(error, "line 4"));
+    {
+        static const char *const outlines[] = {
+            ":root { --c: #111213 } button { outline-color: var(--c); outline: 2px }",
+            ":root { --c: #111213 } button { outline: 2px solid var(--c); outline: 3px }",
+            ":root { --w: 2px } button { outline-color: #111213; outline: var(--w) }",
+            ":root { --s: 4px #111213 } button { box-shadow: var(--s) }",
+            ":root { --c: #111213 } button { outline: 2px var(\n\t--c\n) /* was var(--old); */ }",
+            ":root { --g: 4px } button { margin: var(--g); margin-left: 20px /* was 10px; */; outline: 1px #111213 }",
+        };
+        for (k = 0; k < (int)(sizeof outlines / sizeof outlines[0]); k++) {
+            sheet = lg_stylesheet_load(outlines[k], error, sizeof error);
+            CHECK(sheet != 0);
+            lg_set_stylesheet(sheet);
+            for (i = 0; i < 3; i++) more_frame();
+            if (k == 3) {                              /* a shadow is drawn in fading steps: look at the hue */
+                const lg_draw_list *d = lg_get_draw_list();
+                int j, hue = 0;
+                for (j = 0; j < d->vertex_count; j++) hue += d->vertices[j].r == 0x11 && d->vertices[j].g == 0x12 && d->vertices[j].b == 0x13;
+                CHECK(hue > 0);
+            }
+            else CHECK(count_color(0x111213ffu) > 0);
+            if (k == 5) CHECK(mx_[1] == mx_[0] && mx_[0] > 25);
+            lg_stylesheet_free(sheet);
+        }
+    }
+
     tree = lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"window\",\"rect\":[0,0,600,300],\"children\":[{\"type\":\"row\",\"children\":["
         "{\"type\":\"button\",\"id\":\"a\",\"label\":\"a\"},{\"type\":\"button\",\"id\":\"b\",\"label\":\"b\"}]},"
         "{\"type\":\"column\",\"disabled\":true,\"children\":[{\"type\":\"button\",\"label\":\"c\"}]}]}]}", error, sizeof error);
