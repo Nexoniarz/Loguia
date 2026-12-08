@@ -396,7 +396,7 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
    Returns the properties that children inherit, as bits. */
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
                                   int states, float *width, float *height) {
-    const char *type = kind >= LG_NODE_WINDOW && kind < LG_NODE_CUSTOM ? lg__ui_types[kind - LG_NODE_WINDOW] : "";
+    const char *type = kind >= LG_NODE_WINDOW && kind <= LG_NODE_COLUMN ? lg__ui_types[kind - LG_NODE_WINDOW] : "";
     const lg__css_rule *best[LG__P_COUNT], *moving = 0;
     unsigned int ever = 0, applied = 0;
     lg_style before = lg__c.style;

@@ -48,11 +48,26 @@ then (once a second is plenty).
 ## `.ui` keys
 
 `type` (required): `window`, `panel`, `tree`, `label`, `wrapped_label`, `button`, `checkbox`,
-`slider`, `input`, `editor`, `selectable`, `progress`, `separator`.
+`slider`, `input`, `editor`, `selectable`, `progress`, `separator`, `row`, `column`.
 
 Optional: `id`, `class` (one or more names, spaces between), `label`, `text`, `value`,
 `rect` (`[x, y, width, height]`), `width`, `height`, `min`, `max`, `capacity`, `same_line`,
 `visible`, `children`. Unknown keys are errors.
+
+## Rows and columns
+
+```json
+{ "type": "row", "children": [
+  { "type": "column", "width": 120, "children": [
+    { "type": "button", "label": "New" }, { "type": "button", "label": "Open" } ] },
+  { "type": "editor", "height": 200 }
+] }
+```
+
+A `row` puts its children side by side. Children with a `width` (in `.ui` or CSS) keep it; the
+others share what is left equally. A `column` stacks its children as one block. Buttons fill
+their share of a row, or the width of a column. Nothing is clipped, so something wider than its share overlaps its neighbour. For
+CSS, rows and columns take `width`, `gap`, `color` and `accent-color`; they have no background.
 
 ## CSS: a small, fixed subset
 
@@ -93,7 +108,7 @@ bounces, overshoots, steps, holds or your own easing. Reduced motion turns trans
 
 ## Not there yet
 
-- `row` and `column` containers; use `same_line` and `panel` for now.
+- Aligning or wrapping inside a row; a background or border on rows and columns.
 - `@keyframes`: no loops or entrance animations.
 - Font size and family.
 - Immediate-mode widgets do not read CSS.

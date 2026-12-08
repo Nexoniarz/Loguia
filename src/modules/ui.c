@@ -147,7 +147,8 @@ bad:
 /* ---- from JSON to nodes */
 static const char *const lg__ui_types[] = {      /* in LG_NODE_ order */
     "window", "panel", "tree", "label", "wrapped_label", "button", "checkbox",
-    "slider", "input", "editor", "selectable", "progress", "separator"
+    "slider", "input", "editor", "selectable", "progress", "separator",
+    "", "row", "column"                           /* "": custom nodes are made in C */
 };
 static const lg__js *lg__js_get(const lg__js *object, const char *key) {
     const lg__js *v;
@@ -178,7 +179,7 @@ static int lg__ui_node(lg__jp *j, lg_retained *tree, lg_node *parent, const lg__
     if (!(v = lg__js_get(o, "type"))) return lg__ui_fail(j, o->line, "a node needs a type", 0);
     count = (int)(sizeof lg__ui_types / sizeof lg__ui_types[0]);
     for (i = 0; i < count && strcmp(v->str, lg__ui_types[i]); i++) ;
-    if (i == count) return lg__ui_fail(j, v->line, "unknown type: ", v->str);
+    if (i == count || !*v->str) return lg__ui_fail(j, v->line, "unknown type: ", v->str);
     d.kind = (lg_node_kind)(LG_NODE_WINDOW + i);
     if ((v = lg__js_get(o, "label"))) d.label = v->str;
     if ((v = lg__js_get(o, "min"))) d.min = (float)v->num;

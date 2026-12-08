@@ -428,7 +428,7 @@ Use `LOGUIA_ATSPI` on Linux or BSD. After opening the bridge, check its file des
 
 ## Retained widget trees
 
-Retained mode is always included. Use it to create a tree once and draw it each frame. Windows go at the root of their own tree. Widget roots can be drawn inside an immediate-mode window or panel. Draw once per frame per tree. Apply state changes between draws and read event bits from the most recent draw.
+Retained mode is always included. Use it to create a tree once and draw it each frame. Windows go at the root of their own tree. Widget roots can be drawn inside an immediate-mode window or panel. Draw once per frame per tree. Apply state changes between draws and read event bits from the most recent draw. `LG_NODE_ROW` places its children side by side and `LG_NODE_COLUMN` stacks them as one block.
 
 | Signature | What it does |
 | --- | --- |

@@ -873,7 +873,9 @@ typedef enum lg_node_kind {
     LG_NODE_WINDOW = 1, LG_NODE_PANEL, LG_NODE_TREE,
     LG_NODE_LABEL, LG_NODE_WRAPPED_LABEL, LG_NODE_BUTTON, LG_NODE_CHECKBOX,
     LG_NODE_SLIDER, LG_NODE_INPUT, LG_NODE_EDITOR, LG_NODE_SELECTABLE,
-    LG_NODE_PROGRESS, LG_NODE_SEPARATOR, LG_NODE_CUSTOM
+    LG_NODE_PROGRESS, LG_NODE_SEPARATOR, LG_NODE_CUSTOM,
+    LG_NODE_ROW,        /* its children side by side, sharing the width; a child with its own w keeps it */
+    LG_NODE_COLUMN      /* its children one under another, as one block */
 } lg_node_kind;
 
 typedef struct lg_node_desc {
@@ -881,7 +883,7 @@ typedef struct lg_node_desc {
     const char *label;           /* copied when the node is added */
     int flags;                  /* LG_WINDOW_* for windows and panels, LG_TREE_* for trees,
                                   LG_EDIT_* for text fields and editors */
-    float x, y, w, h;            /* initial window rectangle; w, h for panels and editors */
+    float x, y, w, h;            /* initial window rectangle; for other nodes a size, 0 = their own */
     float min, max;              /* slider range */
     int capacity;               /* text capacity in bytes, including the terminator; 0 = 4096 */
     int same_line;              /* put this node to the right of the previous widget */
@@ -893,7 +895,7 @@ enum { LG_NODE_ACTIVATED = 1, LG_NODE_CHANGED = 2, LG_NODE_SUBMITTED = 4 };
 
 LGDEF lg_retained *lg_retained_create(void);
 LGDEF void lg_retained_destroy(lg_retained *tree);                /* frees the entire tree */
-/* Append a node. Parent is NULL for a root, or a window, panel or tree node. A tree can
+/* Append a node. Parent is NULL for a root, or a window, panel, tree, row or column node. A tree can
    contain windows at the root, or widgets to draw inside an immediate-mode window. */
 LGDEF lg_node *lg_node_add(lg_retained *tree, lg_node *parent, const lg_node_desc *desc);
 LGDEF int lg_node_remove(lg_node *node);                          /* frees the node and its children */
@@ -10767,6 +10769,7 @@ static int lg__node_parent_ok(const lg_retained *tree, const lg_node *parent, lg
         return !tree->roots.first || (kind == LG_NODE_WINDOW) == (tree->roots.first->desc.kind == LG_NODE_WINDOW);
     if (parent->tree != tree || kind == LG_NODE_WINDOW) return 0;
     return parent->desc.kind == LG_NODE_WINDOW || parent->desc.kind == LG_NODE_PANEL ||
+           parent->desc.kind == LG_NODE_ROW || parent->desc.kind == LG_NODE_COLUMN ||
            (parent->desc.kind == LG_NODE_TREE && !(parent->desc.flags & LG_TREE_LEAF));
 }
 
@@ -10833,7 +10836,7 @@ LGDEF void lg_retained_destroy(lg_retained *tree) {
 
 LGDEF lg_node *lg_node_add(lg_retained *tree, lg_node *parent, const lg_node_desc *desc) {
     lg_node *node;
-    if (!tree || tree->drawing || !desc || desc->kind < LG_NODE_WINDOW || desc->kind > LG_NODE_CUSTOM ||
+    if (!tree || tree->drawing || !desc || desc->kind < LG_NODE_WINDOW || desc->kind > LG_NODE_COLUMN ||
         !lg__node_parent_ok(tree, parent, desc->kind) || lg__node_serial == UINT_MAX) return NULL;
     if (desc->kind == LG_NODE_SLIDER &&
         (!lg__node_number(desc->min) || !lg__node_number(desc->max) ||
@@ -10975,6 +10978,7 @@ static int lg__node_box_room(unsigned int id) {
 }
 
 static int lg__node_draw_list(lg_node *node);
+static int lg__node_draw(lg_node *node);
 
 /* what :hover and the rest see; taken right after the node's own widget is made */
 static void lg__node_state(lg_node *node) {
@@ -10984,7 +10988,7 @@ static void lg__node_state(lg_node *node) {
     if (c->active == node->id) s |= LG__S_ACTIVE;
     if (c->focus == node->id || (c->nav_show && c->nav_id == node->id)) s |= LG__S_FOCUS;
     if ((kind == LG_NODE_CHECKBOX || kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) && node->value != 0) s |= LG__S_CHECKED;
-    if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL || kind == LG_NODE_SEPARATOR || kind == LG_NODE_CUSTOM) s = 0;
+    if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL || kind == LG_NODE_SEPARATOR || kind >= LG_NODE_CUSTOM) s = 0;
     if (s != node->states) { node->states = s; if (node->tree->css) lg_request_frame(); }
 }
 /* a container's children: its own box styles come off, what they inherit stays */
@@ -10997,6 +11001,61 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
     lg__css_inherit(&own, inherit);
     ok = lg__node_draw_list(node->children.first);
     lg__c.style = own;
+    return ok;
+}
+
+/* the width a row's child asks for, from its .css or its own w; 0: a share of what is left */
+static float lg__node_wanted(lg_node *node) {
+    float w = -1, h;
+    if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
+        lg_style outer = lg__c.style;
+        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &w, &h);
+        lg__c.style = outer;
+    }
+    if (w > 0) return w;
+    return lg__node_pixels(node->desc.w) && node->desc.w > 0 ? node->desc.w : 0;
+}
+
+/* A row or a column: the children are laid out in their own strip of the box, then the
+   whole block takes its place in the layout like one widget. */
+static int lg__node_group(lg_node *node, float width, const lg_style *outer, unsigned int inherit) {
+    lg__ctx *c = &lg__c;
+    lg__layout *l = &c->box->lay, parent = *l;
+    int row = node->desc.kind == LG_NODE_ROW, n = 0, flexible = 0, started = 0, ok = 1;
+    float x = lg__next_x(), y = parent.same_line ? parent.line_y : parent.cy, bottom = y, at, gap, fixed = 0, share = 0;
+    lg_node *child;
+    lg_style own = c->style;
+    if (!(width > 0)) width = lg__max(0, parent.x1 - x);
+    if (node->tree->css) { c->style = *outer; lg__css_inherit(&own, inherit); }
+    gap = c->style.spacing_x;
+    for (child = node->children.first; child; child = child->next) {
+        float w;
+        if (!child->visible) continue;
+        n++;
+        if (!row) continue;
+        w = lg__node_wanted(child);
+        if (w > 0) fixed += w; else flexible++;
+    }
+    if (flexible) share = lg__max(0, lg__floor((width - fixed - gap * (float)(n - 1)) / (float)flexible));
+    for (child = node->children.first, at = x; child; child = child->next) {
+        float w = width;
+        if (!child->visible) continue;
+        if (row) { w = lg__node_wanted(child); if (!(w > 0)) w = share; }
+        if (row || !started) {          /* a new strip: every cell of a row, once for a column */
+            memset(l, 0, sizeof *l);
+            l->x0 = l->max_x = at; l->x1 = at + w;
+            l->cy = l->max_y = y;
+        }
+        if (child->desc.kind == LG_NODE_BUTTON) c->next_w = lg__max(1, w);   /* buttons fill their cell or column */
+        if (!lg__node_draw(child)) ok = 0;
+        bottom = lg__max(bottom, l->max_y);
+        started = 1;
+        if (row) at += w + gap;
+    }
+    *l = parent;
+    c->next_w = c->next_h = 0;
+    if (n) lg__place(width, bottom - y);
+    c->style = own;
     return ok;
 }
 
@@ -11017,11 +11076,15 @@ static int lg__node_draw(lg_node *node) {
 
     node->last_draw = node->tree->last_draw;
     node->events = 0;
+    if (d->kind != LG_NODE_WINDOW && d->kind != LG_NODE_PANEL && d->kind != LG_NODE_EDITOR && d->kind < LG_NODE_CUSTOM) {
+        if (d->w != 0 && lg__node_pixels(d->w)) lg_set_next_width(d->w);
+        if (d->h > 0 && lg__node_pixels(d->h)) lg_set_next_height(d->h);
+    }
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
         outer = lg__c.style;
         inherit = lg__css_apply(node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h);
-        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
+        if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
         else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
     }
     if (d->same_line) lg_same_line();
@@ -11073,6 +11136,12 @@ static int lg__node_draw(lg_node *node) {
     case LG_NODE_CUSTOM:
         lg__push(id);
         d->draw(d->user);
+        lg_pop_id();
+        break;
+    case LG_NODE_ROW:
+    case LG_NODE_COLUMN:
+        lg__push(id);               /* counts the nesting, which has a limit */
+        result = lg__node_group(node, d->w, &outer, inherit);
         lg_pop_id();
         break;
     }
@@ -11252,7 +11321,8 @@ bad:
 /* ---- from JSON to nodes */
 static const char *const lg__ui_types[] = {      /* in LG_NODE_ order */
     "window", "panel", "tree", "label", "wrapped_label", "button", "checkbox",
-    "slider", "input", "editor", "selectable", "progress", "separator"
+    "slider", "input", "editor", "selectable", "progress", "separator",
+    "", "row", "column"                           /* "": custom nodes are made in C */
 };
 static const lg__js *lg__js_get(const lg__js *object, const char *key) {
     const lg__js *v;
@@ -11283,7 +11353,7 @@ static int lg__ui_node(lg__jp *j, lg_retained *tree, lg_node *parent, const lg__
     if (!(v = lg__js_get(o, "type"))) return lg__ui_fail(j, o->line, "a node needs a type", 0);
     count = (int)(sizeof lg__ui_types / sizeof lg__ui_types[0]);
     for (i = 0; i < count && strcmp(v->str, lg__ui_types[i]); i++) ;
-    if (i == count) return lg__ui_fail(j, v->line, "unknown type: ", v->str);
+    if (i == count || !*v->str) return lg__ui_fail(j, v->line, "unknown type: ", v->str);
     d.kind = (lg_node_kind)(LG_NODE_WINDOW + i);
     if ((v = lg__js_get(o, "label"))) d.label = v->str;
     if ((v = lg__js_get(o, "min"))) d.min = (float)v->num;
@@ -11809,7 +11879,7 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
    Returns the properties that children inherit, as bits. */
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
                                   int states, float *width, float *height) {
-    const char *type = kind >= LG_NODE_WINDOW && kind < LG_NODE_CUSTOM ? lg__ui_types[kind - LG_NODE_WINDOW] : "";
+    const char *type = kind >= LG_NODE_WINDOW && kind <= LG_NODE_COLUMN ? lg__ui_types[kind - LG_NODE_WINDOW] : "";
     const lg__css_rule *best[LG__P_COUNT], *moving = 0;
     unsigned int ever = 0, applied = 0;
     lg_style before = lg__c.style;

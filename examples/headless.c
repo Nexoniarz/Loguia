@@ -1183,6 +1183,73 @@ static void css_files(void) {
     lg_retained_destroy(tree);
 }
 
+static float cell[4][4];
+static int ncell;
+static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
+static void rows(void) {
+    /* a row of three buttons (one 50 wide), a column beside a button, then a button below */
+    lg_retained *tree = lg_retained_create();
+    lg_node *window, *row, *column, *node[3];
+    lg_node_desc d;
+    float gap;
+    char error[128];
+    int i;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "Rows"; d.w = 330; d.h = 300;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_ROW; d.w = d.h = 0;
+    row = lg_node_add(tree, window, &d);
+    for (i = 0; i < 3; i++) {
+        d.kind = LG_NODE_BUTTON; d.label = "b"; d.w = i == 1 ? 50.0f : 0.0f;
+        node[i] = lg_node_add(tree, row, &d);
+    }
+    d.w = 0; d.kind = LG_NODE_COLUMN;
+    column = lg_node_add(tree, window, &d);
+    for (i = 0; i < 2; i++) {
+        d.kind = LG_NODE_BUTTON; lg_node_add(tree, column, &d);
+        d.kind = LG_NODE_CUSTOM; d.draw = cell_probe; lg_node_add(tree, column, &d);
+    }
+    d.kind = LG_NODE_CUSTOM; lg_node_add(tree, window, &d);
+    CHECK(row && column && node[2]);
+    lg_init();
+    gap = lg_get_style()->spacing_x;
+    ncell = 0; css_frame(tree, 0.1f);
+    CHECK(ncell == 3);
+    CHECK(cell[0][0] == cell[1][0] && cell[1][1] > cell[0][1]);           /* a column stacks */
+    CHECK(cell[0][2] == cell[1][2] && cell[0][2] > 200);                 /* buttons fill it */
+    CHECK(cell[2][3] >= cell[0][3] * 2);                                  /* and is one block afterwards */
+    lg_input_mouse_pos(700, 500);
+    for (i = 0; i < 3; i++) {
+        lg_node_set_visible(node[0], i != 2);
+        ncell = 0; css_frame(tree, 0.1f);
+    }
+    {   /* a click on the third button, which is to the right of the fixed one */
+        float content = 330 - 2 * lg_get_style()->border - 2 * lg_get_style()->window_padding;
+        float share = (float)(int)((content - 50 - 2 * gap) / 2);
+        float left = lg_get_style()->border + lg_get_style()->window_padding;
+        float top = lg_line_height() + 2 * lg_get_style()->padding_y + lg_get_style()->window_padding;
+        lg_node_set_visible(node[0], 1);
+        css_frame(tree, 0.1f);
+        lg_input_mouse_pos(left + share + 50 + 2 * gap + share - 3, top + 5);
+        css_frame(tree, 0.1f);
+        lg_input_mouse_button(0, 1); css_frame(tree, 0.1f);
+        lg_input_mouse_button(0, 0); css_frame(tree, 0.1f);
+        CHECK(lg_node_events(node[2]) & LG_NODE_ACTIVATED);
+        CHECK(!(lg_node_events(node[1]) & LG_NODE_ACTIVATED));
+    }
+    CHECK(lg_ui_style(tree, "row { gap: 0px; width: 200px } row button, column {}", error, sizeof error) == 0);
+    CHECK(lg_ui_style(tree, "row { gap: 0px } column { width: 120px }", error, sizeof error));
+    ncell = 0; css_frame(tree, 0.1f);
+    CHECK(ncell == 3 && cell[2][2] == 120);
+    lg_retained_destroy(tree);
+    tree = lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"window\",\"children\":[{\"type\":\"row\",\"children\":["
+                      "{\"type\":\"column\",\"width\":80,\"children\":[]},{\"type\":\"slider\",\"label\":\"s\"}]}]}]}", error, sizeof error);
+    CHECK(tree != 0);
+    css_frame(tree, 0.1f);
+    lg_retained_destroy(tree);
+    CHECK(!lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"\"}]}", error, sizeof error));
+}
+
 static void retained(void) {
     lg_retained *tree = lg_retained_create(), *embedded = lg_retained_create();
     lg_node *win, *left, *right, *details, *button, *check, *slider, *input, *deep;
@@ -1842,6 +1909,7 @@ int main(int argc, char **argv) {
     retained();
     ui_files();
     css_files();
+    rows();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

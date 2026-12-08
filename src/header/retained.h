@@ -6,7 +6,9 @@ typedef enum lg_node_kind {
     LG_NODE_WINDOW = 1, LG_NODE_PANEL, LG_NODE_TREE,
     LG_NODE_LABEL, LG_NODE_WRAPPED_LABEL, LG_NODE_BUTTON, LG_NODE_CHECKBOX,
     LG_NODE_SLIDER, LG_NODE_INPUT, LG_NODE_EDITOR, LG_NODE_SELECTABLE,
-    LG_NODE_PROGRESS, LG_NODE_SEPARATOR, LG_NODE_CUSTOM
+    LG_NODE_PROGRESS, LG_NODE_SEPARATOR, LG_NODE_CUSTOM,
+    LG_NODE_ROW,        /* its children side by side, sharing the width; a child with its own w keeps it */
+    LG_NODE_COLUMN      /* its children one under another, as one block */
 } lg_node_kind;
 
 typedef struct lg_node_desc {
@@ -14,7 +16,7 @@ typedef struct lg_node_desc {
     const char *label;           /* copied when the node is added */
     int flags;                  /* LG_WINDOW_* for windows and panels, LG_TREE_* for trees,
                                   LG_EDIT_* for text fields and editors */
-    float x, y, w, h;            /* initial window rectangle; w, h for panels and editors */
+    float x, y, w, h;            /* initial window rectangle; for other nodes a size, 0 = their own */
     float min, max;              /* slider range */
     int capacity;               /* text capacity in bytes, including the terminator; 0 = 4096 */
     int same_line;              /* put this node to the right of the previous widget */
@@ -26,7 +28,7 @@ enum { LG_NODE_ACTIVATED = 1, LG_NODE_CHANGED = 2, LG_NODE_SUBMITTED = 4 };
 
 LGDEF lg_retained *lg_retained_create(void);
 LGDEF void lg_retained_destroy(lg_retained *tree);                /* frees the entire tree */
-/* Append a node. Parent is NULL for a root, or a window, panel or tree node. A tree can
+/* Append a node. Parent is NULL for a root, or a window, panel, tree, row or column node. A tree can
    contain windows at the root, or widgets to draw inside an immediate-mode window. */
 LGDEF lg_node *lg_node_add(lg_retained *tree, lg_node *parent, const lg_node_desc *desc);
 LGDEF int lg_node_remove(lg_node *node);                          /* frees the node and its children */
