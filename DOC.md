@@ -820,3 +820,23 @@ typedef struct lg_node_desc {
 
 enum { LG_NODE_ACTIVATED = 1, LG_NODE_CHANGED = 2, LG_NODE_SUBMITTED = 4 };
 ```
+
+## File manager (`LOGUIA_FILES`)
+
+An "open file" / "choose folder" browser drawn with the current style. Define `LOGUIA_FILES` next to
+`LOGUIA_IMPLEMENTATION` (MinGW also needs `-lshell32`).
+
+- Sidebar: home folders, the system's pinned folders (GTK bookmarks on Linux), disks with free space, network mounts.
+- Columns (as in Finder and NeXTSTEP) or a sortable list; search in the current folder; hidden files.
+- Info panel: kind, size, date, permissions, and a preview of text files.
+- Right click or "Actions": new folder, rename, copy, cut, paste, pin, copy path, move to trash.
+  Nothing is ever deleted outright or overwritten.
+
+| Function | What it does |
+| --- | --- |
+| `lg_files *lg_files_open(const char *folder, int flags)` | `LG_FILES_FOLDER` chooses folders, `LG_FILES_MULTIPLE` several (Ctrl click). |
+| `int lg_files_show(lg_files *f, float w, float h)` | Draws it inside the current window. 0 still choosing, 1 chosen, -1 cancelled. |
+| `int lg_files_count(f)` / `const char *lg_files_path(f, i)` | What was chosen. |
+| `lg_files_folder(f)` / `lg_files_go(f, folder)` / `lg_files_close(f)` | Where it is, going elsewhere, freeing it. |
+
+Not there yet: image thumbnails, drag and drop, and labels in other languages.

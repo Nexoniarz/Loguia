@@ -16,6 +16,7 @@ jobs:
           cd examples
           cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined headless.c -o headless
           mkdir -p out && ./headless out
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined files_test.c -o files_test && ./files_test
       - name: bidirectional text and GPU drawing
         run: |
           cd examples
@@ -41,6 +42,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: build with MSVC
         run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib && cl /nologo /W3 /O2 /DLOGUIA_GL3 demo_window.c /Fe:demo_gl.exe user32.lib gdi32.lib imm32.lib
+      - run: cd examples && cl /nologo /W3 /O2 files_test.c /Fe:files_test.exe && .\files_test.exe
       - name: Windows accessibility tests
         run: cd examples && cl /nologo /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
       - name: Direct3D 11 pixel checks with WARP
@@ -53,6 +55,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: build with clang
         run: cd examples && cc -std=c99 -Wall -Wextra -O2 -DLOGUIA_RETAINED demo_window.c -o demo -framework Cocoa
+      - run: cd examples && cc -std=c99 -Wall -Wextra -O1 files_test.c -o files_test && ./files_test
       - name: Cocoa drag and accessibility tests
         run: cd examples && cc -std=c99 -Wall -Wextra -O1 cocoa_test.c -o cocoa_test -framework Cocoa && ./cocoa_test
       - name: Metal build and pixel checks

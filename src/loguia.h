@@ -97,7 +97,7 @@
 #if defined(LOGUIA_WINDOW) && !defined(_WIN32) && !defined(__APPLE__) && !defined(LOGUIA_NO_ATSPI) && !defined(LOGUIA_ATSPI)
 #define LOGUIA_ATSPI        /* the window module on Linux and BSD talks to screen readers */
 #endif
-#if defined(LOGUIA_IMPLEMENTATION) && (defined(LOGUIA_WINDOW) || defined(LOGUIA_ATSPI)) && !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
+#if defined(LOGUIA_IMPLEMENTATION) && (defined(LOGUIA_WINDOW) || defined(LOGUIA_ATSPI) || defined(LOGUIA_FILES)) && !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
 #define _DEFAULT_SOURCE     /* LOGUIA_WINDOW reads the clock, LOGUIA_ATSPI uses sockets: with -std=c99 that needs this, before any system header */
 #endif
 
@@ -231,4 +231,7 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #endif
 #endif /* LOGUIA_WINDOW */
 
+#ifdef LOGUIA_FILES
+#include "modules/files.c"
+#endif
 #endif /* LOGUIA_IMPLEMENTATION */

@@ -121,3 +121,23 @@ LGDEF void lg_atspi_window(float x, float y, float scale, int active);
 LGDEF int lg_atspi_listening(void);                           /* 1 while on the accessibility bus */
 LGDEF void lg_atspi_close(void);
 #endif
+
+/* ---------------------------------------------------------------- LOGUIA_FILES: choosing files */
+
+/* A file manager for "open" and "choose a folder": favourites, pinned folders, disks and network
+   mounts; columns or a list; facts and a text preview; new folder, rename, copy, cut, paste, move
+   to trash (never a plain delete) and pinning. Define LOGUIA_FILES with LOGUIA_IMPLEMENTATION.
+       lg_files *f = lg_files_open(0, 0);
+       ...every frame, inside a window:
+       int done = lg_files_show(f, 900, 520);
+       if (done > 0) use(lg_files_path(f, 0));
+       if (done) { lg_files_close(f); f = 0; }                                                   */
+typedef struct lg_files lg_files;
+enum { LG_FILES_FOLDER = 1, LG_FILES_MULTIPLE = 2 };
+LGDEF lg_files *lg_files_open(const char *folder, int flags);     /* folder: where to start, 0 for home */
+LGDEF int lg_files_show(lg_files *f, float w, float h);          /* 0 still choosing, 1 chosen, -1 cancelled */
+LGDEF int lg_files_count(const lg_files *f);                     /* how many were chosen */
+LGDEF const char *lg_files_path(lg_files *f, int i);             /* UTF-8; valid until the next call */
+LGDEF const char *lg_files_folder(const lg_files *f);            /* the folder being looked at */
+LGDEF void lg_files_go(lg_files *f, const char *folder);
+LGDEF void lg_files_close(lg_files *f);
