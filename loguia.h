@@ -13137,7 +13137,10 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
         else if (kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) s->colors[LG_COL_HOVER] = s->colors[LG_COL_SELECTED] = c;
         else s->colors[LG_COL_FRAME] = s->colors[LG_COL_FRAME_HOVER] = c;
         break;
-    case LG__P_BORDER_COLOR: s->colors[LG_COL_BORDER] = c; break;
+    case LG__P_BORDER_COLOR:
+        s->colors[LG_COL_BORDER] = c;
+        if (kind == LG_NODE_SEPARATOR || kind == LG__CSS_TABS) s->colors[LG_COL_SEPARATOR] = c;      /* their lines */
+        break;
     case LG__P_ACCENT: s->colors[LG_COL_ACCENT] = c; break;
     case LG__P_SHADOW_COLOR: s->colors[LG_COL_SHADOW] = c; break;
     case LG__P_TITLE: s->colors[LG_COL_TITLE] = s->colors[LG_COL_TITLE_ACTIVE] = c; s->material.title_fade = 0; break;

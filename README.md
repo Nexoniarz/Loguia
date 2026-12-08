@@ -5,8 +5,15 @@
   </picture>
 </p>
 
-<p align="center"><b>A GUI library in one header.</b><br>
-Make a native window, add a few controls, or draw an interface inside an app you already have.</p>
+<p align="center"><b>A GUI library in one C header, styled with CSS.</b><br>
+Immediate and retained mode, native windows, many renderers, animations and screen readers.</p>
+
+<p align="center"><img src="assets/showcase.gif" alt="One settings window shown in three .css themes, with hover animations" width="420"></p>
+
+<p align="center"><img src="assets/showcase.png" alt="The same window in the midnight, paper and neon themes" width="900"></p>
+
+<p align="center">The same C code with three style sheets from <a href="examples/themes">examples/themes</a>.
+<a href="examples/showcase.c">showcase.c</a> renders these pictures with the software renderer.</p>
 
 ---
 
@@ -420,6 +427,22 @@ lg_retained_destroy(ui);
 Nodes own their labels and editable text. Use `lg_node_set_label`, `lg_node_set_value` and `lg_node_set_text` to update them. Use `lg_node_set_visible` to hide or show a branch, `lg_node_move` to reorder or reparent a node, and `lg_node_remove` to free it and its descendants. Renaming and moving a node preserve its widget ID. Poll events after drawing, then apply your changes. Event bits cover activation, value or text changes, and Enter in a single-line text field.
 
 The tree uses the same layout, theme, input and accessibility code as immediate mode. The built-in nodes include panels, disclosure trees, labels, buttons, checkboxes, sliders, text fields, editors, selectable rows, progress bars and separators. A custom node calls your immediate-mode drawing function for widgets you want to add yourself. Drawing follows the core's window, panel and nesting limits. `lg_retained_draw` returns zero if any visible branch exceeds those limits.
+
+## Benchmarks
+
+The median of 600 frames of one 1280x720 window, on an AMD Ryzen 7 5700G with GCC 16.2 and `-O2`, one thread:
+
+| Frame | 100 widgets | 1000 widgets |
+|---|---|---|
+| Build the interface | 0.20 ms | 0.54 ms |
+| Build it, styled with `.css` | 0.24 ms | 0.81 ms |
+| Build and draw in software | 25 ms | 30 ms |
+
+Building the interface is cheap. The software renderer is much slower than that: it is there for tests, screenshots and machines without a GPU, so use a GPU renderer for smooth animation. GPU drawing is not measured here. With 1000 widgets, many are scrolled out of view and are not drawn.
+
+The README's first program, with its own X11 window, is a 354 KiB executable (`-Os`, stripped).
+
+Run it yourself: `cd examples && cc -std=c99 -O2 bench.c -o bench && ./bench`
 
 ## Working on Loguia
 
