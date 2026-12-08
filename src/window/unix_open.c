@@ -31,6 +31,16 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     (void)background_rgba;
 #endif
 }
+static void lg__window_command(int command, int what) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_command(command, what);
+#else
+    (void)command; (void)what;
+#endif
+}
 static void lg__window_close(void) {
 #ifdef LOGUIA_WAYLAND
     lg__wl_close();

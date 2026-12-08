@@ -84,6 +84,19 @@ LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
+/* A window whose title bar the program draws itself. Ask before lg_window_open; afterwards
+   lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
+   macOS keep their own frame, so draw no window buttons there). */
+LGDEF void lg_window_borderless(int borderless);
+LGDEF int lg_window_is_borderless(void);
+/* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
+   system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
+enum { LG_EDGE_MOVE, LG_EDGE_TOP_LEFT, LG_EDGE_TOP, LG_EDGE_TOP_RIGHT, LG_EDGE_RIGHT,
+       LG_EDGE_BOTTOM_RIGHT, LG_EDGE_BOTTOM, LG_EDGE_BOTTOM_LEFT, LG_EDGE_LEFT };
+LGDEF void lg_window_drag(int what);
+LGDEF void lg_window_minimize(void);
+LGDEF void lg_window_toggle_maximize(void);
+LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame returns 0 */
 #endif
 
 /* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window

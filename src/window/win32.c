@@ -513,6 +513,17 @@ static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case LG__UIA_WAKE: return 0;
 #endif
     case WM_CLOSE: lg__w.open = 0; return 0;
+    case WM_NCCALCSIZE:
+        if (lg__borderless && wp) {         /* the whole window is the program's; the frame style stays for snapping and shadows */
+            if (IsZoomed(hwnd)) {           /* a maximized window hangs over the screen by its frame */
+                RECT *r = &((NCCALCSIZE_PARAMS *)lp)->rgrc[0];
+                int x = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(92 /* SM_CXPADDEDBORDER */);
+                int y = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(92);
+                r->left += x; r->right -= x; r->top += y; r->bottom -= y;
+            }
+            return 0;
+        }
+        break;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) lg__w_size(LOWORD(lp), HIWORD(lp)); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(hwnd, 0); return 0;
@@ -670,8 +681,11 @@ static int lg__window_open(const char *title, int width, int height) {
     wide[MultiByteToWideChar(CP_UTF8, 0, title, -1, wide, 255) > 0 ? 255 : 0] = 0;
     lg_init();
     lg__w.open = 1;
+    lg__borderless = lg__borderless_wanted;
     lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, style, CW_USEDEFAULT, CW_USEDEFAULT,
                                    r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
+    if (lg__w32.hwnd && lg__borderless)
+        SetWindowPos(lg__w32.hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 #ifdef LOGUIA_GL3
     if (lg__w32.hwnd) lg__w32_gl_start();
 #endif
@@ -737,6 +751,16 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__uia_frame();
 #endif
     lg__w32_ime();
+}
+static void lg__window_command(int command, int what) {
+    static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
+    if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);
+    else if (command == LG__WINDOW_MAXIMIZE) ShowWindow(lg__w32.hwnd, IsZoomed(lg__w32.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    else if (GetKeyState(VK_LBUTTON) < 0) {
+        ReleaseCapture();
+        lg_input_mouse_button(0, 0);        /* the system's move loop takes the release */
+        PostMessageW(lg__w32.hwnd, WM_NCLBUTTONDOWN, hit[what], 0);
+    }
 }
 static void lg__window_close(void) {
 #ifndef LOGUIA_NO_UIA

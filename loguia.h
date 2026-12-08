@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.9.0"
+#define LOGUIA_VERSION "0.10.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -880,6 +880,19 @@ LGDEF const char *lg_window_renderer(void);
 LGDEF int lg_window_begin_frame(void);                         /* 0 once the window was closed */
 LGDEF void lg_window_end_frame(unsigned int background_rgba);
 LGDEF void lg_window_close(void);
+/* A window whose title bar the program draws itself. Ask before lg_window_open; afterwards
+   lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
+   macOS keep their own frame, so draw no window buttons there). */
+LGDEF void lg_window_borderless(int borderless);
+LGDEF int lg_window_is_borderless(void);
+/* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
+   system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
+enum { LG_EDGE_MOVE, LG_EDGE_TOP_LEFT, LG_EDGE_TOP, LG_EDGE_TOP_RIGHT, LG_EDGE_RIGHT,
+       LG_EDGE_BOTTOM_RIGHT, LG_EDGE_BOTTOM, LG_EDGE_BOTTOM_LEFT, LG_EDGE_LEFT };
+LGDEF void lg_window_drag(int what);
+LGDEF void lg_window_minimize(void);
+LGDEF void lg_window_toggle_maximize(void);
+LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame returns 0 */
 #endif
 
 /* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window
@@ -13906,6 +13919,15 @@ LGDEF const char *lg_window_renderer(void) {
 #endif
     return "software";
 }
+static int lg__borderless_wanted, lg__borderless;
+enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
+static void lg__window_command(int command, int what);     /* by each window system */
+LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
+LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
+LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
+LGDEF void lg_window_minimize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MINIMIZE, 0); }
+LGDEF void lg_window_toggle_maximize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MAXIMIZE, 0); }
+LGDEF void lg_window_quit(void) { lg__w.open = 0; }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
 
@@ -16373,6 +16395,17 @@ static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case LG__UIA_WAKE: return 0;
 #endif
     case WM_CLOSE: lg__w.open = 0; return 0;
+    case WM_NCCALCSIZE:
+        if (lg__borderless && wp) {         /* the whole window is the program's; the frame style stays for snapping and shadows */
+            if (IsZoomed(hwnd)) {           /* a maximized window hangs over the screen by its frame */
+                RECT *r = &((NCCALCSIZE_PARAMS *)lp)->rgrc[0];
+                int x = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(92 /* SM_CXPADDEDBORDER */);
+                int y = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(92);
+                r->left += x; r->right -= x; r->top += y; r->bottom -= y;
+            }
+            return 0;
+        }
+        break;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) lg__w_size(LOWORD(lp), HIWORD(lp)); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(hwnd, 0); return 0;
@@ -16530,8 +16563,11 @@ static int lg__window_open(const char *title, int width, int height) {
     wide[MultiByteToWideChar(CP_UTF8, 0, title, -1, wide, 255) > 0 ? 255 : 0] = 0;
     lg_init();
     lg__w.open = 1;
+    lg__borderless = lg__borderless_wanted;
     lg__w32.hwnd = CreateWindowExW(0, L"Loguia", wide, style, CW_USEDEFAULT, CW_USEDEFAULT,
                                    r.right - r.left, r.bottom - r.top, 0, 0, wc.hInstance, 0);
+    if (lg__w32.hwnd && lg__borderless)
+        SetWindowPos(lg__w32.hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 #ifdef LOGUIA_GL3
     if (lg__w32.hwnd) lg__w32_gl_start();
 #endif
@@ -16597,6 +16633,16 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__uia_frame();
 #endif
     lg__w32_ime();
+}
+static void lg__window_command(int command, int what) {
+    static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
+    if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);
+    else if (command == LG__WINDOW_MAXIMIZE) ShowWindow(lg__w32.hwnd, IsZoomed(lg__w32.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    else if (GetKeyState(VK_LBUTTON) < 0) {
+        ReleaseCapture();
+        lg_input_mouse_button(0, 0);        /* the system's move loop takes the release */
+        PostMessageW(lg__w32.hwnd, WM_NCLBUTTONDOWN, hit[what], 0);
+    }
 }
 static void lg__window_close(void) {
 #ifndef LOGUIA_NO_UIA
@@ -17719,6 +17765,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
+static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;
     lg__mac_drag.active = 0;
@@ -19259,6 +19306,14 @@ static int lg__x_open(const char *title, int width, int height) {
     lg_init();
     lg_set_clipboard(lg__x_get_clip, lg__x_set_clip, 0);
     lg__x_resize((int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
+    lg__borderless = 0;
+    if (lg__borderless_wanted) {
+        /* the Motif hint is what window managers read for "draw no frame" */
+        unsigned long hints[5] = { 2 /* decorations are given */, 0, 0 /* none */, 0, 0 };
+        Atom motif = XInternAtom(d, "_MOTIF_WM_HINTS", False);
+        XChangeProperty(d, lg__x.win, motif, motif, 32, PropModeReplace, (unsigned char *)hints, 5);
+        lg__borderless = 1;
+    }
     XMapWindow(d, lg__x.win);
 #ifdef LOGUIA_GL3
     if (lg__glx.config) lg__x_gl_start();
@@ -19322,6 +19377,34 @@ static void lg__x_end_frame(unsigned int background_rgba) {
     lg__x_ime();
     XFlush(lg__x.dpy);
 }
+static void lg__x_to_manager(const char *type, long a, long b, long c, long d, long e) {
+    XEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = lg__x.win;
+    ev.xclient.message_type = XInternAtom(lg__x.dpy, type, False);
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = a; ev.xclient.data.l[1] = b; ev.xclient.data.l[2] = c; ev.xclient.data.l[3] = d; ev.xclient.data.l[4] = e;
+    XSendEvent(lg__x.dpy, DefaultRootWindow(lg__x.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+}
+static void lg__x_command(int command, int what) {
+    if (command == LG__WINDOW_MINIMIZE) XIconifyWindow(lg__x.dpy, lg__x.win, DefaultScreen(lg__x.dpy));
+    else if (command == LG__WINDOW_MAXIMIZE)
+        lg__x_to_manager("_NET_WM_STATE", 2 /* toggle */, (long)XInternAtom(lg__x.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False),
+                         (long)XInternAtom(lg__x.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False), 1, 0);
+    else {
+        static const long direction[9] = { 8, 0, 1, 2, 3, 4, 5, 6, 7 };    /* _NET_WM_MOVERESIZE's order */
+        Window root, child;
+        int rx = 0, ry = 0, x, y;
+        unsigned int mask = 0;
+        XQueryPointer(lg__x.dpy, lg__x.win, &root, &child, &rx, &ry, &x, &y, &mask);
+        if (!(mask & Button1Mask)) return;
+        XUngrabPointer(lg__x.dpy, CurrentTime);
+        lg__x_to_manager("_NET_WM_MOVERESIZE", rx, ry, direction[what], 1 /* button */, 1);
+        lg_input_mouse_button(0, 0);        /* the window manager takes the release */
+    }
+    XFlush(lg__x.dpy);
+}
 static void lg__x_close(void) {
     if (lg__x.dpy) {
 #ifdef LOGUIA_GL3
@@ -19370,6 +19453,16 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__x_end_frame(background_rgba);
 #else
     (void)background_rgba;
+#endif
+}
+static void lg__window_command(int command, int what) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_command(command, what);
+#else
+    (void)command; (void)what;
 #endif
 }
 static void lg__window_close(void) {

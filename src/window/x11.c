@@ -663,6 +663,14 @@ static int lg__x_open(const char *title, int width, int height) {
     lg_init();
     lg_set_clipboard(lg__x_get_clip, lg__x_set_clip, 0);
     lg__x_resize((int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
+    lg__borderless = 0;
+    if (lg__borderless_wanted) {
+        /* the Motif hint is what window managers read for "draw no frame" */
+        unsigned long hints[5] = { 2 /* decorations are given */, 0, 0 /* none */, 0, 0 };
+        Atom motif = XInternAtom(d, "_MOTIF_WM_HINTS", False);
+        XChangeProperty(d, lg__x.win, motif, motif, 32, PropModeReplace, (unsigned char *)hints, 5);
+        lg__borderless = 1;
+    }
     XMapWindow(d, lg__x.win);
 #ifdef LOGUIA_GL3
     if (lg__glx.config) lg__x_gl_start();
@@ -724,6 +732,34 @@ static void lg__x_end_frame(unsigned int background_rgba) {
     lg__x_dnd_answer();
     XPutImage(lg__x.dpy, lg__x.win, lg__x.gc, lg__x.img, 0, 0, 0, 0, (unsigned int)lg__w.w, (unsigned int)lg__w.h);
     lg__x_ime();
+    XFlush(lg__x.dpy);
+}
+static void lg__x_to_manager(const char *type, long a, long b, long c, long d, long e) {
+    XEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = lg__x.win;
+    ev.xclient.message_type = XInternAtom(lg__x.dpy, type, False);
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = a; ev.xclient.data.l[1] = b; ev.xclient.data.l[2] = c; ev.xclient.data.l[3] = d; ev.xclient.data.l[4] = e;
+    XSendEvent(lg__x.dpy, DefaultRootWindow(lg__x.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+}
+static void lg__x_command(int command, int what) {
+    if (command == LG__WINDOW_MINIMIZE) XIconifyWindow(lg__x.dpy, lg__x.win, DefaultScreen(lg__x.dpy));
+    else if (command == LG__WINDOW_MAXIMIZE)
+        lg__x_to_manager("_NET_WM_STATE", 2 /* toggle */, (long)XInternAtom(lg__x.dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False),
+                         (long)XInternAtom(lg__x.dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False), 1, 0);
+    else {
+        static const long direction[9] = { 8, 0, 1, 2, 3, 4, 5, 6, 7 };    /* _NET_WM_MOVERESIZE's order */
+        Window root, child;
+        int rx = 0, ry = 0, x, y;
+        unsigned int mask = 0;
+        XQueryPointer(lg__x.dpy, lg__x.win, &root, &child, &rx, &ry, &x, &y, &mask);
+        if (!(mask & Button1Mask)) return;
+        XUngrabPointer(lg__x.dpy, CurrentTime);
+        lg__x_to_manager("_NET_WM_MOVERESIZE", rx, ry, direction[what], 1 /* button */, 1);
+        lg_input_mouse_button(0, 0);        /* the window manager takes the release */
+    }
     XFlush(lg__x.dpy);
 }
 static void lg__x_close(void) {

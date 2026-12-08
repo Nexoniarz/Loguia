@@ -93,6 +93,15 @@ LGDEF const char *lg_window_renderer(void) {
 #endif
     return "software";
 }
+static int lg__borderless_wanted, lg__borderless;
+enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
+static void lg__window_command(int command, int what);     /* by each window system */
+LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
+LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
+LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
+LGDEF void lg_window_minimize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MINIMIZE, 0); }
+LGDEF void lg_window_toggle_maximize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MAXIMIZE, 0); }
+LGDEF void lg_window_quit(void) { lg__w.open = 0; }
 static int lg__fixed_size;              /* lg_window_fixed_size, for the next window */
 LGDEF void lg_window_fixed_size(int fixed) { lg__fixed_size = fixed != 0; }
 

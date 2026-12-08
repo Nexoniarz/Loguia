@@ -242,6 +242,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
+static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;
     lg__mac_drag.active = 0;
