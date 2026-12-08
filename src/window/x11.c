@@ -5,9 +5,7 @@
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <locale.h>
-#ifdef LOGUIA_GL3
 #include <dlfcn.h>
-#endif
 #include <stdlib.h>
 #include <wchar.h>
 

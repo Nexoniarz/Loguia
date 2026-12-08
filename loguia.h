@@ -18818,9 +18818,7 @@ static void lg__wl_end_frame(unsigned int background_rgba) {
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <locale.h>
-#ifdef LOGUIA_GL3
 #include <dlfcn.h>
-#endif
 #include <stdlib.h>
 #include <wchar.h>
 
