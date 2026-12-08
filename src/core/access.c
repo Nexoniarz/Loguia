@@ -65,6 +65,7 @@ static int lg__ax_add(int role, unsigned int id, lg__rect r, const char *name, c
     n->id = id; n->parent = parent; n->role = role; n->depth = c->nax_stack;
     n->x = r.x; n->y = r.y; n->w = r.w; n->h = r.h;
     n->row = n->column = -1;
+    if (c->disabled) state = (state & ~LG_ACCESS_FOCUSABLE) | LG_ACCESS_DISABLED;
     if (c->win && c->win->hidden) state |= LG_ACCESS_HIDDEN;
     else if (c->nclips) {
         cl = lg__clip();
@@ -111,6 +112,7 @@ static int lg__ax_take_request(unsigned int id, int action, lg__ax_request *out)
 static int lg__ax_take(unsigned int id, int action, float *value, char **text) {
     lg__ax_request request;
     if (!lg__ax_take_request(id, action, &request)) return 0;
+    if (lg__c.disabled) { LOGUIA_FREE(request.text); return 0; }
     if (value) *value = request.value;
     if (text) *text = request.text;
     else LOGUIA_FREE(request.text);

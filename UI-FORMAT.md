@@ -74,7 +74,8 @@ CSS, rows and columns take `width`, `gap`, `color` and `accent-color`; they have
 It looks like CSS but is not a browser. Anything unsupported is an error with its line number.
 
 **Selectors:** a type, `*`, `.class`, `#id` and the states `:hover`, `:active`, `:focus`,
-`:checked`, combined (`button.primary.wide:hover`) or listed (`input, slider`). Up to four parts
+`:checked` (or `:selected`), `:disabled` and `:focus-visible` (focus that should be shown: from
+the keyboard, or a text field being typed in), combined (`button.primary.wide:hover`) or listed (`input, slider`). Up to four parts
 can be joined: `panel button` (anywhere inside), `row > button` (directly inside),
 `label + input` (right after) and `label ~ button` (somewhere after, beside it). Windows, panels,
 rows and columns have `:hover`, so `panel:hover button` works. `#id` beats `.class` and states,
@@ -195,7 +196,52 @@ your colour. `#name` is the label, or what follows `##` in it. There are no `row
 rules: immediate mode lays out in code.
 To reload, load a new sheet, set it, and free the old one.
 
+## Variables and `calc()`
+
+```css
+:root { --accent: #7c5cff; --gap: 8px; }
+.danger { --accent: #c33; }            /* for this widget and everything inside it */
+button { background: var(--accent); margin: var(--gap) 0; width: calc(var(--gap) * 20); }
+input { border-color: var(--edge, #444); }      /* the second part is used when --edge is not set */
+```
+
+Variables are looked up on the widget, then on what it is inside, then in `:root`. A value whose
+variable is missing and has no fallback, or that makes no sense once filled in, is ignored; this
+shows up when drawing, not when the sheet is loaded. `var()` works for colours, sizes and the
+other single values, not in `transition`, `animation` or the font properties other than
+`font-size`. `calc()` takes `+ - * /` and brackets; `+` and `-` need spaces around them and one
+unit on both sides (`px` with `px`, not `px` with `%` or `em`).
+
+## Media queries
+
+```css
+@media (max-width: 600px) { .side { width: 120px; } }
+@media (prefers-color-scheme: light) { :root { --accent: #5a3fd6; } }
+```
+
+The features are `min-width`, `max-width`, `min-height`, `max-height` (the size given to
+`lg_begin_frame`), `prefers-color-scheme` (what you told `lg_set_prefers_dark`) and
+`prefers-reduced-motion` (`reduce`, `no-preference`). Join them with `and`, or `,` for "or".
+
+## Margin, least size and outline
+
+| Property | Value | Notes |
+| --- | --- | --- |
+| `margin` | one to four lengths | top, right, bottom, left; margins add up, they do not collapse |
+| `min-width`, `min-height` | length | |
+| `outline` | `none`, or a width, optionally `solid` and a colour | takes no room |
+| `outline-width`, `outline-color`, `outline-offset` | | |
+
+These apply to widgets, panels, rows and columns, not to windows, menu bars, tables, tab bars or
+popups.
+
+## Disabled widgets
+
+In a `.ui` file give a node `"disabled": true`, or call `lg_node_set_disabled`. In immediate mode
+put widgets between `lg_begin_disabled(1)` and `lg_end_disabled()`. Disabled widgets are drawn at
+half strength and take no input; `:disabled` rules style them further.
+
 ## Not there yet
 
-- `:nth-child` and other pseudo-classes beyond the four states.
-- `margin`, gradients, images and shadow offsets.
+- `:nth-child`, `:not` and other pseudo-classes.
+- `margin-left` and the other single sides, percentages for sizes, gradients and images.

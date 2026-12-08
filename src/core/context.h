@@ -192,6 +192,11 @@ typedef struct {
 
     /* accessibility: this frame's nodes, and the last frame's to see what changed */
     int ax_on, ax_focus, ax_last, reduced_motion;
+    int prefers_light;                  /* see lg_set_prefers_dark */
+    int disabled, ndisabled;            /* lg_begin_disabled: whether it is, and how deep */
+    struct { int on; float fade; } disabled_stack[32];
+    float next_margin[4], next_min[2];  /* from .css, for the next widget placed: top, right, bottom, left */
+    lg__rect *place_rect;               /* where to note down where that widget went */
     lg_access_node *ax, *ax_old;
     int nax, capax, nax_old, capax_old;
     int *ax_soff, capsoff;          /* where each node's name, description, text and shortcut are in ax_txt, while the frame is made */

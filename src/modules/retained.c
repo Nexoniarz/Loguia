@@ -6,7 +6,8 @@
 typedef struct { lg_node *first, *last; } lg__node_list;
 
 /* styling, in css.c */
-enum { LG__S_HOVER = 1, LG__S_ACTIVE = 2, LG__S_FOCUS = 4, LG__S_CHECKED = 8 };
+enum { LG__S_HOVER = 1, LG__S_ACTIVE = 2, LG__S_FOCUS = 4, LG__S_CHECKED = 8, LG__S_DISABLED = 16, LG__S_VISIBLE = 32 };
+#define LG__EFFECTS 21
 typedef struct lg__css lg__css;
 struct lg__css_node;
 static void lg__css_free(lg__css *css);
@@ -22,7 +23,8 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
 typedef struct {
     lg_style prior, own;                /* before the widget's rules, and with them */
     unsigned int inherit;
-    float effect[9], move_x, move_y, fade;
+    float effect[LG__EFFECTS], move_x, move_y, fade;
+    lg__rect rect;              /* where the widget went, for its outline */
     int vertex0, cmd0;
     lg__rect clip0;
 } lg__css_scope;
@@ -56,7 +58,7 @@ struct lg_node {
     float value;
     unsigned int id;
     uint64_t last_draw;
-    int visible, events;
+    int visible, events, disabled;
 };
 
 static unsigned int lg__node_serial;     /* never reuse a removed widget's ID */
@@ -298,7 +300,7 @@ static void lg__node_state(lg_node *node) {
     int kind = node->desc.kind, s = 0;
     if (c->item_hovered) s |= LG__S_HOVER;
     if (c->active == node->id) s |= LG__S_ACTIVE;
-    if (c->focus == node->id || (c->nav_show && c->nav_id == node->id)) s |= LG__S_FOCUS;
+    if (c->focus == node->id || (c->nav_show && c->nav_id == node->id)) s |= LG__S_FOCUS | LG__S_VISIBLE;
     if ((kind == LG_NODE_CHECKBOX || kind == LG_NODE_SELECTABLE || kind == LG_NODE_TREE) && node->value != 0) s |= LG__S_CHECKED;
     if (kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL) return;        /* see lg__node_inside */
     if (kind == LG_NODE_ROW || kind == LG_NODE_COLUMN) s &= LG__S_HOVER;
@@ -323,19 +325,23 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
 static void lg__node_places(lg_node *node, const lg__css_who *up) {
     const lg__css_who *prev = 0;
     for (; node; node = node->next) {
-        node->who.kind = node->desc.kind; node->who.states = node->states;
+        node->who.kind = node->desc.kind;
+        node->who.states = node->disabled || (up && (up->states & LG__S_DISABLED)) ? (node->states & LG__S_CHECKED) | LG__S_DISABLED : node->states;
         node->who.name = node->name; node->who.classes = node->classes;
         node->who.up = up; node->who.prev = prev;
         lg__node_places(node->children.first, &node->who);
         if (node->visible) prev = &node->who;
     }
 }
-static float lg__node_wanted(lg_node *node) {
-    float effect[9], w = -1, h;
+/* around: set to its left and right margins together */
+static float lg__node_wanted(lg_node *node, float *around) {
+    float effect[LG__EFFECTS], w = -1, h;
+    *around = 0;
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         lg_style outer = lg__c.style;
-        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &node->who, &w, &h, effect);
+        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->who.states, &node->who, &w, &h, effect);
         lg__c.style = outer;
+        *around = effect[10] + effect[12];
     }
     if (w > 0) return w;
     return lg__node_pixels(node->desc.w) && node->desc.w > 0 ? node->desc.w : 0;
@@ -350,8 +356,14 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
     float inner, x = lg__next_x(), y = parent.same_line ? parent.line_y : parent.cy, bottom = y, gap, fixed = 0;
     lg_node *child;
     lg_style own = c->style;
-    float px = 0, py = 0, top = y, left = x;
-    if (!(width > 0)) width = lg__max(0, parent.x1 - x);
+    float px = 0, py = 0, top, left, margin[4], least[2];
+    lg__rect *note = c->place_rect;
+    /* the group's own margin waits until it is placed: its children must not take it */
+    memcpy(margin, c->next_margin, sizeof margin); memcpy(least, c->next_min, sizeof least);
+    memset(c->next_margin, 0, sizeof c->next_margin); c->next_min[0] = c->next_min[1] = 0;
+    c->place_rect = 0;
+    x += margin[3]; y += margin[0]; bottom = y; top = y; left = x;
+    if (!(width > 0)) width = lg__max(0, parent.x1 - x - margin[1]);
     if (node->tree->css) {
         px = own.padding_x; py = own.padding_y;
         /* behind the cells, so drawn first, with the height they had last time */
@@ -374,9 +386,10 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
             int count = 0, flexible = 0;
             fixed = 0;
             for (end = first; end; end = end->next) {
-                float w, least;
+                float w, least, around;
                 if (!end->visible) continue;
-                w = lg__node_wanted(end);
+                w = lg__node_wanted(end, &around);
+                fixed += around;
                 least = w > 0 ? w : 80;     /* what a child without a width needs when wrapping */
                 if (node->wrap && count && fixed + 80.0f * (float)flexible + least + gap * (float)count > inner) break;
                 if (w > 0) fixed += w; else flexible++;
@@ -392,29 +405,30 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
                 else if (node->justify == 3 && count > 1) between += (inner - used) / (float)(count - 1);
             }
             for (child = first; child != end; child = child->next) {
-                float w, top_at;
+                float w, top_at, around;
                 if (!child->visible) continue;
-                w = lg__node_wanted(child);
+                w = lg__node_wanted(child, &around);
                 if (!(w > 0)) w = share;
                 top_at = line_y + lg__floor(lg__max(0, high - child->tall) * f);
                 memset(l, 0, sizeof *l);
-                l->x0 = l->max_x = at; l->x1 = at + w;
+                l->x0 = l->max_x = at; l->x1 = at + w + around;
                 l->cy = l->max_y = top_at;
                 if (child->desc.kind == LG_NODE_BUTTON) c->next_w = lg__max(1, w);   /* buttons fill their cell */
                 if (!lg__node_draw(child)) ok = 0;
                 if (l->max_y - top_at != child->tall) { child->tall = l->max_y - top_at; if (f > 0) lg_request_frame(); }
                 line_bottom = lg__max(line_bottom, line_y + child->tall);
                 n++;
-                at += w + between;
+                at += w + around + between;
             }
             bottom = lg__max(bottom, line_bottom);
             line_y = line_bottom + gap;
             first = end;
         }
         for (child = row ? 0 : node->children.first; child; child = child->next) {
-            float w, left_at = x, wide = inner;
+            float w, left_at = x, wide = inner, around = 0;
             if (!child->visible) continue;
-            w = f > 0 ? lg__node_wanted(child) : 0;
+            w = f > 0 ? lg__node_wanted(child, &around) : 0;
+            if (w > 0) w += around;
             if (w > 0 && w < inner) { wide = w; left_at = x + lg__floor((inner - w) * f); }
             if (!started || f > 0) {        /* one strip, or one for every child when they are aligned */
                 float from = started ? bottom + c->style.spacing_y : y;
@@ -434,6 +448,8 @@ static int lg__node_group(lg_node *node, float width, const lg_style *outer, uns
     {
         float height = n ? bottom - y + 2 * py : 0;
         if (node->tree->css && height != node->height) { node->height = height; lg_request_frame(); }
+        memcpy(c->next_margin, margin, sizeof margin); memcpy(c->next_min, least, sizeof least);
+        c->place_rect = note;
         if (n) lg__place(width, height);
     }
     c->style = own;
@@ -463,25 +479,31 @@ static int lg__node_draw(lg_node *node) {
     }
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
-        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &node->who, &w, &h);
+        lg__css_enter(&scope, node->tree->css, node->fx, d->kind, node->name, node->classes, node->who.states, &node->who, &w, &h);
         styled = 1;
         node->justify = (int)(scope.effect[6] + 0.5f); node->align = (int)(scope.effect[7] + 0.5f); node->wrap = scope.effect[8] > 0.5f;
         if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
         else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
     } else { scope.prior = scope.own = lg__c.style; scope.inherit = 0; }
     if (d->same_line) lg_same_line();
+    /* a window or panel can still be moved and scrolled: only what is in it is disabled */
+    if (d->kind != LG_NODE_WINDOW && d->kind != LG_NODE_PANEL) lg_begin_disabled(node->disabled);
     switch (d->kind) {
     case LG_NODE_WINDOW:
         input = lg__begin_window(id, label, d->x, d->y, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
         lg__node_inside(node);
+        lg_begin_disabled(node->disabled);
         if (input)
             result = lg__node_draw_children(node, &scope.prior, scope.inherit);
+        lg_end_disabled();
         lg_end();
         break;
     case LG_NODE_PANEL:
         lg__begin_panel(id, label, d->w, d->h, d->flags & LG__WINDOW_USER_FLAGS);
         lg__node_inside(node);
+        lg_begin_disabled(node->disabled);
         result = lg__node_draw_children(node, &scope.prior, scope.inherit);
+        lg_end_disabled();
         lg_end_panel();
         break;
     case LG_NODE_TREE:
@@ -531,6 +553,7 @@ static int lg__node_draw(lg_node *node) {
         break;
     }
     if (d->kind != LG_NODE_TREE) lg__node_state(node);
+    if (d->kind != LG_NODE_WINDOW && d->kind != LG_NODE_PANEL) lg_end_disabled();
     if (styled) { lg__css_leave(&scope); lg__c.style = scope.prior; }
     return result;
 }
@@ -539,6 +562,12 @@ static int lg__node_draw_list(lg_node *node) {
     int ok = 1;
     for (; node; node = node->next) if (!lg__node_draw(node)) ok = 0;
     return ok;
+}
+
+LGDEF int lg_node_set_disabled(lg_node *node, int disabled) {
+    if (!node) return 0;
+    if (node->disabled != !!disabled) { node->disabled = !!disabled; lg_request_frame(); }
+    return 1;
 }
 
 LGDEF int lg_retained_draw(lg_retained *tree) {

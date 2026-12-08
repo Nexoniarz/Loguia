@@ -20,32 +20,41 @@ static float lg__width(float normal) {
 }
 static lg__rect lg__place(float w, float h) {
     lg__layout *l;
-    float x, y;
+    float x, y, mt, mr, mb, ml;
     LOGUIA_ASSERT(lg__c.box && "widgets go between lg_begin and lg_end");
     l = &lg__c.box->lay;
     if (lg__c.next_h > 0) { h = lg__c.next_h; lg__c.next_h = 0; }
+    mt = lg__c.next_margin[0]; mr = lg__c.next_margin[1]; mb = lg__c.next_margin[2]; ml = lg__c.next_margin[3];
+    if (lg__c.next_min[0] > w) w = lg__c.next_min[0];
+    if (lg__c.next_min[1] > h) h = lg__c.next_min[1];
+    lg__c.next_margin[0] = lg__c.next_margin[1] = lg__c.next_margin[2] = lg__c.next_margin[3] = 0;
+    lg__c.next_min[0] = lg__c.next_min[1] = 0;
     w = lg__floor(w); h = lg__floor(h);
     if (lg__c.has_next_pos) {       /* lg_set_cursor: this row starts where it was asked to */
         x = lg__floor(lg__c.next_x);
         y = l->line_y = lg__floor(lg__c.next_y);
-        l->line_h = h;
+        l->line_h = mt + h + mb;
         lg__c.has_next_pos = 0;
     } else if (x = lg__next_x(), l->same_line) {
         y = l->line_y;
-        if (h < l->line_h) y += lg__floor((l->line_h - h) / 2);     /* centre short things on the line */
-        else l->line_h = h;
+        if (mt + h + mb < l->line_h) y += lg__floor((l->line_h - h - mt - mb) / 2);     /* centre short things on the line */
+        else l->line_h = mt + h + mb;
     } else {
         y = l->line_y = l->cy;
-        l->line_h = h;
+        l->line_h = mt + h + mb;
     }
-    l->line_x = x + w;
+    /* something that filled the line gives up room for its margins */
+    if ((mr > 0 || ml > 0) && x + ml + w + mr > l->x1 && x + w <= l->x1 + 0.5f) w = lg__max(1, lg__floor(l->x1 - x - ml - mr));
+    x += ml; y += mt;
+    l->line_x = x + w + mr;
     l->cy = l->line_y + l->line_h + lg__c.style.spacing_y;
-    l->max_x = lg__max(l->max_x, x + w);
+    l->max_x = lg__max(l->max_x, x + w + mr);
     l->max_y = lg__max(l->max_y, l->line_y + l->line_h);
     l->same_line = 0;
     l->has_item = 1;
     lg__c.item_id = 0; lg__c.item_pressed = lg__c.item_key = 0;
     lg__c.item_rect = lg__r(x, y, w, h);
+    if (lg__c.place_rect) { *lg__c.place_rect = lg__c.item_rect; lg__c.place_rect = 0; }
     lg__c.item_hovered = lg__hover(lg__c.item_rect);
     return lg__c.item_rect;
 }

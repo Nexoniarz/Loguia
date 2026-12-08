@@ -160,7 +160,7 @@ static int lg__ui_node(lg__jp *j, lg_retained *tree, lg_node *parent, const lg__
         {"type", LG__J_STRING}, {"id", LG__J_STRING}, {"class", LG__J_STRING}, {"label", LG__J_STRING},
         {"text", LG__J_STRING}, {"rect", LG__J_ARRAY}, {"width", LG__J_NUMBER}, {"height", LG__J_NUMBER},
         {"min", LG__J_NUMBER}, {"max", LG__J_NUMBER}, {"capacity", LG__J_NUMBER}, {"value", LG__J_NUMBER},
-        {"same_line", LG__J_BOOL}, {"visible", LG__J_BOOL}, {"children", LG__J_ARRAY}
+        {"same_line", LG__J_BOOL}, {"visible", LG__J_BOOL}, {"disabled", LG__J_BOOL}, {"children", LG__J_ARRAY}
     };
     lg_node_desc d;
     lg_node *node;
@@ -211,6 +211,7 @@ static int lg__ui_node(lg__jp *j, lg_retained *tree, lg_node *parent, const lg__
     if ((v = lg__js_get(o, "text")) && !lg_node_set_text(node, v->str))
         return lg__ui_fail(j, v->line, "this node takes no text, or the text is too long", 0);
     if ((v = lg__js_get(o, "visible"))) lg_node_set_visible(node, v->num != 0);
+    if ((v = lg__js_get(o, "disabled"))) lg_node_set_disabled(node, v->num != 0);
     if ((v = lg__js_get(o, "children")))
         for (child = v->first; child; child = child->next)
             if (!lg__ui_node(j, tree, node, child)) return 0;

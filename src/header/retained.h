@@ -35,6 +35,7 @@ LGDEF int lg_node_remove(lg_node *node);                          /* frees the n
 /* Move within one tree. Pass NULL for before to append to the new parent's children. */
 LGDEF int lg_node_move(lg_node *node, lg_node *parent, lg_node *before);
 LGDEF int lg_node_set_visible(lg_node *node, int visible);        /* hides or shows the whole branch */
+LGDEF int lg_node_set_disabled(lg_node *node, int disabled);      /* greys out the whole branch */
 LGDEF int lg_node_set_label(lg_node *node, const char *label);     /* keeps the same widget ID */
 LGDEF int lg_node_set_class(lg_node *node, const char *classes);  /* names for .class selectors, spaces between */
 /* The text of an input field or editor, owned by the node. Copy it to keep it after changes. */

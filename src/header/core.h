@@ -54,6 +54,13 @@ typedef struct lg_material {
 } lg_material;
 
 enum { LG_FONT_BOLD = 1, LG_FONT_ITALIC = 2 };
+/* Between these, widgets are greyed out and ignore the mouse and keyboard when `disabled` is not 0.
+   They nest, and inside a disabled part everything stays disabled. */
+LGDEF void lg_begin_disabled(int disabled);
+LGDEF void lg_end_disabled(void);
+/* What `@media (prefers-color-scheme: ...)` in .css answers. Dark until you say otherwise. */
+LGDEF void lg_set_prefers_dark(int dark);
+
 typedef struct lg_style {
     unsigned int colors[LG_COL_COUNT];  /* 0xRRGGBBAA */
     float padding_x, padding_y;         /* space inside a widget, around its text */

@@ -1641,6 +1641,83 @@ static void last_features(void) {
     lg_get_style()->font_style = 0;
 }
 
+static float mx_[4], my_[4], mw_[4], mh_[4];
+static int off_, clicks_;
+static void more_frame(void) {
+    lg_begin_frame(800, 600, 0.1f);
+    if (lg_begin("M", 0, 0, 400, 500, 0)) {
+        lg_button("one"); lg_item_rect(&mx_[0], &my_[0], &mw_[0], &mh_[0]);
+        lg_set_next_class("spaced");
+        lg_button("two"); lg_item_rect(&mx_[1], &my_[1], &mw_[1], &mh_[1]);
+        lg_set_next_class("themed");
+        lg_button("three"); lg_item_rect(&mx_[2], &my_[2], &mw_[2], &mh_[2]);
+        lg_begin_disabled(off_);
+        if (lg_button("four")) clicks_++;
+        lg_item_rect(&mx_[3], &my_[3], &mw_[3], &mh_[3]);
+        lg_end_disabled();
+    }
+    lg_end();
+    lg_end_frame();
+}
+static void more_features(void) {
+    static const char *const bad[] = {"a { width: calc(1px+2px) }", "button { width: calc(1px + 2) }", "button { width: calc(2px * 2px) }",
+        "button { width: calc(2px / 0) }", "@media (colour: red) { }", "@media (min-width: 1px) { button { }", ":root { color: red }",
+        "button { transition: var(--x) }", "button { width: var(--x }", "button:odd { }"};
+    lg_stylesheet *sheet;
+    lg_retained *tree;
+    lg_style before;
+    char error[128];
+    float gap;
+    int i, k;
+    lg_init();
+    for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) CHECK(!lg_stylesheet_load(bad[i], error, sizeof error) && *error);
+    sheet = lg_stylesheet_load(
+        ":root { --base: 50px; --wide: calc(var(--base) * 3); --loop: var(--loop) }"
+        "button { width: var(--wide); height: var(--missing, 30px) }"
+        "button.themed { --base: 40px; --wide: calc(var(--base) + 1px) }"
+        "button.spaced { margin: 7px 0 3px 12px; outline: 2px solid #010203; outline-offset: 1px; min-height: calc(20px * 2) }"
+        "button:disabled { background: #040506 }"
+        "button { color: var(--loop) }"
+        "@media (max-width: 500px) { button { width: 99px } }"
+        "@media (prefers-color-scheme: light), (min-width: 2000px) { button { background: #070809 } }", error, sizeof error);
+    CHECK(sheet != 0);
+    lg_set_stylesheet(sheet);
+    before = *lg_get_style();
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 3; i++) more_frame();
+    CHECK(mw_[0] == 150 && mh_[0] == 30 && mw_[2] == 41);              /* inherited, fallback, overridden */
+    gap = before.spacing_y;
+    CHECK(mx_[1] == mx_[0] + 12 && my_[1] == my_[0] + mh_[0] + gap + 7 && mh_[1] == 40);
+    CHECK(my_[2] == my_[1] + mh_[1] + 3 + gap && mx_[2] == mx_[0]);
+    CHECK(count_color(0x010203ffu) > 0 && count_color(0x070809ffu) == 0);
+    CHECK(memcmp(&before, lg_get_style(), sizeof before) == 0);
+    lg_set_prefers_dark(0); more_frame();
+    CHECK(count_color(0x070809ffu) > 0);
+    lg_set_prefers_dark(1);
+    for (off_ = 0; off_ < 2; off_++) {                                 /* a disabled button takes no click */
+        clicks_ = 0;
+        lg_input_mouse_pos(mx_[3] + 5, my_[3] + 5); more_frame();
+        lg_input_mouse_button(0, 1); more_frame();
+        lg_input_mouse_button(0, 0); more_frame();
+        CHECK(clicks_ == !off_);
+    }
+    off_ = 0;
+    lg_stylesheet_free(sheet);
+
+    tree = lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"window\",\"rect\":[0,0,600,300],\"children\":[{\"type\":\"row\",\"children\":["
+        "{\"type\":\"button\",\"id\":\"a\",\"label\":\"a\"},{\"type\":\"button\",\"id\":\"b\",\"label\":\"b\"}]},"
+        "{\"type\":\"column\",\"disabled\":true,\"children\":[{\"type\":\"button\",\"label\":\"c\"}]}]}]}", error, sizeof error);
+    CHECK(tree != 0);
+    CHECK(lg_ui_style(tree, "#a { margin: 0 10px } column button:disabled { outline: 1px #0a0b0c } row { margin: 5px }", error, sizeof error));
+    for (k = 0; k < 3; k++) {
+        lg_begin_frame(800, 600, 0.1f);
+        lg_retained_draw(tree);
+        lg_end_frame();
+    }
+    CHECK(count_color(0x0a0b0c7fu) + count_color(0x0a0b0c80u) > 0);       /* faded with its button */
+    lg_retained_destroy(tree);
+}
+
 static float cell[4][4];
 static int ncell;
 static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
@@ -2375,6 +2452,7 @@ int main(int argc, char **argv) {
     every_widget();
     descendants();
     last_features();
+    more_features();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING
