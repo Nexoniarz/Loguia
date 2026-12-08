@@ -590,6 +590,38 @@ static const char *lg__w32_get_clip(void *user) {
     CloseClipboard();
     return h && lg__w.clip ? lg__w.clip : "";
 }
+static void lg__window_get_picture(void) {
+    UINT png = RegisterClipboardFormatA("PNG");
+    HANDLE h;
+    const unsigned char *p;
+    SIZE_T n;
+    DWORD head, skip = 0, colours = 0;
+    if (!OpenClipboard(lg__w32.hwnd)) return;
+    if ((h = GetClipboardData(png)) != 0 && (p = (const unsigned char *)GlobalLock(h)) != 0) {
+        n = GlobalSize(h);
+        if (n && n <= (64u << 20) && (lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n)) != 0) {
+            memcpy(lg__clip_picture, p, n); lg__clip_picture_size = (int)n;
+        }
+        GlobalUnlock(h);
+    } else if ((h = GetClipboardData(CF_DIB)) != 0 && (p = (const unsigned char *)GlobalLock(h)) != 0) {
+        n = GlobalSize(h);
+        if (n >= sizeof(BITMAPINFOHEADER) && n <= (64u << 20) && (lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n + 14)) != 0) {
+            const BITMAPINFOHEADER *b = (const BITMAPINFOHEADER *)p;
+            DWORD offset, total = (DWORD)n + 14;
+            head = b->biSize;
+            if (b->biCompression == BI_BITFIELDS && head == sizeof *b) skip = 12;
+            if (b->biBitCount <= 8) colours = (b->biClrUsed ? b->biClrUsed : 1u << b->biBitCount) * 4;
+            offset = 14 + head + skip + colours;
+            memset(lg__clip_picture, 0, 14);
+            lg__clip_picture[0] = 'B'; lg__clip_picture[1] = 'M';
+            memcpy(lg__clip_picture + 2, &total, 4); memcpy(lg__clip_picture + 10, &offset, 4);
+            memcpy(lg__clip_picture + 14, p, n);
+            lg__clip_picture_size = (int)total;
+        }
+        GlobalUnlock(h);
+    }
+    CloseClipboard();
+}
 static void lg__w32_set_clip(void *user, const char *text) {
     int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, 0, 0);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(wchar_t));

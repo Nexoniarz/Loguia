@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.18.0"
+#define LOGUIA_VERSION "0.19.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -250,7 +250,7 @@ LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *us
 /* Text that can be selected with the pointer and copied (Ctrl+C or the right-click menu), over
    any number of lines. Draw the lines in reading order between begin and end. join: how a line
    continues the one before it in the copy: 1 the same sentence (a wrapped line), 0 a new line,
-   -1 after an empty line. */
+   -1 after an empty line, 2 right after it on the same line (a word in another style). */
 LGDEF void lg_select_begin(const char *id);
 LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join);
 LGDEF int lg_select_end(void);                              /* 1 when something is selected */
@@ -262,6 +262,8 @@ LGDEF void lg_copy_text(const char *text);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
 LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
+/* Ctrl was held when that key went down this frame, even if both are up again already. */
+LGDEF int lg_ctrl_pressed(int key);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
 LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its

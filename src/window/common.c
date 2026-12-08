@@ -139,6 +139,16 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
+static unsigned char *lg__clip_picture;
+static int lg__clip_picture_size;
+static void lg__window_get_picture(void);                   /* fills the two above */
+LGDEF const void *lg_window_clipboard_picture(int *size) {
+    LOGUIA_FREE(lg__clip_picture);
+    lg__clip_picture = 0; lg__clip_picture_size = 0;
+    if (lg__w.open) lg__window_get_picture();
+    if (size) *size = lg__clip_picture_size;
+    return lg__clip_picture;
+}
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }

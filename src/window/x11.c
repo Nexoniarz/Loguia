@@ -469,30 +469,94 @@ static void lg__x_set_clip(void *user, const char *text) {
     lg__w_keep(text, strlen(text));
     XSetSelectionOwner(lg__x.dpy, lg__x.clipboard, lg__x.win, CurrentTime);
 }
-static const char *lg__x_get_clip(void *user) {
-    XEvent ev;
+/* the property a selection answered with; the caller XFrees *data */
+static int lg__x_take(Atom *type, unsigned char **data, unsigned long *n) {
+    int format;
+    unsigned long left;
+    *data = 0;
+    if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 24, True, AnyPropertyType, type, &format, n, &left, data) != Success) return 0;
+    if (format != 8) *n = 0;
+    return 1;
+}
+static int lg__x_wait(int type, XEvent *ev) {
     int tries;
-    (void)user;
-    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return lg__w.clip ? lg__w.clip : "";
-    XConvertSelection(lg__x.dpy, lg__x.clipboard, lg__x.utf8, lg__x.prop, lg__x.win, CurrentTime);
-    XFlush(lg__x.dpy);
-    for (tries = 0; tries < 50; tries++) {          /* the other program answers within half a second, or we give up */
+    for (tries = 0; tries < 100; tries++) {         /* the other program answers within a second, or we give up */
         struct pollfd fd;
-        if (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, SelectionNotify, &ev)) {
-            Atom type;
-            int format;
-            unsigned long n, left;
-            unsigned char *data = 0;
-            if (ev.xselection.property == None) return "";
-            if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 20, True, AnyPropertyType, &type, &format, &n, &left, &data) != Success || !data) return "";
-            if (format == 8) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
-            XFree(data);
-            return lg__w.clip ? lg__w.clip : "";
-        }
+        if (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, type, ev)) return 1;
         fd.fd = ConnectionNumber(lg__x.dpy); fd.events = POLLIN;
         poll(&fd, 1, 10);
     }
-    return "";
+    return 0;
+}
+static int lg__x_add(unsigned char **all, size_t *size, const unsigned char *data, unsigned long n) {
+    unsigned char *more;
+    if (n > (64u << 20) - *size) return 0;
+    more = (unsigned char *)LOGUIA_MALLOC(*size + n + 1);
+    if (!more) return 0;
+    if (*size) memcpy(more, *all, *size);
+    memcpy(more + *size, data, n);
+    LOGUIA_FREE(*all);
+    *all = more; *size += n;
+    more[*size] = 0;
+    return 1;
+}
+/* What another program has on the clipboard as target, whole; large things arrive in pieces
+   (INCR). *kind is the type the owner says it is. NULL when there is nothing; else LOGUIA_FREE. */
+static unsigned char *lg__x_read(Atom target, Atom *kind, size_t *size) {
+    Atom incr = XInternAtom(lg__x.dpy, "INCR", False), type;
+    XWindowAttributes had;
+    XEvent ev;
+    unsigned char *data, *all = 0;
+    unsigned long n;
+    int whole = 0;
+    *kind = None; *size = 0;
+    XGetWindowAttributes(lg__x.dpy, lg__x.win, &had);
+    XSelectInput(lg__x.dpy, lg__x.win, had.your_event_mask | PropertyChangeMask);
+    XConvertSelection(lg__x.dpy, lg__x.clipboard, target, lg__x.prop, lg__x.win, CurrentTime);
+    XFlush(lg__x.dpy);
+    if (lg__x_wait(SelectionNotify, &ev) && ev.xselection.property != None) {
+        while (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, PropertyNotify, &ev)) {}   /* from before the answer was taken */
+        if (lg__x_take(&type, &data, &n) && data) {                                 /* taking it asks for the next piece */
+            if (type != incr) { *kind = type; whole = lg__x_add(&all, size, data, n); }
+            XFree(data);
+            if (type == incr) {
+                XFlush(lg__x.dpy);
+                while (lg__x_wait(PropertyNotify, &ev)) {
+                    if (ev.xproperty.atom != lg__x.prop || ev.xproperty.state != PropertyNewValue) continue;
+                    if (!lg__x_take(&type, &data, &n) || !data) break;
+                    XFlush(lg__x.dpy);
+                    if (!n) { XFree(data); whole = 1; break; }                      /* an empty piece ends it */
+                    *kind = type;
+                    if (!lg__x_add(&all, size, data, n)) { XFree(data); break; }
+                    XFree(data);
+                }
+            }
+        }
+    }
+    XSelectInput(lg__x.dpy, lg__x.win, had.your_event_mask);
+    if (whole && *size) return all;
+    LOGUIA_FREE(all);
+    *size = 0;
+    return 0;
+}
+static const char *lg__x_get_clip(void *user) {
+    Atom kind;
+    size_t n;
+    unsigned char *data;
+    (void)user;
+    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return lg__w.clip ? lg__w.clip : "";
+    data = lg__x_read(lg__x.utf8, &kind, &n);
+    /* some owners answer any request with what they have, a picture too */
+    if (data && (kind == lg__x.utf8 || kind == XA_STRING)) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
+    LOGUIA_FREE(data);
+    return lg__w.clip ? lg__w.clip : "";
+}
+static void lg__x_get_picture(void) {
+    Atom png = XInternAtom(lg__x.dpy, "image/png", False), kind;
+    size_t n;
+    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return;     /* Loguia only puts text there */
+    lg__clip_picture = lg__x_read(png, &kind, &n);
+    lg__clip_picture_size = (int)n;
 }
 #ifdef LOGUIA_GL3
 /* GLX is loaded while running: no GL headers or libraries are needed to build, and a system

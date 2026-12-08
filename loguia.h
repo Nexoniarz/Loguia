@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.18.0"
+#define LOGUIA_VERSION "0.19.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -369,7 +369,7 @@ LGDEF void lg_set_clipboard(const char *(*get)(void *user), void (*set)(void *us
 /* Text that can be selected with the pointer and copied (Ctrl+C or the right-click menu), over
    any number of lines. Draw the lines in reading order between begin and end. join: how a line
    continues the one before it in the copy: 1 the same sentence (a wrapped line), 0 a new line,
-   -1 after an empty line. */
+   -1 after an empty line, 2 right after it on the same line (a word in another style). */
 LGDEF void lg_select_begin(const char *id);
 LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba, int join);
 LGDEF int lg_select_end(void);                              /* 1 when something is selected */
@@ -381,6 +381,8 @@ LGDEF void lg_copy_text(const char *text);
 LGDEF int lg_wants_mouse(void);      /* the mouse is over the interface: don't use the click yourself */
 LGDEF int lg_wants_keyboard(void);   /* a text field is being typed into, a widget is marked, or a popup is open */
 LGDEF int lg_key_down(int key);      /* that key (LG_KEY_SHIFT, LG_KEY_CTRL, ...) is held now */
+/* Ctrl was held when that key went down this frame, even if both are up again already. */
+LGDEF int lg_ctrl_pressed(int key);
 /* it was pressed since the last frame, even if it is already up again: for shortcuts */
 LGDEF int lg_key_pressed(int key);
 /* Input methods (Chinese, Japanese, Korean and others). While the user composes a word, its
@@ -939,6 +941,10 @@ LGDEF void lg_window_quit(void);        /* the next lg_window_begin_frame return
 /* The picture of the window in task bars: w * h RGBA pixels, after lg_window_open. X11 and
    Windows; on Wayland and macOS the icon comes from the .desktop file or the app bundle. */
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h);
+/* A picture copied in another program, as the bytes of a PNG file (on Windows a BMP file when
+   that is all there is), its length in *size. NULL when the clipboard holds none. Valid until
+   the next call. X11 and Windows; NULL on Wayland and macOS for now. */
+LGDEF const void *lg_window_clipboard_picture(int *size);
 #endif
 
 /* LOGUIA_ATSPI: screen readers on Linux and BSD (Orca and others), over AT-SPI. The window
@@ -4488,6 +4494,7 @@ LGDEF int lg_wants_mouse(void) { return lg__c.hover_win != 0 || lg__c.active != 
 LGDEF int lg_wants_keyboard(void) { return lg__c.focus != 0 || lg__c.nav_show || lg__c.npopups > 0; }
 LGDEF int lg_key_down(int key) { return key >= 0 && key < LG_KEY_COUNT && lg__c.key_down[key]; }
 LGDEF int lg_key_pressed(int key) { return key > 0 && key < LG_KEY_COUNT && lg__c.key_pressed[key]; }
+LGDEF int lg_ctrl_pressed(int key) { return key > 0 && key < LG_KEY_COUNT && lg__c.key_pressed[key] && lg__c.key_ctrl[key]; }
 LGDEF void lg_set_keyboard_nav(int on) { lg__c.nav_off = !on; if (!on) lg__c.nav_show = 0; }
 
 static void lg__close_popups(int keep) {
@@ -8172,7 +8179,7 @@ LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba,
                 lg_draw_rect(x + left, y, right - left, h, lg_get_style()->colors[LG_COL_TEXT_SELECT]);
             }
             if (b > a || (line > lo.line && line < hi.line)) {
-                if (lg__sel.len) lg__sel_append(join > 0 ? " " : join < 0 ? "\n\n" : "\n", join < 0 ? 2 : 1);
+                if (lg__sel.len && join != 2) lg__sel_append(join > 0 ? " " : join < 0 ? "\n\n" : "\n", join < 0 ? 2 : 1);
                 lg__sel_append(text + a, (size_t)(b > a ? b - a : 0));
             }
         }
@@ -14299,6 +14306,16 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
+static unsigned char *lg__clip_picture;
+static int lg__clip_picture_size;
+static void lg__window_get_picture(void);                   /* fills the two above */
+LGDEF const void *lg_window_clipboard_picture(int *size) {
+    LOGUIA_FREE(lg__clip_picture);
+    lg__clip_picture = 0; lg__clip_picture_size = 0;
+    if (lg__w.open) lg__window_get_picture();
+    if (size) *size = lg__clip_picture_size;
+    return lg__clip_picture;
+}
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
@@ -16849,6 +16866,38 @@ static const char *lg__w32_get_clip(void *user) {
     CloseClipboard();
     return h && lg__w.clip ? lg__w.clip : "";
 }
+static void lg__window_get_picture(void) {
+    UINT png = RegisterClipboardFormatA("PNG");
+    HANDLE h;
+    const unsigned char *p;
+    SIZE_T n;
+    DWORD head, skip = 0, colours = 0;
+    if (!OpenClipboard(lg__w32.hwnd)) return;
+    if ((h = GetClipboardData(png)) != 0 && (p = (const unsigned char *)GlobalLock(h)) != 0) {
+        n = GlobalSize(h);
+        if (n && n <= (64u << 20) && (lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n)) != 0) {
+            memcpy(lg__clip_picture, p, n); lg__clip_picture_size = (int)n;
+        }
+        GlobalUnlock(h);
+    } else if ((h = GetClipboardData(CF_DIB)) != 0 && (p = (const unsigned char *)GlobalLock(h)) != 0) {
+        n = GlobalSize(h);
+        if (n >= sizeof(BITMAPINFOHEADER) && n <= (64u << 20) && (lg__clip_picture = (unsigned char *)LOGUIA_MALLOC(n + 14)) != 0) {
+            const BITMAPINFOHEADER *b = (const BITMAPINFOHEADER *)p;
+            DWORD offset, total = (DWORD)n + 14;
+            head = b->biSize;
+            if (b->biCompression == BI_BITFIELDS && head == sizeof *b) skip = 12;
+            if (b->biBitCount <= 8) colours = (b->biClrUsed ? b->biClrUsed : 1u << b->biBitCount) * 4;
+            offset = 14 + head + skip + colours;
+            memset(lg__clip_picture, 0, 14);
+            lg__clip_picture[0] = 'B'; lg__clip_picture[1] = 'M';
+            memcpy(lg__clip_picture + 2, &total, 4); memcpy(lg__clip_picture + 10, &offset, 4);
+            memcpy(lg__clip_picture + 14, p, n);
+            lg__clip_picture_size = (int)total;
+        }
+        GlobalUnlock(h);
+    }
+    CloseClipboard();
+}
 static void lg__w32_set_clip(void *user, const char *text) {
     int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, 0, 0);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(wchar_t));
@@ -18188,6 +18237,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mv(lg__mac.view, "display");
     lg__mac_drag_start();
 }
+static void lg__window_get_picture(void) {}
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
@@ -19539,30 +19589,94 @@ static void lg__x_set_clip(void *user, const char *text) {
     lg__w_keep(text, strlen(text));
     XSetSelectionOwner(lg__x.dpy, lg__x.clipboard, lg__x.win, CurrentTime);
 }
-static const char *lg__x_get_clip(void *user) {
-    XEvent ev;
+/* the property a selection answered with; the caller XFrees *data */
+static int lg__x_take(Atom *type, unsigned char **data, unsigned long *n) {
+    int format;
+    unsigned long left;
+    *data = 0;
+    if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 24, True, AnyPropertyType, type, &format, n, &left, data) != Success) return 0;
+    if (format != 8) *n = 0;
+    return 1;
+}
+static int lg__x_wait(int type, XEvent *ev) {
     int tries;
-    (void)user;
-    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return lg__w.clip ? lg__w.clip : "";
-    XConvertSelection(lg__x.dpy, lg__x.clipboard, lg__x.utf8, lg__x.prop, lg__x.win, CurrentTime);
-    XFlush(lg__x.dpy);
-    for (tries = 0; tries < 50; tries++) {          /* the other program answers within half a second, or we give up */
+    for (tries = 0; tries < 100; tries++) {         /* the other program answers within a second, or we give up */
         struct pollfd fd;
-        if (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, SelectionNotify, &ev)) {
-            Atom type;
-            int format;
-            unsigned long n, left;
-            unsigned char *data = 0;
-            if (ev.xselection.property == None) return "";
-            if (XGetWindowProperty(lg__x.dpy, lg__x.win, lg__x.prop, 0, 1 << 20, True, AnyPropertyType, &type, &format, &n, &left, &data) != Success || !data) return "";
-            if (format == 8) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
-            XFree(data);
-            return lg__w.clip ? lg__w.clip : "";
-        }
+        if (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, type, ev)) return 1;
         fd.fd = ConnectionNumber(lg__x.dpy); fd.events = POLLIN;
         poll(&fd, 1, 10);
     }
-    return "";
+    return 0;
+}
+static int lg__x_add(unsigned char **all, size_t *size, const unsigned char *data, unsigned long n) {
+    unsigned char *more;
+    if (n > (64u << 20) - *size) return 0;
+    more = (unsigned char *)LOGUIA_MALLOC(*size + n + 1);
+    if (!more) return 0;
+    if (*size) memcpy(more, *all, *size);
+    memcpy(more + *size, data, n);
+    LOGUIA_FREE(*all);
+    *all = more; *size += n;
+    more[*size] = 0;
+    return 1;
+}
+/* What another program has on the clipboard as target, whole; large things arrive in pieces
+   (INCR). *kind is the type the owner says it is. NULL when there is nothing; else LOGUIA_FREE. */
+static unsigned char *lg__x_read(Atom target, Atom *kind, size_t *size) {
+    Atom incr = XInternAtom(lg__x.dpy, "INCR", False), type;
+    XWindowAttributes had;
+    XEvent ev;
+    unsigned char *data, *all = 0;
+    unsigned long n;
+    int whole = 0;
+    *kind = None; *size = 0;
+    XGetWindowAttributes(lg__x.dpy, lg__x.win, &had);
+    XSelectInput(lg__x.dpy, lg__x.win, had.your_event_mask | PropertyChangeMask);
+    XConvertSelection(lg__x.dpy, lg__x.clipboard, target, lg__x.prop, lg__x.win, CurrentTime);
+    XFlush(lg__x.dpy);
+    if (lg__x_wait(SelectionNotify, &ev) && ev.xselection.property != None) {
+        while (XCheckTypedWindowEvent(lg__x.dpy, lg__x.win, PropertyNotify, &ev)) {}   /* from before the answer was taken */
+        if (lg__x_take(&type, &data, &n) && data) {                                 /* taking it asks for the next piece */
+            if (type != incr) { *kind = type; whole = lg__x_add(&all, size, data, n); }
+            XFree(data);
+            if (type == incr) {
+                XFlush(lg__x.dpy);
+                while (lg__x_wait(PropertyNotify, &ev)) {
+                    if (ev.xproperty.atom != lg__x.prop || ev.xproperty.state != PropertyNewValue) continue;
+                    if (!lg__x_take(&type, &data, &n) || !data) break;
+                    XFlush(lg__x.dpy);
+                    if (!n) { XFree(data); whole = 1; break; }                      /* an empty piece ends it */
+                    *kind = type;
+                    if (!lg__x_add(&all, size, data, n)) { XFree(data); break; }
+                    XFree(data);
+                }
+            }
+        }
+    }
+    XSelectInput(lg__x.dpy, lg__x.win, had.your_event_mask);
+    if (whole && *size) return all;
+    LOGUIA_FREE(all);
+    *size = 0;
+    return 0;
+}
+static const char *lg__x_get_clip(void *user) {
+    Atom kind;
+    size_t n;
+    unsigned char *data;
+    (void)user;
+    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return lg__w.clip ? lg__w.clip : "";
+    data = lg__x_read(lg__x.utf8, &kind, &n);
+    /* some owners answer any request with what they have, a picture too */
+    if (data && (kind == lg__x.utf8 || kind == XA_STRING)) lg__w_keep((const char *)data, n); else lg__w_keep("", 0);
+    LOGUIA_FREE(data);
+    return lg__w.clip ? lg__w.clip : "";
+}
+static void lg__x_get_picture(void) {
+    Atom png = XInternAtom(lg__x.dpy, "image/png", False), kind;
+    size_t n;
+    if (XGetSelectionOwner(lg__x.dpy, lg__x.clipboard) == lg__x.win) return;     /* Loguia only puts text there */
+    lg__clip_picture = lg__x_read(png, &kind, &n);
+    lg__clip_picture_size = (int)n;
 }
 #ifdef LOGUIA_GL3
 /* GLX is loaded while running: no GL headers or libraries are needed to build, and a system
@@ -19932,6 +20046,14 @@ static void lg__window_command(int command, int what) {
     lg__x_command(command, what);
 #else
     (void)command; (void)what;
+#endif
+}
+static void lg__window_get_picture(void) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;       /* not read there yet */
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_get_picture();
 #endif
 }
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {

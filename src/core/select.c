@@ -96,7 +96,7 @@ LGDEF void lg_select_text(float x, float y, const char *text, unsigned int rgba,
                 lg_draw_rect(x + left, y, right - left, h, lg_get_style()->colors[LG_COL_TEXT_SELECT]);
             }
             if (b > a || (line > lo.line && line < hi.line)) {
-                if (lg__sel.len) lg__sel_append(join > 0 ? " " : join < 0 ? "\n\n" : "\n", join < 0 ? 2 : 1);
+                if (lg__sel.len && join != 2) lg__sel_append(join > 0 ? " " : join < 0 ? "\n\n" : "\n", join < 0 ? 2 : 1);
                 lg__sel_append(text + a, (size_t)(b > a ? b - a : 0));
             }
         }
