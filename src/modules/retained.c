@@ -11,7 +11,7 @@ typedef struct lg__css lg__css;
 struct lg__css_node;
 static void lg__css_free(lg__css *css);
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
-                                  int states, float *width, float *height);
+                                  int states, float *width, float *height, float *effect);
 static struct lg__css_node *lg__css_node_new(void);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
 
@@ -292,10 +292,10 @@ static int lg__node_draw_children(lg_node *node, const lg_style *outer, unsigned
 
 /* the width a row's child asks for, from its .css or its own w; 0: a share of what is left */
 static float lg__node_wanted(lg_node *node) {
-    float w = -1, h;
+    float effect[3], w = -1, h;
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         lg_style outer = lg__c.style;
-        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &w, &h);
+        lg__css_apply(node->tree->css, node->fx, node->desc.kind, node->name, node->classes, node->states, &w, &h, effect);
         lg__c.style = outer;
     }
     if (w > 0) return w;
@@ -350,6 +350,7 @@ static int lg__node_draw(lg_node *node) {
     const lg_node_desc *d = &shown;
     lg_style outer;
     unsigned int inherit = 0;
+    float effect[3], move_x = lg__c.move_x, move_y = lg__c.move_y, fade = lg__c.fade;
     const char *label = d->label;
     unsigned int id = node->id;
     int value = node->value != 0, old = value, result = 1, input;
@@ -369,7 +370,11 @@ static int lg__node_draw(lg_node *node) {
     if (node->tree->css && (node->fx || (node->fx = lg__css_node_new()))) {
         float w, h;
         outer = lg__c.style;
-        inherit = lg__css_apply(node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h);
+        inherit = lg__css_apply(node->tree->css, node->fx, d->kind, node->name, node->classes, node->states, &w, &h, effect);
+        lg__c.fade = 1 - (1 - fade) * effect[0];
+        /* whole screen pixels, so text stays sharp */
+        lg__c.move_x += lg__floor(effect[1] * lg__c.pixel_scale + 0.5f) / lg__c.pixel_scale;
+        lg__c.move_y += lg__floor(effect[2] * lg__c.pixel_scale + 0.5f) / lg__c.pixel_scale;
         if (d->kind == LG_NODE_PANEL || d->kind == LG_NODE_EDITOR || d->kind > LG_NODE_CUSTOM) { if (w > 0) shown.w = w; if (h > 0) shown.h = h; }
         else if (d->kind != LG_NODE_WINDOW) { if (w > 0) lg_set_next_width(w); if (h > 0) lg_set_next_height(h); }
     }
@@ -433,6 +438,7 @@ static int lg__node_draw(lg_node *node) {
     }
     if (d->kind != LG_NODE_TREE) lg__node_state(node);
     if (node->tree->css && node->fx) lg__c.style = outer;
+    lg__c.move_x = move_x; lg__c.move_y = move_y; lg__c.fade = fade;
     return result;
 }
 

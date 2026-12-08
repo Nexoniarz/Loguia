@@ -106,6 +106,20 @@ Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out` (the default), `
 `linear(...)`. The last is a list of points that describes any curve you like, for any property:
 bounces, overshoots, steps, holds or your own easing. Reduced motion turns transitions off.
 
+### Fading and moving
+
+`opacity: 0` to `1`, and `translate: 8px -2px` (right, then down). Both include the widget's
+children, can be transitioned and animated, and change only what is drawn: layout and clicks
+stay where the widget was placed. Opacity applies to each shape separately, so overlapping
+parts show through each other while faded.
+
+```css
+@keyframes arrive { from { opacity: 0; translate: 0 12px } }
+window            { animation: arrive 250ms ease-out; }
+button            { transition: translate 120ms; }
+button:hover      { translate: 0 -2px; }
+```
+
 ### Keyframes
 
 ```css
@@ -122,6 +136,6 @@ reapplied, for example by `:hover`. When it has played, the widget's own style r
 ## Not there yet
 
 - Aligning or wrapping inside a row; a background or border on rows and columns.
-- No `opacity`, rotation or movement, so no fades or turning spinners yet.
+- No rotation or scaling, so no turning spinners.
 - Font size and family.
 - Immediate-mode widgets do not read CSS.

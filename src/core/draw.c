@@ -3,8 +3,14 @@
 static lg__rect lg__clip(void) {
     return lg__c.nclips ? lg__c.clips[lg__c.nclips - 1] : lg__r(0, 0, lg__c.w, lg__c.h);
 }
+/* the clip as drawing code sees it, before a node's movement is added */
+static lg__rect lg__seen(void) {
+    lg__rect c = lg__clip();
+    return lg__r(c.x - lg__c.move_x, c.y - lg__c.move_y, c.w, c.h);
+}
 static void lg__push_clip(lg__rect r) {
     lg__rect c = lg__clip();
+    r.x += lg__c.move_x; r.y += lg__c.move_y;
     float x0 = lg__max(r.x, c.x), y0 = lg__max(r.y, c.y);
     float x1 = lg__min(r.x + r.w, c.x + c.w), y1 = lg__min(r.y + r.h, c.y + c.h);
     LOGUIA_ASSERT(lg__c.nclips < LOGUIA_CLIP_STACK);
@@ -52,12 +58,13 @@ static lg_vertex *lg__prim(int nv, int ni, void *tex, unsigned int **idx, unsign
     return c->v + c->nv - nv;
 }
 static void lg__vert(lg_vertex *v, float x, float y, float u, float w, unsigned int col) {
-    v->x = x; v->y = y; v->u = u; v->v = w;
+    v->x = x + lg__c.move_x; v->y = y + lg__c.move_y; v->u = u; v->v = w;
     v->r = (unsigned char)(col >> 24); v->g = (unsigned char)(col >> 16);
     v->b = (unsigned char)(col >> 8);  v->a = (unsigned char)col;
+    if (lg__c.fade > 0) v->a = (unsigned char)((float)v->a * (1 - lg__c.fade) + 0.5f);
 }
 static void lg__quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, unsigned int col, void *tex) {
-    lg__rect cl = lg__clip();
+    lg__rect cl = lg__seen();
     lg_vertex *v;
     unsigned int *i, b;
     if (w <= 0 || h <= 0 || !(col & 255)) return;
@@ -229,7 +236,7 @@ static void lg__poly_line(const float *p, int n, float t, unsigned int col) {
     }
 }
 static int lg__offscreen(lg__rect r) {
-    lg__rect cl = lg__clip();
+    lg__rect cl = lg__seen();
     return r.w <= 0 || r.h <= 0 || r.x >= cl.x + cl.w || r.y >= cl.y + cl.h || r.x + r.w <= cl.x || r.y + r.h <= cl.y;
 }
 /* a filled box and an outlined box with round corners (see lg__round_path for corners) */
@@ -256,7 +263,7 @@ static void lg__glyph_quad(const lg_glyph *g, float x, float y, unsigned int col
              g->x / fw, g->y / fh, (g->x + g->w) / fw, (g->y + g->h) / fh, col, 0);
 }
 static void lg__text(float x, float y, const char *s, const char *end, unsigned int col) {
-    lg__rect cl = lg__clip();
+    lg__rect cl = lg__seen();
     unsigned int cp;
     float sc = lg__fs(), ps = lg__c.pixel_scale;
     x = lg__floor(x * ps) / ps; y = lg__floor(y * ps) / ps;         /* on whole screen pixels, so it stays sharp */

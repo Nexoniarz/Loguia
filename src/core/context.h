@@ -67,6 +67,7 @@ typedef struct {
     lg_font font;
     unsigned char *own_pixels, *own_pixels2;
     float pixel_scale;
+    float move_x, move_y, fade;         /* set by a styled node around its drawing: see css.c */
     float w, h, dt;
     double time;
     int frame, frame_open;

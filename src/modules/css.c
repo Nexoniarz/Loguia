@@ -2,7 +2,8 @@
    style is worked out each frame, laid over lg_style while the node draws, then taken off. */
 
 enum { LG__P_COLOR, LG__P_BACKGROUND, LG__P_BORDER_COLOR, LG__P_ACCENT, LG__P_TITLE, LG__P_SHADOW_COLOR,     /* colours first */
-       LG__P_BORDER_WIDTH, LG__P_RADIUS, LG__P_PADDING, LG__P_GAP, LG__P_WIDTH, LG__P_HEIGHT, LG__P_SHADOW, LG__P_COUNT };
+       LG__P_BORDER_WIDTH, LG__P_RADIUS, LG__P_PADDING, LG__P_GAP, LG__P_WIDTH, LG__P_HEIGHT, LG__P_SHADOW,
+       LG__P_OPACITY, LG__P_TRANSLATE, LG__P_COUNT };
 #define LG__COLORS (LG__P_SHADOW_COLOR + 1)
 #define LG__CSS_POINTS 32
 
@@ -173,7 +174,8 @@ static const struct { const char *name; int prop; } lg__css_names[] = {
     {"color", LG__P_COLOR}, {"background", LG__P_BACKGROUND}, {"background-color", LG__P_BACKGROUND},
     {"border-color", LG__P_BORDER_COLOR}, {"accent-color", LG__P_ACCENT}, {"title-background", LG__P_TITLE}, {"border-width", LG__P_BORDER_WIDTH},
     {"border-radius", LG__P_RADIUS}, {"padding", LG__P_PADDING}, {"gap", LG__P_GAP}, {"width", LG__P_WIDTH},
-    {"height", LG__P_HEIGHT}, {"box-shadow", LG__P_SHADOW}
+    {"height", LG__P_HEIGHT}, {"box-shadow", LG__P_SHADOW},
+    {"opacity", LG__P_OPACITY}, {"translate", LG__P_TRANSLATE}
 };
 static int lg__css_prop(const char *name) {
     int i;
@@ -279,6 +281,23 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
     v = r->value[prop];
     r->set |= 1u << prop;
     if (prop < LG__COLORS) return lg__css_color(c, v);
+    if (prop == LG__P_OPACITY) {
+        if (!lg__css_number(c, v)) return 0;
+        return v[0] >= 0 && v[0] <= 1 ? 1 : lg__css_fail(c, "opacity is 0 to 1");
+    }
+    if (prop == LG__P_TRANSLATE) {          /* right and down, either may be negative; or none */
+        int i;
+        v[0] = v[1] = 0;
+        lg__css_space(c);
+        if (*c->p == 'n') return lg__css_word(c, word, sizeof word) && !strcmp(word, "none") ? 1 : lg__css_fail(c, "expected none or lengths");
+        for (i = 0; i < 2; i++) {
+            if (!lg__css_number(c, &v[i])) return 0;
+            if (c->p[0] == 'p' && c->p[1] == 'x') c->p += 2;
+            lg__css_space(c);
+            if (*c->p == ';' || *c->p == '}') break;
+        }
+        return 1;
+    }
     if (prop == LG__P_SHADOW) {             /* none, or a size and maybe a colour */
         lg__css_space(c);
         if (*c->p == 'n') return lg__css_word(c, word, sizeof word) && !strcmp(word, "none") ? (v[0] = 0, 1) : lg__css_fail(c, "expected none or a size");
@@ -458,7 +477,8 @@ static void lg__css_default(const lg_style *s, int kind, int prop, int states, f
     if (prop < LG__COLORS) {
         unsigned int c = s->colors[lg__css_slot(kind, prop, states)];
         v[0] = (float)(c >> 24); v[1] = (float)(c >> 16 & 255); v[2] = (float)(c >> 8 & 255); v[3] = (float)(c & 255);
-    } else if (prop == LG__P_BORDER_WIDTH) v[0] = s->border;
+    } else if (prop == LG__P_OPACITY) v[0] = 1;
+    else if (prop == LG__P_BORDER_WIDTH) v[0] = s->border;
     else if (prop == LG__P_RADIUS) v[0] = s->rounding;
     else if (prop == LG__P_PADDING) { v[0] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_x;
                                       v[1] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_y; }
@@ -531,7 +551,7 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
 /* Lays the node's style over lg__c.style. width, height: set when a rule gives them, else -1.
    Returns the properties that children inherit, as bits. */
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
-                                  int states, float *width, float *height) {
+                                  int states, float *width, float *height, float *effect) {
     const char *type = kind >= LG_NODE_WINDOW && kind <= LG_NODE_COLUMN ? lg__ui_types[kind - LG_NODE_WINDOW] : "";
     const lg__css_rule *best[LG__P_COUNT], *moving = 0, *playing = 0;
     unsigned int ever = 0, applied = 0;
@@ -567,6 +587,7 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
     } else fx->animation[0] = 0;
     fx->frame = lg__c.frame;
     *width = *height = -1;
+    effect[0] = 1; effect[1] = effect[2] = 0;           /* opacity, right, down */
     for (p = 0; p < LG__P_COUNT; p++) {
         float target[4], step[4], *now = fx->now[p], seconds = moving ? moving->seconds[p] : 0;
         const float *shown = now;
@@ -610,6 +631,8 @@ static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, i
     put:
         if (p == LG__P_WIDTH) *width = lg__max(1, shown[0]);
         else if (p == LG__P_HEIGHT) *height = lg__max(1, shown[0]);
+        else if (p == LG__P_OPACITY) effect[0] = lg__clamp(shown[0], 0, 1);        /* a spring overshoots */
+        else if (p == LG__P_TRANSLATE) { effect[1] = shown[0]; effect[2] = shown[1]; }
         else lg__css_put(&lg__c.style, kind, p, shown);
         applied |= 1u << p;
     }

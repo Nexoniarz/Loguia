@@ -1241,6 +1241,46 @@ static void keyframes(void) {
     lg_retained_destroy(tree);
 }
 
+static void effects(void) {
+    static const char *const bad[] = { "button { opacity: 2 }", "button { opacity: -1 }", "button { translate: up }", "button { translate: 1px 2px 3px }" };
+    lg_retained *tree = lg_retained_create();
+    lg_node *window, *button;
+    lg_node_desc d;
+    const lg_vertex *v;
+    lg_vertex *plain;
+    char error[128];
+    int i, n, count = 0, moved = 1, faded = 1;
+    memset(&d, 0, sizeof d);
+    d.kind = LG_NODE_WINDOW; d.label = "E"; d.w = 330; d.h = 200;
+    window = lg_node_add(tree, NULL, &d);
+    d.kind = LG_NODE_BUTTON; d.label = "b"; d.w = d.h = 0;
+    button = lg_node_add(tree, window, &d);
+    for (i = 0; i < 4; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    lg_init();
+    CHECK(lg_ui_style(tree, "button { background: #fff }", error, sizeof error));
+    css_frame(tree, 0.1f); css_frame(tree, 0.1f);
+    v = lg_get_draw_list()->vertices; n = lg_get_draw_list()->vertex_count;
+    plain = (lg_vertex *)malloc((size_t)n * sizeof *plain);
+    memcpy(plain, v, (size_t)n * sizeof *plain);
+    CHECK(lg_ui_style(tree, "window { opacity: 0.5 } button { background: #fff; opacity: 0.5; translate: 7px -3px }", error, sizeof error));
+    css_frame(tree, 0.1f);
+    v = lg_get_draw_list()->vertices;
+    CHECK(lg_get_draw_list()->vertex_count == n);
+    for (i = 0; i < n && i < lg_get_draw_list()->vertex_count; i++) {
+        if (v[i].x == plain[i].x + 7 && v[i].y == plain[i].y - 3) {            /* the button: both opacities */
+            count++;
+            if (v[i].a > (plain[i].a + 3) / 4 + 1) faded = 0;
+        } else {
+            if (v[i].x != plain[i].x || v[i].y != plain[i].y) moved = 0;
+            if (v[i].a > (plain[i].a + 1) / 2 + 1) faded = 0;
+        }
+    }
+    CHECK(count > 8 && count < n && moved && faded);
+    free(plain);
+    lg_node_set_visible(button, 0);
+    lg_retained_destroy(tree);
+}
+
 static float cell[4][4];
 static int ncell;
 static void cell_probe(void *user) { (void)user; if (ncell == 4) return; lg_item_rect(&cell[ncell][0], &cell[ncell][1], &cell[ncell][2], &cell[ncell][3]); ncell++; }
@@ -1969,6 +2009,7 @@ int main(int argc, char **argv) {
     css_files();
     rows();
     keyframes();
+    effects();
     contexts();
     new_controls();
 #ifdef LOGUIA_TEST_SHAPING

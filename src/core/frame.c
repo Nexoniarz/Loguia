@@ -126,6 +126,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->again = 0;
     lg__ax_begin_frame();
     c->nv = c->ni = c->ncmd = c->nclips = c->nids = 0;
+    c->move_x = c->move_y = c->fade = 0;
     if (c->font.source && ((lg__tt *)c->font.source)->full) lg__tt_reset((lg__tt *)c->font.source, c->pixel_scale);
     c->box = c->win = c->scroll_box = 0;
     c->layer = 0;

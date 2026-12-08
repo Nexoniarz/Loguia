@@ -76,7 +76,7 @@ LGDEF void lg_table_next(void) {
     l->x0 = t->colx[t->col] + s->padding_x; l->x1 = t->colx[t->col + 1] - s->padding_x; l->indent = 0;
     l->cy = t->row_y + s->padding_y;
     l->same_line = l->has_item = 0;
-    cl = lg__clip();
+    cl = lg__seen();
     lg__push_clip(lg__r(t->colx[t->col], cl.y, t->colx[t->col + 1] - t->colx[t->col], cl.h));
     lg_push_id(t->row * t->cols + t->col);          /* the same label may be used in every cell */
     if (c->ax_on) {

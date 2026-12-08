@@ -26,3 +26,9 @@ input, editor, slider, checkbox { background: #2a2147; }
 @keyframes pulse { from { box-shadow: 4px #7c5cff66 } to { box-shadow: 16px #7c5cffcc } }
 button.primary       { animation: pulse 900ms ease-in-out infinite alternate; }
 button.primary:hover { animation: none; }
+
+/* the window fades in and rises into place; small buttons lift under the mouse */
+@keyframes arrive { from { opacity: 0; translate: 0 14px } }
+window            { animation: arrive 300ms ease-out; }
+#new, #open, #cancel             { transition: background 180ms ease-out, border-radius 450ms spring, translate 120ms ease-out; }
+#new:hover, #open:hover, #cancel:hover { translate: 0 -2px; }
