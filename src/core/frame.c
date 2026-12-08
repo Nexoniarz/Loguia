@@ -126,6 +126,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;
+    c->mouse_cursor = LG_CURSOR_ARROW;
     lg__ax_begin_frame();
     c->nv = c->ni = c->ncmd = c->nclips = c->nids = 0;
     c->move_x = c->move_y = c->fade = 0;

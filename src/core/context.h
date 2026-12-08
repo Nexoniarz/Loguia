@@ -75,6 +75,7 @@ typedef struct {
     float pixel_scale;
     float move_x, move_y, fade;         /* set by a styled node around its drawing: see css.c */
     int neffects, effect_start[8];      /* lg_effect_begin */
+    int mouse_cursor;                   /* LG_CURSOR_*, asked for this frame */
     struct lg_stylesheet *sheet;        /* see lg_set_stylesheet */
     char next_class[96];
     float w, h, dt;

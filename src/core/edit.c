@@ -430,6 +430,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
 
     lg__widget(id, r, &hov, &held);
+    if (hov || held) c->mouse_cursor = LG_CURSOR_TEXT;
     by_key = c->item_key;
     if (c->nax_do) {            /* a screen reader set the text, or moved the caret */
         char *t = 0;

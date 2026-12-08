@@ -80,6 +80,8 @@ All coordinates use an origin at the top left. Text is UTF-8. Colours use `0xRRG
 | `float lg_anim(const char *id, float target, float seconds)` | Eases a value toward a target using a string ID and a time in seconds. Starts at the target the first time that ID is seen. |
 | `float lg_spring(const char *id, float from, float target, float seconds, float damping)` | A value on a damped spring: overshoots, settles, and keeps its speed when retargeted. Starts at `from` the first time. Damping 0.6 overshoots about 9 %, 1 not at all. |
 | `void lg_effect_begin(void)` / `void lg_effect_end(float x, float y, float scale_x, float scale_y, float opacity)` | Scales (around x, y) and fades what is drawn between them. Picture only: hit testing and clipping do not move. |
+| `void lg_set_mouse_cursor(int shape)` / `int lg_mouse_cursor(void)` | `LG_CURSOR_ARROW`, `_TEXT` or `_HAND` for this frame; text fields ask for `_TEXT` themselves. Shown by the X11 and Win32 windows. |
+| `lg_draw_corners` / `lg_draw_corners_outline` | A rectangle with its own radius at each corner. |
 | `void lg_draw_polyline_colors(const float *points, const unsigned int *rgba, int count, float thickness)` | A line with a colour at each point, blended along it. |
 | `float lg_ease(float progress, int curve)` | Maps progress through an `LG_EASE_*` curve. |
 | `float lg_animate(lg_animation *animation, float target, float seconds, int curve)` | Updates a caller-owned animation and returns its current value. Start with a zeroed `lg_animation` and keep one per animated property. |

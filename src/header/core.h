@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.11.0"
+#define LOGUIA_VERSION "0.12.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -195,6 +195,15 @@ LGDEF float lg_spring(const char *id, float from, float target, float seconds, f
    `transform-origin` at (x, y). Only the picture changes: widgets are still clicked where they
    were laid out, and the clipping stays. Up to 8 may be inside one another. */
 LGDEF void lg_effect_begin(void);
+/* The shape of the mouse pointer. Text fields ask for LG_CURSOR_TEXT themselves; call
+   lg_set_mouse_cursor in a frame to choose another over your own widgets. It is back to the arrow
+   at the next frame. The X11 and Win32 windows show it; elsewhere lg_mouse_cursor says what to. */
+enum { LG_CURSOR_ARROW, LG_CURSOR_TEXT, LG_CURSOR_HAND };
+LGDEF void lg_set_mouse_cursor(int shape);
+LGDEF int lg_mouse_cursor(void);
+/* A rectangle with its own radius at each corner: top left, top right, bottom right, bottom left. */
+LGDEF void lg_draw_corners(float x, float y, float w, float h, float tl, float tr, float br, float bl, unsigned int rgba);
+LGDEF void lg_draw_corners_outline(float x, float y, float w, float h, float tl, float tr, float br, float bl, float thickness, unsigned int rgba);
 LGDEF void lg_effect_end(float x, float y, float scale_x, float scale_y, float opacity);
 LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at

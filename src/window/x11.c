@@ -2,6 +2,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <locale.h>
 #ifdef LOGUIA_GL3
@@ -23,6 +24,8 @@ static struct {
     XPoint spot;
     Atom wm_delete, clipboard, utf8, targets, prop;
     int bgr;
+    Cursor cursors[3];
+    int cursor;
     int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
 #ifdef LOGUIA_GL3
@@ -719,7 +722,16 @@ static int lg__x_begin_frame(void) {
     lg__x.last = now;
     return 1;
 }
+static void lg__x_pointer(void) {
+    int shape = lg_mouse_cursor();
+    if (shape < 0 || shape > LG_CURSOR_HAND || shape == lg__x.cursor) return;
+    if (shape && !lg__x.cursors[shape]) lg__x.cursors[shape] = XCreateFontCursor(lg__x.dpy, shape == LG_CURSOR_TEXT ? XC_xterm : XC_hand2);
+    if (shape) XDefineCursor(lg__x.dpy, lg__x.win, lg__x.cursors[shape]);
+    else XUndefineCursor(lg__x.dpy, lg__x.win);
+    lg__x.cursor = shape;
+}
 static void lg__x_end_frame(unsigned int background_rgba) {
+    lg__x_pointer();
 #ifdef LOGUIA_GL3
     if (lg__wgpu.renderer) {
         lg__wgpu_draw(background_rgba);

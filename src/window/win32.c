@@ -515,6 +515,13 @@ static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case LG__UIA_WAKE: return 0;
 #endif
     case WM_CLOSE: lg__w.open = 0; return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            int shape = lg_mouse_cursor();
+            SetCursor(LoadCursor(0, shape == LG_CURSOR_TEXT ? IDC_IBEAM : shape == LG_CURSOR_HAND ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
     case WM_NCCALCSIZE:
         if (lg__borderless && wp) {         /* the whole window is the program's; the frame style stays for snapping and shadows */
             if (IsZoomed(hwnd)) {           /* a maximized window hangs over the screen by its frame */

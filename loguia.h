@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.11.0"
+#define LOGUIA_VERSION "0.12.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -314,6 +314,15 @@ LGDEF float lg_spring(const char *id, float from, float target, float seconds, f
    `transform-origin` at (x, y). Only the picture changes: widgets are still clicked where they
    were laid out, and the clipping stays. Up to 8 may be inside one another. */
 LGDEF void lg_effect_begin(void);
+/* The shape of the mouse pointer. Text fields ask for LG_CURSOR_TEXT themselves; call
+   lg_set_mouse_cursor in a frame to choose another over your own widgets. It is back to the arrow
+   at the next frame. The X11 and Win32 windows show it; elsewhere lg_mouse_cursor says what to. */
+enum { LG_CURSOR_ARROW, LG_CURSOR_TEXT, LG_CURSOR_HAND };
+LGDEF void lg_set_mouse_cursor(int shape);
+LGDEF int lg_mouse_cursor(void);
+/* A rectangle with its own radius at each corner: top left, top right, bottom right, bottom left. */
+LGDEF void lg_draw_corners(float x, float y, float w, float h, float tl, float tr, float br, float bl, unsigned int rgba);
+LGDEF void lg_draw_corners_outline(float x, float y, float w, float h, float tl, float tr, float br, float bl, float thickness, unsigned int rgba);
 LGDEF void lg_effect_end(float x, float y, float scale_x, float scale_y, float opacity);
 LGDEF float lg_anim(const char *id, float target, float seconds);
                                   /* a value that eases toward target, most of the way in `seconds` (fast at
@@ -2005,6 +2014,7 @@ typedef struct {
     float pixel_scale;
     float move_x, move_y, fade;         /* set by a styled node around its drawing: see css.c */
     int neffects, effect_start[8];      /* lg_effect_begin */
+    int mouse_cursor;                   /* LG_CURSOR_*, asked for this frame */
     struct lg_stylesheet *sheet;        /* see lg_set_stylesheet */
     char next_class[96];
     float w, h, dt;
@@ -3460,12 +3470,12 @@ static void lg__tri(float x0, float y0, float x1, float y1, float x2, float y2, 
 #define LG__PATH_MAX 260     /* points: a rounded box has up to 28, a circle up to 256 */
 
 /* the outline of a rectangle with round corners; corners: 1 top-left, 2 top-right, 4 bottom-right, 8 bottom-left */
-static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+static int lg__round_path4(lg__rect r, const float *rads, float *p) {
     static const float cs[7] = { 1, 0.9659258f, 0.8660254f, 0.7071068f, 0.5f, 0.2588190f, 0 };    /* cos 0..90 degrees */
-    float big = rad * lg__c.pixel_scale;
-    int n = 0, k, i, step = big < 3 ? 3 : big < 7 ? 2 : 1;
+    int n = 0, k, i;
     for (k = 0; k < 4; k++) {
-        float cr = (corners >> k & 1) ? rad : 0;
+        float cr = rads[k], big = cr * lg__c.pixel_scale;
+        int step = big < 3 ? 3 : big < 7 ? 2 : 1;
         float cx = (k == 0 || k == 3) ? r.x + cr : r.x + r.w - cr, cy = k < 2 ? r.y + cr : r.y + r.h - cr;
         for (i = 0; i <= 6; i += step) {
             float co = cs[i] * cr, si = cs[6 - i] * cr, x, y;
@@ -3477,6 +3487,12 @@ static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
     }
     if (n > 1 && p[0] == p[2 * n - 2] && p[1] == p[2 * n - 1]) n--;
     return n;
+}
+static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+    float rads[4];
+    int k;
+    for (k = 0; k < 4; k++) rads[k] = (corners >> k & 1) ? rad : 0;
+    return lg__round_path4(r, rads, p);
 }
 /* for every point: the direction out of the shape, sized so that moving the point by it shifts both its edges by 1 */
 static void lg__path_out(const float *p, int n, float *o) {
@@ -3672,6 +3688,27 @@ static void lg__icon(unsigned int cp, float x, float y, float size, unsigned int
 
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) { lg__fill(lg__r(x, y, w, h), rgba); }
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
+static int lg__corner_path(lg__rect r, float tl, float tr, float br, float bl, float *p) {
+    float rads[4], most = lg__max(0, lg__min(r.w, r.h) / 2);
+    int k;
+    rads[0] = tl; rads[1] = tr; rads[2] = br; rads[3] = bl;
+    for (k = 0; k < 4; k++) rads[k] = lg__clamp(rads[k], 0, most);
+    return lg__round_path4(r, rads, p);
+}
+LGDEF void lg_draw_corners(float x, float y, float w, float h, float tl, float tr, float br, float bl, unsigned int rgba) {
+    float p[2 * LG__PATH_MAX], aa = 0.5f / lg__c.pixel_scale;
+    lg__rect r = lg__r(x, y, w, h);
+    if (w <= 0 || h <= 0 || !(rgba & 255) || lg__offscreen(r)) return;
+    lg__poly_fill_ex(p, lg__corner_path(r, tl, tr, br, bl, p), 0, rgba, aa, aa);
+}
+LGDEF void lg_draw_corners_outline(float x, float y, float w, float h, float tl, float tr, float br, float bl, float t, unsigned int rgba) {
+    float p[2 * LG__PATH_MAX];
+    lg__rect r = lg__r(x, y, w, h);
+    if (w <= 0 || h <= 0 || lg__offscreen(r)) return;
+    lg__poly_line(p, lg__corner_path(r, tl, tr, br, bl, p), t, rgba);
+}
+LGDEF void lg_set_mouse_cursor(int shape) { lg__c.mouse_cursor = shape; }
+LGDEF int lg_mouse_cursor(void) { return lg__c.mouse_cursor; }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
 LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float t, unsigned int rgba) {
     lg__outline_round(lg__r(x, y, w, h), t, rgba, radius, 15);
@@ -4407,6 +4444,7 @@ LGDEF void lg_begin_frame(float width, float height, float dt) {
     c->w = width; c->h = height; c->dt = dt; c->time += dt;
     c->frame++;
     c->again = 0;
+    c->mouse_cursor = LG_CURSOR_ARROW;
     lg__ax_begin_frame();
     c->nv = c->ni = c->ncmd = c->nclips = c->nids = 0;
     c->move_x = c->move_y = c->fade = 0;
@@ -7479,6 +7517,7 @@ static int lg__edit(unsigned int id, const char *label, char *buf, int cap, int 
     }
 
     lg__widget(id, r, &hov, &held);
+    if (hov || held) c->mouse_cursor = LG_CURSOR_TEXT;
     by_key = c->item_key;
     if (c->nax_do) {            /* a screen reader set the text, or moved the caret */
         char *t = 0;
@@ -16495,6 +16534,13 @@ static LRESULT lg__w32_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case LG__UIA_WAKE: return 0;
 #endif
     case WM_CLOSE: lg__w.open = 0; return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            int shape = lg_mouse_cursor();
+            SetCursor(LoadCursor(0, shape == LG_CURSOR_TEXT ? IDC_IBEAM : shape == LG_CURSOR_HAND ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
     case WM_NCCALCSIZE:
         if (lg__borderless && wp) {         /* the whole window is the program's; the frame style stays for snapping and shadows */
             if (IsZoomed(hwnd)) {           /* a maximized window hangs over the screen by its frame */
@@ -18749,6 +18795,7 @@ static void lg__wl_end_frame(unsigned int background_rgba) {
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <locale.h>
 #ifdef LOGUIA_GL3
@@ -18770,6 +18817,8 @@ static struct {
     XPoint spot;
     Atom wm_delete, clipboard, utf8, targets, prop;
     int bgr;
+    Cursor cursors[3];
+    int cursor;
     int focused, moved;             /* for screen readers: has the keyboard; moved or focus changed since they were told */
     struct timespec last;
 #ifdef LOGUIA_GL3
@@ -19466,7 +19515,16 @@ static int lg__x_begin_frame(void) {
     lg__x.last = now;
     return 1;
 }
+static void lg__x_pointer(void) {
+    int shape = lg_mouse_cursor();
+    if (shape < 0 || shape > LG_CURSOR_HAND || shape == lg__x.cursor) return;
+    if (shape && !lg__x.cursors[shape]) lg__x.cursors[shape] = XCreateFontCursor(lg__x.dpy, shape == LG_CURSOR_TEXT ? XC_xterm : XC_hand2);
+    if (shape) XDefineCursor(lg__x.dpy, lg__x.win, lg__x.cursors[shape]);
+    else XUndefineCursor(lg__x.dpy, lg__x.win);
+    lg__x.cursor = shape;
+}
 static void lg__x_end_frame(unsigned int background_rgba) {
+    lg__x_pointer();
 #ifdef LOGUIA_GL3
     if (lg__wgpu.renderer) {
         lg__wgpu_draw(background_rgba);

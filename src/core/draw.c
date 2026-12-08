@@ -160,12 +160,12 @@ static void lg__tri(float x0, float y0, float x1, float y1, float x2, float y2, 
 #define LG__PATH_MAX 260     /* points: a rounded box has up to 28, a circle up to 256 */
 
 /* the outline of a rectangle with round corners; corners: 1 top-left, 2 top-right, 4 bottom-right, 8 bottom-left */
-static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+static int lg__round_path4(lg__rect r, const float *rads, float *p) {
     static const float cs[7] = { 1, 0.9659258f, 0.8660254f, 0.7071068f, 0.5f, 0.2588190f, 0 };    /* cos 0..90 degrees */
-    float big = rad * lg__c.pixel_scale;
-    int n = 0, k, i, step = big < 3 ? 3 : big < 7 ? 2 : 1;
+    int n = 0, k, i;
     for (k = 0; k < 4; k++) {
-        float cr = (corners >> k & 1) ? rad : 0;
+        float cr = rads[k], big = cr * lg__c.pixel_scale;
+        int step = big < 3 ? 3 : big < 7 ? 2 : 1;
         float cx = (k == 0 || k == 3) ? r.x + cr : r.x + r.w - cr, cy = k < 2 ? r.y + cr : r.y + r.h - cr;
         for (i = 0; i <= 6; i += step) {
             float co = cs[i] * cr, si = cs[6 - i] * cr, x, y;
@@ -177,6 +177,12 @@ static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
     }
     if (n > 1 && p[0] == p[2 * n - 2] && p[1] == p[2 * n - 1]) n--;
     return n;
+}
+static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+    float rads[4];
+    int k;
+    for (k = 0; k < 4; k++) rads[k] = (corners >> k & 1) ? rad : 0;
+    return lg__round_path4(r, rads, p);
 }
 /* for every point: the direction out of the shape, sized so that moving the point by it shifts both its edges by 1 */
 static void lg__path_out(const float *p, int n, float *o) {
@@ -372,6 +378,27 @@ static void lg__icon(unsigned int cp, float x, float y, float size, unsigned int
 
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) { lg__fill(lg__r(x, y, w, h), rgba); }
 LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
+static int lg__corner_path(lg__rect r, float tl, float tr, float br, float bl, float *p) {
+    float rads[4], most = lg__max(0, lg__min(r.w, r.h) / 2);
+    int k;
+    rads[0] = tl; rads[1] = tr; rads[2] = br; rads[3] = bl;
+    for (k = 0; k < 4; k++) rads[k] = lg__clamp(rads[k], 0, most);
+    return lg__round_path4(r, rads, p);
+}
+LGDEF void lg_draw_corners(float x, float y, float w, float h, float tl, float tr, float br, float bl, unsigned int rgba) {
+    float p[2 * LG__PATH_MAX], aa = 0.5f / lg__c.pixel_scale;
+    lg__rect r = lg__r(x, y, w, h);
+    if (w <= 0 || h <= 0 || !(rgba & 255) || lg__offscreen(r)) return;
+    lg__poly_fill_ex(p, lg__corner_path(r, tl, tr, br, bl, p), 0, rgba, aa, aa);
+}
+LGDEF void lg_draw_corners_outline(float x, float y, float w, float h, float tl, float tr, float br, float bl, float t, unsigned int rgba) {
+    float p[2 * LG__PATH_MAX];
+    lg__rect r = lg__r(x, y, w, h);
+    if (w <= 0 || h <= 0 || lg__offscreen(r)) return;
+    lg__poly_line(p, lg__corner_path(r, tl, tr, br, bl, p), t, rgba);
+}
+LGDEF void lg_set_mouse_cursor(int shape) { lg__c.mouse_cursor = shape; }
+LGDEF int lg_mouse_cursor(void) { return lg__c.mouse_cursor; }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
 LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float t, unsigned int rgba) {
     lg__outline_round(lg__r(x, y, w, h), t, rgba, radius, 15);
