@@ -3324,6 +3324,7 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     lg__ctx *c = &lg__c;
     float x0, y0, x1, y1, mx, my, sn, cs;
     int i, k;
+    while (first_vertex < c->nv && lg__in_overlay(first_vertex, 0)) first_vertex++;
     if (first_vertex >= c->nv) return;
     x0 = x1 = c->v[first_vertex].x; y0 = y1 = c->v[first_vertex].y;
     for (i = first_vertex; i < c->nv; i++) {
@@ -4944,7 +4945,7 @@ LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count,
         !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
     f = &c->layouts[c->nlayouts];
     lay = &c->box->lay;
-    clip = lg__clip();
+    clip = lg__seen();
     y = c->has_next_pos ? c->next_y : lay->same_line ? lay->line_y : lay->cy;
     w = lg__size(w, lg_available_width());
     h = lg__size(h, lg__max(0, clip.y + clip.h - y));
@@ -5041,7 +5042,7 @@ static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
     b->lay.x0 = b->lay.max_x = inner.x + pad;
     b->lay.x1 = inner.x + inner.w - pad - (b->has_bar ? c->style.scrollbar_size : 0);
     b->lay.cy = b->lay.max_y = inner.y + pad - b->scroll;
-    if (b->has_bar && c->win == c->hover_win && lg__in(lg__clip(), c->mx, c->my)) c->scroll_box = b;
+    if (b->has_bar && c->win == c->hover_win && lg__in(lg__seen(), c->mx, c->my)) c->scroll_box = b;
 }
 
 static void lg__box_end(lg__box *b) {
@@ -5403,7 +5404,7 @@ static int lg__begin_popup(unsigned int id) {
     sv = &c->saved[d];
     sv->box = c->box; sv->win = c->win; sv->layer = c->layer; sv->nids = c->nids; sv->nclips = c->nclips;
     sv->move_x = c->move_x; sv->move_y = c->move_y; sv->fade = c->fade;
-    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->disabled ? 1 - (1 - c->over_fade) * 0.5f : c->over_fade;
     c->over_x = c->over_y = c->over_fade = 0;
     sv->vertex0 = c->nv; sv->cmd0 = c->ncmd;
     sv->item_id = c->item_id; sv->item_rect = c->item_rect;     /* lg_item_* go on describing the widget before the popup */
@@ -5446,6 +5447,7 @@ static int lg__styled_popup(unsigned int id, const char *name) {
     lg__im_begin(LG__CSS_POPUP, id, name, 0, 0);
     lg__im_over();
     open = lg__begin_popup(id);
+    lg__c.over_x = lg__c.over_y = lg__c.over_fade = 0;
     if (open) lg__im_mark(lg__c.box);
     else lg__im_end(0);
     return open;
@@ -5493,7 +5495,7 @@ static void lg__tooltip(const char *text) {
     x = lg__floor(lg__clamp(c->mx + 14, 0, lg__max(0, c->w - w)));
     y = lg__floor(c->my + 20 + h > c->h ? c->my - h - 6 : c->my + 20);
     c->layer = 0x7FFFFFF0;
-    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->disabled ? 1 - (1 - c->over_fade) * 0.5f : c->over_fade;
     c->over_x = c->over_y = c->over_fade = 0;
     vertex0 = c->nv; cmd0 = c->ncmd;
     lg__add_overlay(lg__r(x, y, w, h));
@@ -5524,6 +5526,7 @@ LGDEF void lg_tooltip(const char *text) {
     lg__im_begin(LG__CSS_TOOLTIP, 0, 0, 0, 0);
     lg__im_over();
     lg__tooltip(text);
+    lg__c.over_x = lg__c.over_y = lg__c.over_fade = 0;     /* it may not have shown */
     lg__im_end(0);
 }
 /* -------- src/core/tables.c */
@@ -6454,7 +6457,7 @@ LGDEF int lg_begin_drop_rect(float x, float y, float w, float h) {
     lg__rect r = lg__r(x, y, w, h);
     if (!c->drag.on || c->drag.out || c->drag.in) return 0;
     if (c->win && c->win != c->hover_win) return 0;
-    if (!lg__in(lg__clip(), c->mx, c->my) || !lg__in(r, c->mx, c->my)) return 0;
+    if (!lg__in(lg__seen(), c->mx, c->my) || !lg__in(r, c->mx, c->my)) return 0;
     c->drag.in = 1;
     c->drag.rect = r;
     return 1;
@@ -6474,7 +6477,7 @@ LGDEF const lg_payload *lg_accept_drop(const char *type, int flags) {
     action = (flags & LG_DROP_MOVE) && (c->drag.on == 2 || (c->drag.flags & LG_DRAG_MOVE)) ? LG_DROP_MOVE : LG_DROP_COPY;
     if (c->drag.deliver && c->drag.deliver_action) action = c->drag.deliver_action;
     if (c->drag.want < 0) {
-        lg__rect r = c->drag.rect, clip = lg__clip();
+        lg__rect r = c->drag.rect, clip = lg__seen();
         float x = lg__max(r.x, clip.x), y = lg__max(r.y, clip.y);
         c->drag.want = i;
         c->drag.want_action = action;
@@ -11248,6 +11251,7 @@ typedef struct {
     unsigned int inherit;
     float effect[LG__EFFECTS], move_x, move_y, fade;
     lg__rect rect;              /* where the widget went, for its outline */
+    int overlay;                /* a popup or tooltip: it is itself what others' transforms leave alone */
     int vertex0, cmd0;
     lg__rect clip0;
 } lg__css_scope;
@@ -12725,7 +12729,7 @@ static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const cha
 static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
     char name[32], text[192], flat[192];
     const char *end;
-    int depth = 0, var, calc, i, n = 0, lines = 0, line;
+    int depth = 0, var = 0, calc = 0, i, n = 0, lines = 0, line;
     if (!lg__css_word(c, name, sizeof name)) return lg__css_fail(c, "expected a property");
     if (!lg__css_take(c, ':')) return lg__css_fail(c, "expected ':'");
     lg__css_space(c);
@@ -12738,6 +12742,8 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
             end++;
             ch = ' ';
         }
+        if (ch != ' ' && !strncmp(end, "var(", 4)) var = 1;
+        if (ch != ' ' && !strncmp(end, "calc(", 5)) calc = 1;
         if (ch == '(') depth++;
         else if (ch == ')') depth--;
         else if (ch == '\n') { lines++; ch = ' '; }
@@ -12747,11 +12753,12 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
         n++;
     }
     if (depth) return lg__css_fail(c, "unmatched '('");
-    if (n >= (int)sizeof text) n = (int)sizeof text - 1;       /* too long for what stores it, which says so */
+    if (n >= (int)sizeof text) {                /* plain values are read from the sheet itself, at any length */
+        if (var || calc) return lg__css_fail(c, "value too long");
+        n = (int)sizeof text - 1;
+    }
     while (n && text[n - 1] == ' ') n--;
     text[n] = 0;
-    var = strstr(text, "var(") != 0;
-    calc = strstr(text, "calc(") != 0;
     line = c->line;
     if (name[0] == '-' && name[1] == '-') {
         if (!lg__css_keep_decl(c, css, r, name, text)) return 0;
@@ -13430,7 +13437,7 @@ static int lg__css_size(int kind, float width, float height) {
         if (width > lg__c.next_min[0]) lg__c.next_min[0] = width;
         if (height > 0) { lg_set_next_height(height); set |= 2; }
         break;
-    case LG_NODE_TREE: case LG__CSS_MENUITEM: case LG__CSS_TAB:
+    case LG_NODE_TREE: case LG__CSS_MENU: case LG__CSS_MENUITEM: case LG__CSS_TAB:
         if (height > 0) { lg_set_next_height(height); set |= 2; }
         break;
     }
@@ -13448,6 +13455,7 @@ static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_n
     s->inherit = lg__css_apply(css, fx, kind, name, classes, states, self, width, height, s->effect);
     s->own = c->style;
     s->rect = lg__r(0, 0, 0, 0);
+    s->overlay = kind == LG__CSS_POPUP || kind == LG__CSS_TOOLTIP;
     /* widgets, panels, rows and columns have room around them; windows and bars do not */
     if (kind != LG_NODE_WINDOW && kind != LG__CSS_MENUBAR && kind != LG__CSS_TABLE && kind != LG__CSS_TABS &&
         !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP &&
@@ -13469,8 +13477,12 @@ static void lg__css_leave(lg__css_scope *s) {
         float grow = s->effect[15] + s->effect[16];
         lg__outline(lg__r(s->rect.x - grow, s->rect.y - grow, s->rect.w + 2 * grow, s->rect.h + 2 * grow), s->effect[15], lg__css_pack(s->effect + 17));
     }
-    if (s->effect[3] != 1 || s->effect[4] != 1 || s->effect[5] != 0)
+    if (s->effect[3] != 1 || s->effect[4] != 1 || s->effect[5] != 0) {
+        int overlays = lg__c.noverlays;
+        if (s->overlay) lg__c.noverlays = 0;
         lg__transform(s->vertex0, s->cmd0, s->clip0, s->effect[3], s->effect[4], s->effect[5]);
+        lg__c.noverlays = overlays;
+    }
     lg__c.move_x = s->move_x; lg__c.move_y = s->move_y; lg__c.fade = s->fade;
 }
 

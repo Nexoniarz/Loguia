@@ -75,6 +75,7 @@ static void lg__transform(int first_vertex, int first_cmd, lg__rect outer, float
     lg__ctx *c = &lg__c;
     float x0, y0, x1, y1, mx, my, sn, cs;
     int i, k;
+    while (first_vertex < c->nv && lg__in_overlay(first_vertex, 0)) first_vertex++;
     if (first_vertex >= c->nv) return;
     x0 = x1 = c->v[first_vertex].x; y0 = y1 = c->v[first_vertex].y;
     for (i = first_vertex; i < c->nv; i++) {

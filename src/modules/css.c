@@ -586,7 +586,7 @@ static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const cha
 static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
     char name[32], text[192], flat[192];
     const char *end;
-    int depth = 0, var, calc, i, n = 0, lines = 0, line;
+    int depth = 0, var = 0, calc = 0, i, n = 0, lines = 0, line;
     if (!lg__css_word(c, name, sizeof name)) return lg__css_fail(c, "expected a property");
     if (!lg__css_take(c, ':')) return lg__css_fail(c, "expected ':'");
     lg__css_space(c);
@@ -599,6 +599,8 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
             end++;
             ch = ' ';
         }
+        if (ch != ' ' && !strncmp(end, "var(", 4)) var = 1;
+        if (ch != ' ' && !strncmp(end, "calc(", 5)) calc = 1;
         if (ch == '(') depth++;
         else if (ch == ')') depth--;
         else if (ch == '\n') { lines++; ch = ' '; }
@@ -608,11 +610,12 @@ static int lg__css_declaration(lg__cp *c, lg__css *css, lg__css_rule *r) {
         n++;
     }
     if (depth) return lg__css_fail(c, "unmatched '('");
-    if (n >= (int)sizeof text) n = (int)sizeof text - 1;       /* too long for what stores it, which says so */
+    if (n >= (int)sizeof text) {                /* plain values are read from the sheet itself, at any length */
+        if (var || calc) return lg__css_fail(c, "value too long");
+        n = (int)sizeof text - 1;
+    }
     while (n && text[n - 1] == ' ') n--;
     text[n] = 0;
-    var = strstr(text, "var(") != 0;
-    calc = strstr(text, "calc(") != 0;
     line = c->line;
     if (name[0] == '-' && name[1] == '-') {
         if (!lg__css_keep_decl(c, css, r, name, text)) return 0;
@@ -1291,7 +1294,7 @@ static int lg__css_size(int kind, float width, float height) {
         if (width > lg__c.next_min[0]) lg__c.next_min[0] = width;
         if (height > 0) { lg_set_next_height(height); set |= 2; }
         break;
-    case LG_NODE_TREE: case LG__CSS_MENUITEM: case LG__CSS_TAB:
+    case LG_NODE_TREE: case LG__CSS_MENU: case LG__CSS_MENUITEM: case LG__CSS_TAB:
         if (height > 0) { lg_set_next_height(height); set |= 2; }
         break;
     }
@@ -1309,6 +1312,7 @@ static void lg__css_enter(lg__css_scope *s, const lg__css *css, struct lg__css_n
     s->inherit = lg__css_apply(css, fx, kind, name, classes, states, self, width, height, s->effect);
     s->own = c->style;
     s->rect = lg__r(0, 0, 0, 0);
+    s->overlay = kind == LG__CSS_POPUP || kind == LG__CSS_TOOLTIP;
     /* widgets, panels, rows and columns have room around them; windows and bars do not */
     if (kind != LG_NODE_WINDOW && kind != LG__CSS_MENUBAR && kind != LG__CSS_TABLE && kind != LG__CSS_TABS &&
         !(kind >= LG__CSS_TR && kind <= LG__CSS_TH) && kind != LG__CSS_POPUP && kind != LG__CSS_TOOLTIP &&
@@ -1330,8 +1334,12 @@ static void lg__css_leave(lg__css_scope *s) {
         float grow = s->effect[15] + s->effect[16];
         lg__outline(lg__r(s->rect.x - grow, s->rect.y - grow, s->rect.w + 2 * grow, s->rect.h + 2 * grow), s->effect[15], lg__css_pack(s->effect + 17));
     }
-    if (s->effect[3] != 1 || s->effect[4] != 1 || s->effect[5] != 0)
+    if (s->effect[3] != 1 || s->effect[4] != 1 || s->effect[5] != 0) {
+        int overlays = lg__c.noverlays;
+        if (s->overlay) lg__c.noverlays = 0;
         lg__transform(s->vertex0, s->cmd0, s->clip0, s->effect[3], s->effect[4], s->effect[5]);
+        lg__c.noverlays = overlays;
+    }
     lg__c.move_x = s->move_x; lg__c.move_y = s->move_y; lg__c.fade = s->fade;
 }
 

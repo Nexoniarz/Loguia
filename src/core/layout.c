@@ -136,7 +136,7 @@ LGDEF int lg_layout_begin(const char *id, int axis, float w, float h, int count,
         !(w >= -1e6f && w <= 1e6f && h >= -1e6f && h <= 1e6f)) return 0;
     f = &c->layouts[c->nlayouts];
     lay = &c->box->lay;
-    clip = lg__clip();
+    clip = lg__seen();
     y = c->has_next_pos ? c->next_y : lay->same_line ? lay->line_y : lay->cy;
     w = lg__size(w, lg_available_width());
     h = lg__size(h, lg__max(0, clip.y + clip.h - y));

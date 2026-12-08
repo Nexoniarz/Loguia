@@ -25,6 +25,7 @@ typedef struct {
     unsigned int inherit;
     float effect[LG__EFFECTS], move_x, move_y, fade;
     lg__rect rect;              /* where the widget went, for its outline */
+    int overlay;                /* a popup or tooltip: it is itself what others' transforms leave alone */
     int vertex0, cmd0;
     lg__rect clip0;
 } lg__css_scope;

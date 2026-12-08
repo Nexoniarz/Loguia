@@ -1863,6 +1863,18 @@ static void overlay_fixes(void) {
     }
     lg_stylesheet_free(sheet);
 
+    sheet = lg_stylesheet_load("popup { scale: 2 } popup button { background: #313233 }", error, sizeof error);
+    lg_init();
+    lg_set_stylesheet(sheet);
+    lg_input_mouse_pos(700, 580);
+    for (i = 0; i < 4; i++) overlay_frame();
+    {
+        float r, t, b;
+        reach(0x313233, &r, &t, &b);
+        CHECK(b - t > (bottom2 - top2) * 1.5f);             /* its own transform still applies */
+    }
+    lg_stylesheet_free(sheet);
+
     sheet = lg_stylesheet_load("tree:hover { color: #414243 }", error, sizeof error);
     lg_init();
     lg_set_stylesheet(sheet);

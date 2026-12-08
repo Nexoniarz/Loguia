@@ -67,7 +67,7 @@ static int lg__begin_popup(unsigned int id) {
     sv = &c->saved[d];
     sv->box = c->box; sv->win = c->win; sv->layer = c->layer; sv->nids = c->nids; sv->nclips = c->nclips;
     sv->move_x = c->move_x; sv->move_y = c->move_y; sv->fade = c->fade;
-    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->disabled ? 1 - (1 - c->over_fade) * 0.5f : c->over_fade;
     c->over_x = c->over_y = c->over_fade = 0;
     sv->vertex0 = c->nv; sv->cmd0 = c->ncmd;
     sv->item_id = c->item_id; sv->item_rect = c->item_rect;     /* lg_item_* go on describing the widget before the popup */
@@ -110,6 +110,7 @@ static int lg__styled_popup(unsigned int id, const char *name) {
     lg__im_begin(LG__CSS_POPUP, id, name, 0, 0);
     lg__im_over();
     open = lg__begin_popup(id);
+    lg__c.over_x = lg__c.over_y = lg__c.over_fade = 0;
     if (open) lg__im_mark(lg__c.box);
     else lg__im_end(0);
     return open;
@@ -157,7 +158,7 @@ static void lg__tooltip(const char *text) {
     x = lg__floor(lg__clamp(c->mx + 14, 0, lg__max(0, c->w - w)));
     y = lg__floor(c->my + 20 + h > c->h ? c->my - h - 6 : c->my + 20);
     c->layer = 0x7FFFFFF0;
-    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->over_fade;
+    c->move_x = c->over_x; c->move_y = c->over_y; c->fade = c->disabled ? 1 - (1 - c->over_fade) * 0.5f : c->over_fade;
     c->over_x = c->over_y = c->over_fade = 0;
     vertex0 = c->nv; cmd0 = c->ncmd;
     lg__add_overlay(lg__r(x, y, w, h));
@@ -188,5 +189,6 @@ LGDEF void lg_tooltip(const char *text) {
     lg__im_begin(LG__CSS_TOOLTIP, 0, 0, 0, 0);
     lg__im_over();
     lg__tooltip(text);
+    lg__c.over_x = lg__c.over_y = lg__c.over_fade = 0;     /* it may not have shown */
     lg__im_end(0);
 }

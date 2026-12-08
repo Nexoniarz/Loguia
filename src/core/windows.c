@@ -39,7 +39,7 @@ static void lg__box_begin(lg__box *b, lg__rect inner, int flags) {
     b->lay.x0 = b->lay.max_x = inner.x + pad;
     b->lay.x1 = inner.x + inner.w - pad - (b->has_bar ? c->style.scrollbar_size : 0);
     b->lay.cy = b->lay.max_y = inner.y + pad - b->scroll;
-    if (b->has_bar && c->win == c->hover_win && lg__in(lg__clip(), c->mx, c->my)) c->scroll_box = b;
+    if (b->has_bar && c->win == c->hover_win && lg__in(lg__seen(), c->mx, c->my)) c->scroll_box = b;
 }
 
 static void lg__box_end(lg__box *b) {

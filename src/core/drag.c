@@ -111,7 +111,7 @@ LGDEF int lg_begin_drop_rect(float x, float y, float w, float h) {
     lg__rect r = lg__r(x, y, w, h);
     if (!c->drag.on || c->drag.out || c->drag.in) return 0;
     if (c->win && c->win != c->hover_win) return 0;
-    if (!lg__in(lg__clip(), c->mx, c->my) || !lg__in(r, c->mx, c->my)) return 0;
+    if (!lg__in(lg__seen(), c->mx, c->my) || !lg__in(r, c->mx, c->my)) return 0;
     c->drag.in = 1;
     c->drag.rect = r;
     return 1;
@@ -131,7 +131,7 @@ LGDEF const lg_payload *lg_accept_drop(const char *type, int flags) {
     action = (flags & LG_DROP_MOVE) && (c->drag.on == 2 || (c->drag.flags & LG_DRAG_MOVE)) ? LG_DROP_MOVE : LG_DROP_COPY;
     if (c->drag.deliver && c->drag.deliver_action) action = c->drag.deliver_action;
     if (c->drag.want < 0) {
-        lg__rect r = c->drag.rect, clip = lg__clip();
+        lg__rect r = c->drag.rect, clip = lg__seen();
         float x = lg__max(r.x, clip.x), y = lg__max(r.y, clip.y);
         c->drag.want = i;
         c->drag.want_action = action;
