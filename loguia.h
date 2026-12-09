@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.21.0"
+#define LOGUIA_VERSION "0.22.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -956,6 +956,11 @@ LGDEF void lg_window_borderless(int borderless);
    X11 only: on other systems the window opens as usual. */
 enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
+/* Move and resize the window after it is open (x, y, w, h in logical pixels; for a panel the strip it
+   keeps free follows). Wayland clients cannot do this: there it does nothing. */
+LGDEF void lg_window_set_rect(int x, int y, int w, int h);
+/* The size of the screen in logical pixels. Returns 0 (and sets 0, 0) where this is not known. */
+LGDEF int lg_window_screen_size(int *w, int *h);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
@@ -13163,6 +13168,28 @@ static int lg__css_color(lg__cp *c, float *rgba) {
     if (!lg__css_word(c, word, sizeof word)) return lg__css_fail(c, "expected a colour");
     if (!strcmp(word, "transparent")) { rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0; return 1; }
     if (!strcmp(word, "white") || !strcmp(word, "black")) { rgba[0] = rgba[1] = rgba[2] = word[0] == 'w' ? 255.0f : 0.0f; rgba[3] = 255; return 1; }
+    if (!strcmp(word, "color-mix")) {       /* color-mix(in srgb, #fff 20%, #000): the two, in that share */
+        float a[4], b[4], pa = -1, pb = -1, wa, wb, alpha;
+        if (!lg__css_take(c, '(')) return lg__css_fail(c, "expected '('");
+        if (!lg__css_word(c, word, sizeof word) || strcmp(word, "in") || !lg__css_word(c, word, sizeof word) || strcmp(word, "srgb"))
+            return lg__css_fail(c, "color-mix works in srgb: color-mix(in srgb, a 30%, b)");
+        if (!lg__css_take(c, ',') || !lg__css_color(c, a)) return lg__css_fail(c, "expected a colour");
+        lg__css_space(c);
+        if ((*c->p >= '0' && *c->p <= '9') || *c->p == '.') { if (!lg__css_number(c, &pa) || *c->p++ != '%') return lg__css_fail(c, "a share ends in %"); }
+        if (!lg__css_take(c, ',') || !lg__css_color(c, b)) return lg__css_fail(c, "expected a colour");
+        lg__css_space(c);
+        if ((*c->p >= '0' && *c->p <= '9') || *c->p == '.') { if (!lg__css_number(c, &pb) || *c->p++ != '%') return lg__css_fail(c, "a share ends in %"); }
+        if (!lg__css_take(c, ')')) return lg__css_fail(c, "expected ')'");
+        if (pa < 0 && pb < 0) pa = pb = 50;
+        else if (pa < 0) pa = 100 - pb;
+        else if (pb < 0) pb = 100 - pa;
+        if (pa < 0 || pb < 0 || pa + pb <= 0) return lg__css_fail(c, "the shares must be 0% to 100%");
+        wa = pa / (pa + pb); wb = pb / (pa + pb);
+        alpha = a[3] * wa + b[3] * wb;
+        for (i = 0; i < 3; i++) rgba[i] = alpha > 0 ? (a[i] * a[3] * wa + b[i] * b[3] * wb) / alpha : 0;      /* alpha-weighted, as CSS does */
+        rgba[3] = alpha;
+        return 1;
+    }
     if (strcmp(word, "rgb") && strcmp(word, "rgba")) return lg__css_fail(c, "unknown colour");
     if (!lg__css_take(c, '(')) return lg__css_fail(c, "expected '('");
     rgba[3] = 255;
@@ -14777,6 +14804,8 @@ static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
+static void lg__window_place(int x, int y, int w, int h);
+static int lg__window_screen(int *w, int *h);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
@@ -14793,6 +14822,13 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+}
+LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
+LGDEF int lg_window_screen_size(int *w, int *h) {
+    int sw = 0, sh = 0, ok = lg__w.open && lg__window_screen(&sw, &sh);
+    if (w) *w = ok ? sw : 0;
+    if (h) *h = ok ? sh : 0;
+    return ok;
 }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
@@ -17580,6 +17616,13 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w32_icon) DestroyIcon(lg__w32_icon);
     lg__w32_icon = icon;
 }
+static void lg__window_place(int x, int y, int w, int h) {
+    SetWindowPos(lg__w32.hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static int lg__window_screen(int *w, int *h) {
+    *w = GetSystemMetrics(SM_CXSCREEN); *h = GetSystemMetrics(SM_CYSCREEN);
+    return 1;
+}
 static void lg__window_command(int command, int what) {
     static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
     if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);
@@ -18732,6 +18775,8 @@ static void lg__window_end_frame(unsigned int background_rgba) {
     lg__mac_drag_start();
 }
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
+static void lg__window_place(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+static int lg__window_screen(int *w, int *h) { (void)w; (void)h; return 0; }
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;
@@ -20261,6 +20306,47 @@ static void lg__x_gl_start(void) {
     if (interval) interval(lg__x.dpy, lg__x.win, 1);
 }
 #endif
+/* what window managers read for a dock: its type, its place, the strip it keeps free, every desktop.
+   px, py, pw, ph are in device pixels. */
+static void lg__x_panel_props(int px, int py, int pw, int ph) {
+    Display *d = lg__x.dpy;
+    Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), dock = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DOCK", False);
+    Atom state[3] = { XInternAtom(d, "_NET_WM_STATE_STICKY", False), XInternAtom(d, "_NET_WM_STATE_SKIP_TASKBAR", False),
+                      XInternAtom(d, "_NET_WM_STATE_SKIP_PAGER", False) };
+    long all = (long)0xFFFFFFFF, strut[12] = { 0 };
+    int res = (int)((float)lg__panel_reserve * lg__w.scale);
+    XSizeHints hints;
+    memset(&hints, 0, sizeof hints);
+    hints.flags = PPosition | USPosition | PMinSize | PMaxSize;
+    hints.x = px; hints.y = py;
+    hints.min_width = hints.max_width = pw;
+    hints.min_height = hints.max_height = ph;
+    XSetWMNormalHints(d, lg__x.win, &hints);
+    XMoveWindow(d, lg__x.win, px, py);
+    XChangeProperty(d, lg__x.win, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)&dock, 1);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)state, 3);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&all, 1);
+    if (res > 0) {      /* left, right, top, bottom, then each one's start and end along its edge */
+        if (lg__panel_edge == LG_PANEL_LEFT) { strut[0] = res; strut[4] = py; strut[5] = py + ph - 1; }
+        if (lg__panel_edge == LG_PANEL_RIGHT) { strut[1] = res; strut[6] = py; strut[7] = py + ph - 1; }
+        if (lg__panel_edge == LG_PANEL_TOP) { strut[2] = res; strut[8] = px; strut[9] = px + pw - 1; }
+        if (lg__panel_edge == LG_PANEL_BOTTOM) { strut[3] = res; strut[10] = px; strut[11] = px + pw - 1; }
+    }
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT_PARTIAL", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 4);
+}
+/* lg_window_set_rect: x, y, w, h in logical pixels. A panel keeps its hints and strut in step. */
+static void lg__x_place(int x, int y, int w, int h) {
+    int px = (int)((float)x * lg__w.scale), py = (int)((float)y * lg__w.scale);
+    int pw = (int)((float)w * lg__w.scale), ph = (int)((float)h * lg__w.scale);
+    if (lg__panel_edge) { lg__panel_x = x; lg__panel_y = y; lg__x_panel_props(px, py, pw, ph); }
+    XMoveResizeWindow(lg__x.dpy, lg__x.win, px, py, (unsigned)pw, (unsigned)ph);
+    XFlush(lg__x.dpy);
+}
+static void lg__x_screen_size(int *w, int *h) {
+    *w = (int)((float)DisplayWidth(lg__x.dpy, DefaultScreen(lg__x.dpy)) / lg__w.scale);
+    *h = (int)((float)DisplayHeight(lg__x.dpy, DefaultScreen(lg__x.dpy)) / lg__w.scale);
+}
 static int lg__x_open(const char *title, int width, int height) {
     Display *d;
     Visual *vis;
@@ -20372,35 +20458,7 @@ static int lg__x_open(const char *title, int width, int height) {
         XChangeProperty(d, lg__x.win, motif, motif, 32, PropModeReplace, (unsigned char *)hints, 5);
         lg__borderless = 1;
     }
-    if (lg__panel_edge) {
-        /* what window managers read for a dock: its type, its place, the strip it keeps free, every desktop */
-        Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), dock = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DOCK", False);
-        Atom state[3] = { XInternAtom(d, "_NET_WM_STATE_STICKY", False), XInternAtom(d, "_NET_WM_STATE_SKIP_TASKBAR", False),
-                          XInternAtom(d, "_NET_WM_STATE_SKIP_PAGER", False) };
-        long all = (long)0xFFFFFFFF, strut[12] = { 0 };
-        int pw = (int)((float)width * lg__w.scale), ph = (int)((float)height * lg__w.scale);
-        int px = (int)((float)lg__panel_x * lg__w.scale), py = (int)((float)lg__panel_y * lg__w.scale);
-        int res = (int)((float)lg__panel_reserve * lg__w.scale);
-        XSizeHints hints;
-        memset(&hints, 0, sizeof hints);
-        hints.flags = PPosition | USPosition | PMinSize | PMaxSize;
-        hints.x = px; hints.y = py;
-        hints.min_width = hints.max_width = pw;
-        hints.min_height = hints.max_height = ph;
-        XSetWMNormalHints(d, lg__x.win, &hints);
-        XMoveWindow(d, lg__x.win, px, py);
-        XChangeProperty(d, lg__x.win, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)&dock, 1);
-        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)state, 3);
-        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&all, 1);
-        if (res > 0) {      /* left, right, top, bottom, then each one's start and end along its edge */
-            if (lg__panel_edge == LG_PANEL_LEFT) { strut[0] = res; strut[4] = py; strut[5] = py + ph - 1; }
-            if (lg__panel_edge == LG_PANEL_RIGHT) { strut[1] = res; strut[6] = py; strut[7] = py + ph - 1; }
-            if (lg__panel_edge == LG_PANEL_TOP) { strut[2] = res; strut[8] = px; strut[9] = px + pw - 1; }
-            if (lg__panel_edge == LG_PANEL_BOTTOM) { strut[3] = res; strut[10] = px; strut[11] = px + pw - 1; }
-            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT_PARTIAL", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
-            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 4);
-        }
-    }
+    if (lg__panel_edge) lg__x_panel_props((int)((float)lg__panel_x * lg__w.scale), (int)((float)lg__panel_y * lg__w.scale), (int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
     XMapWindow(d, lg__x.win);
 #ifdef LOGUIA_GL3
     if (lg__glx.config) lg__x_gl_start();
@@ -20588,6 +20646,28 @@ static void lg__window_command(int command, int what) {
     lg__x_command(command, what);
 #else
     (void)command; (void)what;
+#endif
+}
+static void lg__window_place(int x, int y, int w, int h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;        /* Wayland clients cannot place their own windows */
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_place(x, y, w, h);
+#else
+    (void)x; (void)y; (void)w; (void)h;
+#endif
+}
+static int lg__window_screen(int *w, int *h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return 0;
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_screen_size(w, h);
+    return 1;
+#else
+    (void)w; (void)h;
+    return 0;
 #endif
 }
 static void lg__window_get_picture(void) {

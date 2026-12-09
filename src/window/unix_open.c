@@ -41,6 +41,28 @@ static void lg__window_command(int command, int what) {
     (void)command; (void)what;
 #endif
 }
+static void lg__window_place(int x, int y, int w, int h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return;        /* Wayland clients cannot place their own windows */
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_place(x, y, w, h);
+#else
+    (void)x; (void)y; (void)w; (void)h;
+#endif
+}
+static int lg__window_screen(int *w, int *h) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return 0;
+#endif
+#ifndef LOGUIA_NO_X11
+    lg__x_screen_size(w, h);
+    return 1;
+#else
+    (void)w; (void)h;
+    return 0;
+#endif
+}
 static void lg__window_get_picture(void) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) { lg__wl_get_picture(); return; }

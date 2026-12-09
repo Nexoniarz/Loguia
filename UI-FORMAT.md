@@ -107,7 +107,7 @@ Rows and columns show nothing of their own unless a rule gives them a `backgroun
 `border-width` with `border-color`, `border-radius` or `padding`.
 
 Colours: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `white`, `black`,
-`transparent`. Lengths are in `px`.
+`transparent`, and `color-mix(in srgb, a 20%, b)` for a colour made of two (state layers, tints). Lengths are in `px`.
 
 ## Animation
 

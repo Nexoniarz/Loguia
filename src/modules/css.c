@@ -159,6 +159,28 @@ static int lg__css_color(lg__cp *c, float *rgba) {
     if (!lg__css_word(c, word, sizeof word)) return lg__css_fail(c, "expected a colour");
     if (!strcmp(word, "transparent")) { rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0; return 1; }
     if (!strcmp(word, "white") || !strcmp(word, "black")) { rgba[0] = rgba[1] = rgba[2] = word[0] == 'w' ? 255.0f : 0.0f; rgba[3] = 255; return 1; }
+    if (!strcmp(word, "color-mix")) {       /* color-mix(in srgb, #fff 20%, #000): the two, in that share */
+        float a[4], b[4], pa = -1, pb = -1, wa, wb, alpha;
+        if (!lg__css_take(c, '(')) return lg__css_fail(c, "expected '('");
+        if (!lg__css_word(c, word, sizeof word) || strcmp(word, "in") || !lg__css_word(c, word, sizeof word) || strcmp(word, "srgb"))
+            return lg__css_fail(c, "color-mix works in srgb: color-mix(in srgb, a 30%, b)");
+        if (!lg__css_take(c, ',') || !lg__css_color(c, a)) return lg__css_fail(c, "expected a colour");
+        lg__css_space(c);
+        if ((*c->p >= '0' && *c->p <= '9') || *c->p == '.') { if (!lg__css_number(c, &pa) || *c->p++ != '%') return lg__css_fail(c, "a share ends in %"); }
+        if (!lg__css_take(c, ',') || !lg__css_color(c, b)) return lg__css_fail(c, "expected a colour");
+        lg__css_space(c);
+        if ((*c->p >= '0' && *c->p <= '9') || *c->p == '.') { if (!lg__css_number(c, &pb) || *c->p++ != '%') return lg__css_fail(c, "a share ends in %"); }
+        if (!lg__css_take(c, ')')) return lg__css_fail(c, "expected ')'");
+        if (pa < 0 && pb < 0) pa = pb = 50;
+        else if (pa < 0) pa = 100 - pb;
+        else if (pb < 0) pb = 100 - pa;
+        if (pa < 0 || pb < 0 || pa + pb <= 0) return lg__css_fail(c, "the shares must be 0% to 100%");
+        wa = pa / (pa + pb); wb = pb / (pa + pb);
+        alpha = a[3] * wa + b[3] * wb;
+        for (i = 0; i < 3; i++) rgba[i] = alpha > 0 ? (a[i] * a[3] * wa + b[i] * b[3] * wb) / alpha : 0;      /* alpha-weighted, as CSS does */
+        rgba[3] = alpha;
+        return 1;
+    }
     if (strcmp(word, "rgb") && strcmp(word, "rgba")) return lg__css_fail(c, "unknown colour");
     if (!lg__css_take(c, '(')) return lg__css_fail(c, "expected '('");
     rgba[3] = 255;

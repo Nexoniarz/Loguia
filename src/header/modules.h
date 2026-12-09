@@ -101,6 +101,11 @@ LGDEF void lg_window_borderless(int borderless);
    X11 only: on other systems the window opens as usual. */
 enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
+/* Move and resize the window after it is open (x, y, w, h in logical pixels; for a panel the strip it
+   keeps free follows). Wayland clients cannot do this: there it does nothing. */
+LGDEF void lg_window_set_rect(int x, int y, int w, int h);
+/* The size of the screen in logical pixels. Returns 0 (and sets 0, 0) where this is not known. */
+LGDEF int lg_window_screen_size(int *w, int *h);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */

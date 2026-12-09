@@ -827,6 +827,13 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w32_icon) DestroyIcon(lg__w32_icon);
     lg__w32_icon = icon;
 }
+static void lg__window_place(int x, int y, int w, int h) {
+    SetWindowPos(lg__w32.hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static int lg__window_screen(int *w, int *h) {
+    *w = GetSystemMetrics(SM_CXSCREEN); *h = GetSystemMetrics(SM_CYSCREEN);
+    return 1;
+}
 static void lg__window_command(int command, int what) {
     static const WPARAM hit[9] = { HTCAPTION, HTTOPLEFT, HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT };
     if (command == LG__WINDOW_MINIMIZE) ShowWindow(lg__w32.hwnd, SW_MINIMIZE);

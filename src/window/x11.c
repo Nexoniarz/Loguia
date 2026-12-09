@@ -628,6 +628,47 @@ static void lg__x_gl_start(void) {
     if (interval) interval(lg__x.dpy, lg__x.win, 1);
 }
 #endif
+/* what window managers read for a dock: its type, its place, the strip it keeps free, every desktop.
+   px, py, pw, ph are in device pixels. */
+static void lg__x_panel_props(int px, int py, int pw, int ph) {
+    Display *d = lg__x.dpy;
+    Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), dock = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DOCK", False);
+    Atom state[3] = { XInternAtom(d, "_NET_WM_STATE_STICKY", False), XInternAtom(d, "_NET_WM_STATE_SKIP_TASKBAR", False),
+                      XInternAtom(d, "_NET_WM_STATE_SKIP_PAGER", False) };
+    long all = (long)0xFFFFFFFF, strut[12] = { 0 };
+    int res = (int)((float)lg__panel_reserve * lg__w.scale);
+    XSizeHints hints;
+    memset(&hints, 0, sizeof hints);
+    hints.flags = PPosition | USPosition | PMinSize | PMaxSize;
+    hints.x = px; hints.y = py;
+    hints.min_width = hints.max_width = pw;
+    hints.min_height = hints.max_height = ph;
+    XSetWMNormalHints(d, lg__x.win, &hints);
+    XMoveWindow(d, lg__x.win, px, py);
+    XChangeProperty(d, lg__x.win, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)&dock, 1);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)state, 3);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&all, 1);
+    if (res > 0) {      /* left, right, top, bottom, then each one's start and end along its edge */
+        if (lg__panel_edge == LG_PANEL_LEFT) { strut[0] = res; strut[4] = py; strut[5] = py + ph - 1; }
+        if (lg__panel_edge == LG_PANEL_RIGHT) { strut[1] = res; strut[6] = py; strut[7] = py + ph - 1; }
+        if (lg__panel_edge == LG_PANEL_TOP) { strut[2] = res; strut[8] = px; strut[9] = px + pw - 1; }
+        if (lg__panel_edge == LG_PANEL_BOTTOM) { strut[3] = res; strut[10] = px; strut[11] = px + pw - 1; }
+    }
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT_PARTIAL", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
+    XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 4);
+}
+/* lg_window_set_rect: x, y, w, h in logical pixels. A panel keeps its hints and strut in step. */
+static void lg__x_place(int x, int y, int w, int h) {
+    int px = (int)((float)x * lg__w.scale), py = (int)((float)y * lg__w.scale);
+    int pw = (int)((float)w * lg__w.scale), ph = (int)((float)h * lg__w.scale);
+    if (lg__panel_edge) { lg__panel_x = x; lg__panel_y = y; lg__x_panel_props(px, py, pw, ph); }
+    XMoveResizeWindow(lg__x.dpy, lg__x.win, px, py, (unsigned)pw, (unsigned)ph);
+    XFlush(lg__x.dpy);
+}
+static void lg__x_screen_size(int *w, int *h) {
+    *w = (int)((float)DisplayWidth(lg__x.dpy, DefaultScreen(lg__x.dpy)) / lg__w.scale);
+    *h = (int)((float)DisplayHeight(lg__x.dpy, DefaultScreen(lg__x.dpy)) / lg__w.scale);
+}
 static int lg__x_open(const char *title, int width, int height) {
     Display *d;
     Visual *vis;
@@ -739,35 +780,7 @@ static int lg__x_open(const char *title, int width, int height) {
         XChangeProperty(d, lg__x.win, motif, motif, 32, PropModeReplace, (unsigned char *)hints, 5);
         lg__borderless = 1;
     }
-    if (lg__panel_edge) {
-        /* what window managers read for a dock: its type, its place, the strip it keeps free, every desktop */
-        Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), dock = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DOCK", False);
-        Atom state[3] = { XInternAtom(d, "_NET_WM_STATE_STICKY", False), XInternAtom(d, "_NET_WM_STATE_SKIP_TASKBAR", False),
-                          XInternAtom(d, "_NET_WM_STATE_SKIP_PAGER", False) };
-        long all = (long)0xFFFFFFFF, strut[12] = { 0 };
-        int pw = (int)((float)width * lg__w.scale), ph = (int)((float)height * lg__w.scale);
-        int px = (int)((float)lg__panel_x * lg__w.scale), py = (int)((float)lg__panel_y * lg__w.scale);
-        int res = (int)((float)lg__panel_reserve * lg__w.scale);
-        XSizeHints hints;
-        memset(&hints, 0, sizeof hints);
-        hints.flags = PPosition | USPosition | PMinSize | PMaxSize;
-        hints.x = px; hints.y = py;
-        hints.min_width = hints.max_width = pw;
-        hints.min_height = hints.max_height = ph;
-        XSetWMNormalHints(d, lg__x.win, &hints);
-        XMoveWindow(d, lg__x.win, px, py);
-        XChangeProperty(d, lg__x.win, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)&dock, 1);
-        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)state, 3);
-        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&all, 1);
-        if (res > 0) {      /* left, right, top, bottom, then each one's start and end along its edge */
-            if (lg__panel_edge == LG_PANEL_LEFT) { strut[0] = res; strut[4] = py; strut[5] = py + ph - 1; }
-            if (lg__panel_edge == LG_PANEL_RIGHT) { strut[1] = res; strut[6] = py; strut[7] = py + ph - 1; }
-            if (lg__panel_edge == LG_PANEL_TOP) { strut[2] = res; strut[8] = px; strut[9] = px + pw - 1; }
-            if (lg__panel_edge == LG_PANEL_BOTTOM) { strut[3] = res; strut[10] = px; strut[11] = px + pw - 1; }
-            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT_PARTIAL", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
-            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 4);
-        }
-    }
+    if (lg__panel_edge) lg__x_panel_props((int)((float)lg__panel_x * lg__w.scale), (int)((float)lg__panel_y * lg__w.scale), (int)((float)width * lg__w.scale), (int)((float)height * lg__w.scale));
     XMapWindow(d, lg__x.win);
 #ifdef LOGUIA_GL3
     if (lg__glx.config) lg__x_gl_start();

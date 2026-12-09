@@ -137,6 +137,8 @@ static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
+static void lg__window_place(int x, int y, int w, int h);
+static int lg__window_screen(int *w, int *h);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
@@ -153,6 +155,13 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+}
+LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
+LGDEF int lg_window_screen_size(int *w, int *h) {
+    int sw = 0, sh = 0, ok = lg__w.open && lg__window_screen(&sw, &sh);
+    if (w) *w = ok ? sw : 0;
+    if (h) *h = ok ? sh : 0;
+    return ok;
 }
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
