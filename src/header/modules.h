@@ -176,9 +176,3 @@ LGDEF void lg_files_close(lg_files *f);
 LGDEF void lg_files_set_name(lg_files *f, const char *name);   /* LG_FILES_SAVE: the name offered */
 /* Labels in another language: return the text for an English one, or 0 to keep it. */
 LGDEF void lg_files_translate(const char *(*translate)(const char *english));
-
-/* PNG pictures (define LOGUIA_PNG in the file that has LOGUIA_IMPLEMENTATION). lg_png_decode turns a PNG
-   file in memory into w * h * 4 bytes of RGBA, ready for lg_window_texture; NULL if it is not a PNG
-   it can read (interlaced ones are not). Give the result to lg_png_free. */
-LGDEF unsigned char *lg_png_decode(const void *data, int size, int *w, int *h);
-LGDEF void lg_png_free(unsigned char *rgba);

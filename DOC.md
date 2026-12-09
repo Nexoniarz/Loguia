@@ -44,7 +44,6 @@ Define these optional modules in the implementation file before including the he
 | `LOGUIA_ASSERT(x)` | Replaces the default C assertion. |
 | `LOGUIA_NO_DEFAULT_FONT` | Omits the built-in font. Set a font before drawing. |
 | `LOGUIA_NO_FONT_2X` | Omits the double-size copy of the built-in font. |
-| `LOGUIA_PNG` | Adds `lg_png_decode(data, size, &w, &h)`, which turns a PNG file in memory into RGBA bytes (free with `lg_png_free`); interlaced files are not read. |
 | `LOGUIA_NO_STDIO` | Omits `lg_textf` and `lg_font_load_file`. |
 | `LOGUIA_NO_X11` | Omits the native window module's X11 path. |
 | `LOGUIA_NO_ATSPI` | Suppresses the native window module's automatic AT-SPI inclusion. |
