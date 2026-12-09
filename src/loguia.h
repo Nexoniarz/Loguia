@@ -67,6 +67,7 @@
        LOGUIA_NO_DEFAULT_FONT        leave the built-in font out; call lg_set_font yourself
        LOGUIA_NO_FONT_2X             leave out the double-size copy of the font (used on HiDPI screens)
        LOGUIA_NO_STDIO               no <stdio.h>: drops lg_textf
+       LOGUIA_PNG                    adds lg_png_decode: PNG files to RGBA pixels
        LOGUIA_MAX_BOXES              windows + panels remembered at once (default 64)
        LOGUIA_STATE_SLOTS            remembered open/closed tree nodes (default 1024, power of two)
        LOGUIA_ID_STACK, LOGUIA_CLIP_STACK                nesting depth (default 32)
@@ -205,6 +206,7 @@ static void lg__uia_record_text(unsigned int id, const char *text, int start, in
 #ifdef LOGUIA_ATSPI
 #include "modules/atspi.c"
 #endif
+#include "modules/png.c"
 #include "modules/retained.c"
 #include "modules/ui.c"
 #include "modules/css.c"
