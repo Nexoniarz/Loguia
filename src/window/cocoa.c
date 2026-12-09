@@ -265,6 +265,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_place(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
 static int lg__window_screen(int *w, int *h) { (void)w; (void)h; return 0; }
+static int lg__window_focus(void) { return 1; }
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;

@@ -107,6 +107,12 @@ LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 LGDEF void lg_window_set_rect(int x, int y, int w, int h);
 /* The size of the screen in logical pixels. Returns 0 (and sets 0, 0) where this is not known. */
 LGDEF int lg_window_screen_size(int *w, int *h);
+/* Wake the frame loop when this descriptor is readable (up to 4; a negative fd forgets them all), for
+   a program that listens to something else, such as a second X connection or a socket. Read what is
+   there during the frame: while it stays readable the loop does not sleep. X11 only. */
+LGDEF void lg_window_watch_fd(int fd);
+/* Does the window have the keyboard focus? (A popup that closes when you click elsewhere asks this.) */
+LGDEF int lg_window_focused(void);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */

@@ -356,6 +356,7 @@ The native window module opens one platform window. Its frame calls handle event
 | --- | --- |
 | `void lg_window_fixed_size(int fixed)` | Chooses whether the next native window can be resized. Set it before opening the window. |
 | `void lg_window_panel(int edge, int x, int y, int reserve)` | Before opening: a dock or bar window at a screen edge, on every desktop, with `reserve` pixels kept free of other windows (X11). |
+| `void lg_window_watch_fd(int fd)`, `int lg_window_focused(void)` | Wake the frame loop when another descriptor (a second X connection, a socket) is readable (X11); whether the window has the keyboard focus. |
 | `void lg_window_set_rect(int x, int y, int w, int h)`, `int lg_window_screen_size(int *w, int *h)` | Move and resize the open window (a panel keeps its strip in step); the screen size. Not on Wayland. |
 | `void lg_window_borderless(int)`, `int lg_window_is_borderless(void)` | A window whose title bar the program draws (X11, Windows). Ask before opening. |
 | `void lg_window_drag(int)`, `lg_window_minimize`, `lg_window_toggle_maximize`, `lg_window_quit` | What that title bar needs: move or resize (`LG_EDGE_*`), minimize, maximize, close. |

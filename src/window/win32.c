@@ -830,6 +830,7 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
 static void lg__window_place(int x, int y, int w, int h) {
     SetWindowPos(lg__w32.hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
+static int lg__window_focus(void) { return GetForegroundWindow() == lg__w32.hwnd; }
 static int lg__window_screen(int *w, int *h) {
     *w = GetSystemMetrics(SM_CXSCREEN); *h = GetSystemMetrics(SM_CYSCREEN);
     return 1;

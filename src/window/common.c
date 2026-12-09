@@ -132,6 +132,13 @@ LGDEF void lg_window_texture_free(void *texture) {
 #endif
     LOGUIA_FREE(texture);
 }
+#define LG__WATCH_MAX 4
+static int lg__watch_fd[LG__WATCH_MAX], lg__watch_n;
+LGDEF void lg_window_watch_fd(int fd) {
+    if (fd < 0) { lg__watch_n = 0; return; }
+    for (int i = 0; i < lg__watch_n; i++) if (lg__watch_fd[i] == fd) return;
+    if (lg__watch_n < LG__WATCH_MAX) lg__watch_fd[lg__watch_n++] = fd;
+}
 static int lg__borderless_wanted, lg__borderless;
 static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
@@ -139,6 +146,7 @@ static void lg__window_command(int command, int what);     /* by each window sys
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
 static void lg__window_place(int x, int y, int w, int h);
 static int lg__window_screen(int *w, int *h);
+static int lg__window_focus(void);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
@@ -158,6 +166,7 @@ LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     if (lg__w.open && edge && lg__w.scale > 0) lg__window_place(x, y, (int)((float)lg__w.w / lg__w.scale), (int)((float)lg__w.h / lg__w.scale));
 }
 LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
+LGDEF int lg_window_focused(void) { return lg__w.open ? lg__window_focus() : 0; }
 LGDEF int lg_window_screen_size(int *w, int *h) {
     int sw = 0, sh = 0, ok = lg__w.open && lg__window_screen(&sw, &sh);
     if (w) *w = ok ? sw : 0;

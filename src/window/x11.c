@@ -798,8 +798,8 @@ static int lg__x_begin_frame(void) {
     XEvent ev;
     if (!lg__w.open) return 0;
     for (;;) {
-        struct pollfd fd[2];
-        int nfd = 1;
+        struct pollfd fd[2 + LG__WATCH_MAX];
+        int nfd = 1, k;
         while (XPending(lg__x.dpy)) {
             XNextEvent(lg__x.dpy, &ev);
             if (!XFilterEvent(&ev, None)) lg__x_event(&ev);
@@ -820,7 +820,10 @@ static int lg__x_begin_frame(void) {
 #ifdef LOGUIA_ATSPI
         if (lg_atspi_fd() >= 0) { fd[1].fd = lg_atspi_fd(); fd[1].events = POLLIN; fd[1].revents = 0; nfd = 2; }
 #endif
-        if (poll(fd, (nfds_t)nfd, 250) == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
+        for (k = 0; k < lg__watch_n; k++) { fd[nfd].fd = lg__watch_fd[k]; fd[nfd].events = POLLIN; fd[nfd].revents = 0; nfd++; }
+        k = poll(fd, (nfds_t)nfd, 250);
+        if (k == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
+        else if (k > 0) for (int j = nfd - lg__watch_n; j < nfd; j++) if (fd[j].revents) lg__w.idle = 1;   /* a watched descriptor: a frame to read it */
     }
     clock_gettime(CLOCK_MONOTONIC, &now);
     lg__w_begin((float)(now.tv_sec - lg__x.last.tv_sec) + (float)(now.tv_nsec - lg__x.last.tv_nsec) / 1e9f);

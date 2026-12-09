@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.22.1"
+#define LOGUIA_VERSION "0.23.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -962,6 +962,12 @@ LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 LGDEF void lg_window_set_rect(int x, int y, int w, int h);
 /* The size of the screen in logical pixels. Returns 0 (and sets 0, 0) where this is not known. */
 LGDEF int lg_window_screen_size(int *w, int *h);
+/* Wake the frame loop when this descriptor is readable (up to 4; a negative fd forgets them all), for
+   a program that listens to something else, such as a second X connection or a socket. Read what is
+   there during the frame: while it stays readable the loop does not sleep. X11 only. */
+LGDEF void lg_window_watch_fd(int fd);
+/* Does the window have the keyboard focus? (A popup that closes when you click elsewhere asks this.) */
+LGDEF int lg_window_focused(void);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
@@ -14800,6 +14806,13 @@ LGDEF void lg_window_texture_free(void *texture) {
 #endif
     LOGUIA_FREE(texture);
 }
+#define LG__WATCH_MAX 4
+static int lg__watch_fd[LG__WATCH_MAX], lg__watch_n;
+LGDEF void lg_window_watch_fd(int fd) {
+    if (fd < 0) { lg__watch_n = 0; return; }
+    for (int i = 0; i < lg__watch_n; i++) if (lg__watch_fd[i] == fd) return;
+    if (lg__watch_n < LG__WATCH_MAX) lg__watch_fd[lg__watch_n++] = fd;
+}
 static int lg__borderless_wanted, lg__borderless;
 static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
@@ -14807,6 +14820,7 @@ static void lg__window_command(int command, int what);     /* by each window sys
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
 static void lg__window_place(int x, int y, int w, int h);
 static int lg__window_screen(int *w, int *h);
+static int lg__window_focus(void);
 LGDEF void lg_window_icon(const unsigned char *rgba, int w, int h) {
     if (lg__w.open && rgba && w > 0 && h > 0 && w <= 1024 && h <= 1024) lg__window_set_icon(rgba, w, h);
 }
@@ -14826,6 +14840,7 @@ LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     if (lg__w.open && edge && lg__w.scale > 0) lg__window_place(x, y, (int)((float)lg__w.w / lg__w.scale), (int)((float)lg__w.h / lg__w.scale));
 }
 LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
+LGDEF int lg_window_focused(void) { return lg__w.open ? lg__window_focus() : 0; }
 LGDEF int lg_window_screen_size(int *w, int *h) {
     int sw = 0, sh = 0, ok = lg__w.open && lg__window_screen(&sw, &sh);
     if (w) *w = ok ? sw : 0;
@@ -17621,6 +17636,7 @@ static void lg__window_set_icon(const unsigned char *rgba, int w, int h) {
 static void lg__window_place(int x, int y, int w, int h) {
     SetWindowPos(lg__w32.hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
+static int lg__window_focus(void) { return GetForegroundWindow() == lg__w32.hwnd; }
 static int lg__window_screen(int *w, int *h) {
     *w = GetSystemMetrics(SM_CXSCREEN); *h = GetSystemMetrics(SM_CYSCREEN);
     return 1;
@@ -18779,6 +18795,7 @@ static void lg__window_end_frame(unsigned int background_rgba) {
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h) { (void)rgba; (void)w; (void)h; }   /* the bundle has it */
 static void lg__window_place(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
 static int lg__window_screen(int *w, int *h) { (void)w; (void)h; return 0; }
+static int lg__window_focus(void) { return 1; }
 static void lg__window_command(int command, int what) { (void)command; (void)what; }    /* macOS keeps its own title bar */
 static void lg__window_close(void) {
     lg__w.open = 0;
@@ -20478,8 +20495,8 @@ static int lg__x_begin_frame(void) {
     XEvent ev;
     if (!lg__w.open) return 0;
     for (;;) {
-        struct pollfd fd[2];
-        int nfd = 1;
+        struct pollfd fd[2 + LG__WATCH_MAX];
+        int nfd = 1, k;
         while (XPending(lg__x.dpy)) {
             XNextEvent(lg__x.dpy, &ev);
             if (!XFilterEvent(&ev, None)) lg__x_event(&ev);
@@ -20500,7 +20517,10 @@ static int lg__x_begin_frame(void) {
 #ifdef LOGUIA_ATSPI
         if (lg_atspi_fd() >= 0) { fd[1].fd = lg_atspi_fd(); fd[1].events = POLLIN; fd[1].revents = 0; nfd = 2; }
 #endif
-        if (poll(fd, (nfds_t)nfd, 250) == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
+        for (k = 0; k < lg__watch_n; k++) { fd[nfd].fd = lg__watch_fd[k]; fd[nfd].events = POLLIN; fd[nfd].revents = 0; nfd++; }
+        k = poll(fd, (nfds_t)nfd, 250);
+        if (k == 0) lg__w.idle = 1;        /* nothing happened: one frame, so the caret blinks */
+        else if (k > 0) for (int j = nfd - lg__watch_n; j < nfd; j++) if (fd[j].revents) lg__w.idle = 1;   /* a watched descriptor: a frame to read it */
     }
     clock_gettime(CLOCK_MONOTONIC, &now);
     lg__w_begin((float)(now.tv_sec - lg__x.last.tv_sec) + (float)(now.tv_nsec - lg__x.last.tv_nsec) / 1e9f);
@@ -20658,6 +20678,16 @@ static void lg__window_place(int x, int y, int w, int h) {
     lg__x_place(x, y, w, h);
 #else
     (void)x; (void)y; (void)w; (void)h;
+#endif
+}
+static int lg__window_focus(void) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return 1;
+#endif
+#ifndef LOGUIA_NO_X11
+    return lg__x.focused;
+#else
+    return 1;
 #endif
 }
 static int lg__window_screen(int *w, int *h) {

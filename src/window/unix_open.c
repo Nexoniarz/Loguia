@@ -51,6 +51,16 @@ static void lg__window_place(int x, int y, int w, int h) {
     (void)x; (void)y; (void)w; (void)h;
 #endif
 }
+static int lg__window_focus(void) {
+#ifdef LOGUIA_WAYLAND
+    if (lg__wl.display) return 1;
+#endif
+#ifndef LOGUIA_NO_X11
+    return lg__x.focused;
+#else
+    return 1;
+#endif
+}
 static int lg__window_screen(int *w, int *h) {
 #ifdef LOGUIA_WAYLAND
     if (lg__wl.display) return 0;
