@@ -133,6 +133,7 @@ LGDEF void lg_window_texture_free(void *texture) {
     LOGUIA_FREE(texture);
 }
 static int lg__borderless_wanted, lg__borderless;
+static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
@@ -150,6 +151,9 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
     return lg__clip_picture;
 }
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
+LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
+    lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+}
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
 LGDEF void lg_window_minimize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MINIMIZE, 0); }

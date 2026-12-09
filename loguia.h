@@ -949,6 +949,13 @@ LGDEF void lg_window_texture_free(void *texture);
    lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
    macOS keep their own frame, so draw no window buttons there). */
 LGDEF void lg_window_borderless(int borderless);
+/* A panel: a dock, bar or launcher that stays at a screen edge, with other windows kept clear of it.
+   Call before lg_window_open, which gives the size. x, y: where the window goes, in screen pixels from
+   the top left. reserve: how many pixels from that edge other windows must leave free (0: none, the
+   panel floats over them). The panel has no frame, is on every desktop and stays out of task lists.
+   X11 only: on other systems the window opens as usual. */
+enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
+LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
@@ -14766,6 +14773,7 @@ LGDEF void lg_window_texture_free(void *texture) {
     LOGUIA_FREE(texture);
 }
 static int lg__borderless_wanted, lg__borderless;
+static int lg__panel_edge, lg__panel_x, lg__panel_y, lg__panel_reserve;
 enum { LG__WINDOW_DRAG, LG__WINDOW_MINIMIZE, LG__WINDOW_MAXIMIZE };
 static void lg__window_command(int command, int what);     /* by each window system */
 static void lg__window_set_icon(const unsigned char *rgba, int w, int h);
@@ -14783,6 +14791,9 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
     return lg__clip_picture;
 }
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
+LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
+    lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+}
 LGDEF int lg_window_is_borderless(void) { return lg__borderless; }
 LGDEF void lg_window_drag(int what) { if (lg__w.open && what >= 0 && what <= 8) lg__window_command(LG__WINDOW_DRAG, what); }
 LGDEF void lg_window_minimize(void) { if (lg__w.open) lg__window_command(LG__WINDOW_MINIMIZE, 0); }
@@ -20360,6 +20371,35 @@ static int lg__x_open(const char *title, int width, int height) {
         Atom motif = XInternAtom(d, "_MOTIF_WM_HINTS", False);
         XChangeProperty(d, lg__x.win, motif, motif, 32, PropModeReplace, (unsigned char *)hints, 5);
         lg__borderless = 1;
+    }
+    if (lg__panel_edge) {
+        /* what window managers read for a dock: its type, its place, the strip it keeps free, every desktop */
+        Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), dock = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DOCK", False);
+        Atom state[3] = { XInternAtom(d, "_NET_WM_STATE_STICKY", False), XInternAtom(d, "_NET_WM_STATE_SKIP_TASKBAR", False),
+                          XInternAtom(d, "_NET_WM_STATE_SKIP_PAGER", False) };
+        long all = (long)0xFFFFFFFF, strut[12] = { 0 };
+        int pw = (int)((float)width * lg__w.scale), ph = (int)((float)height * lg__w.scale);
+        int px = (int)((float)lg__panel_x * lg__w.scale), py = (int)((float)lg__panel_y * lg__w.scale);
+        int res = (int)((float)lg__panel_reserve * lg__w.scale);
+        XSizeHints hints;
+        memset(&hints, 0, sizeof hints);
+        hints.flags = PPosition | USPosition | PMinSize | PMaxSize;
+        hints.x = px; hints.y = py;
+        hints.min_width = hints.max_width = pw;
+        hints.min_height = hints.max_height = ph;
+        XSetWMNormalHints(d, lg__x.win, &hints);
+        XMoveWindow(d, lg__x.win, px, py);
+        XChangeProperty(d, lg__x.win, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)&dock, 1);
+        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)state, 3);
+        XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&all, 1);
+        if (res > 0) {      /* left, right, top, bottom, then each one's start and end along its edge */
+            if (lg__panel_edge == LG_PANEL_LEFT) { strut[0] = res; strut[4] = py; strut[5] = py + ph - 1; }
+            if (lg__panel_edge == LG_PANEL_RIGHT) { strut[1] = res; strut[6] = py; strut[7] = py + ph - 1; }
+            if (lg__panel_edge == LG_PANEL_TOP) { strut[2] = res; strut[8] = px; strut[9] = px + pw - 1; }
+            if (lg__panel_edge == LG_PANEL_BOTTOM) { strut[3] = res; strut[10] = px; strut[11] = px + pw - 1; }
+            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT_PARTIAL", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 12);
+            XChangeProperty(d, lg__x.win, XInternAtom(d, "_NET_WM_STRUT", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)strut, 4);
+        }
     }
     XMapWindow(d, lg__x.win);
 #ifdef LOGUIA_GL3

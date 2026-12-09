@@ -94,6 +94,13 @@ LGDEF void lg_window_texture_free(void *texture);
    lg_window_is_borderless() says whether the system agreed (X11 and Windows do; Wayland and
    macOS keep their own frame, so draw no window buttons there). */
 LGDEF void lg_window_borderless(int borderless);
+/* A panel: a dock, bar or launcher that stays at a screen edge, with other windows kept clear of it.
+   Call before lg_window_open, which gives the size. x, y: where the window goes, in screen pixels from
+   the top left. reserve: how many pixels from that edge other windows must leave free (0: none, the
+   panel floats over them). The panel has no frame, is on every desktop and stays out of task lists.
+   X11 only: on other systems the window opens as usual. */
+enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
+LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 LGDEF int lg_window_is_borderless(void);
 /* For that title bar. Call lg_window_drag while the left button is being pressed on it: the
    system then moves the window (LG_EDGE_MOVE) or resizes it from an edge or corner. */
