@@ -179,9 +179,16 @@ static int lg__round_path4(lg__rect r, const float *rads, float *p) {
     return n;
 }
 static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+    const lg_style *s = &lg__c.style;
     float rads[4];
     int k;
-    for (k = 0; k < 4; k++) rads[k] = (corners >> k & 1) ? rad : 0;
+    /* A style with unequal corners applies to widgets' own boxes and the rings round them (radius
+       `rounding` or more); smaller parts inside, such as a check box's mark, stay even. */
+    int own = s->corners_differ && rad >= s->rounding;
+    for (k = 0; k < 4; k++) {
+        float cr = own ? lg__max(0, s->corner[k] + rad - s->rounding) : rad;
+        rads[k] = (corners >> k & 1) ? lg__min(cr, lg__min(r.w, r.h) / 2) : 0;
+    }
     return lg__round_path4(r, rads, p);
 }
 /* for every point: the direction out of the shape, sized so that moving the point by it shifts both its edges by 1 */
@@ -468,7 +475,13 @@ static void lg__icon(unsigned int cp, float x, float y, float size, unsigned int
 }
 
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) { lg__fill(lg__r(x, y, w, h), rgba); }
-LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
+/* the program's own shapes keep the radius it gives, whatever the style says about corners */
+static int lg__even_corners(void) { int was = lg__c.style.corners_differ; lg__c.style.corners_differ = 0; return was; }
+LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) {
+    int was = lg__even_corners();
+    lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15);
+    lg__c.style.corners_differ = was;
+}
 static int lg__corner_path(lg__rect r, float tl, float tr, float br, float bl, float *p) {
     float rads[4], most = lg__max(0, lg__min(r.w, r.h) / 2);
     int k;
@@ -492,7 +505,9 @@ LGDEF void lg_set_mouse_cursor(int shape) { lg__c.mouse_cursor = shape; }
 LGDEF int lg_mouse_cursor(void) { return lg__c.mouse_cursor; }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
 LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float t, unsigned int rgba) {
+    int was = lg__even_corners();
     lg__outline_round(lg__r(x, y, w, h), t, rgba, radius, 15);
+    lg__c.style.corners_differ = was;
 }
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba) {
     float p[6];
@@ -528,7 +543,7 @@ LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float ra
     rad = lg__min(rad, lg__min(w, h) / 2);
     if (rad < 0.5f) { lg_draw_gradient(x, y, w, h, top, bottom); return; }
     if (lg__offscreen(r)) return;
-    n = lg__round_path(r, rad, 15, p);
+    { int was = lg__even_corners(); n = lg__round_path(r, rad, 15, p); lg__c.style.corners_differ = was; }
     for (i = 0; i < n; i++) cols[i] = lg_mix(top, bottom, h > 0 ? lg__clamp((p[2 * i + 1] - y) / h, 0, 1) : 0);
     lg__poly_fill_ex(p, n, cols, 0, aa, aa);
 }
@@ -566,7 +581,11 @@ LGDEF void lg_draw_shadow(float x, float y, float w, float h, float rad, float s
     if (size <= 0 || lg__offscreen(lg__r(x - size, y - size, w + 2 * size, h + 2 * size))) return;
     rad = lg__min(rad, lg__min(w, h) / 2);
     if (size > 48) { lg__glow(r, rad, size, rgba); return; }
-    lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
+    {
+        int was = lg__even_corners();
+        lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
+        lg__c.style.corners_differ = was;
+    }
 }
 /* ---- the material: how raised parts and fields are drawn (see lg_material) */
 

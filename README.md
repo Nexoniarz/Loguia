@@ -294,7 +294,7 @@ lg_dock_load(text);                            /* and back, on the next start */
 
 ### Fonts
 
-The built-in font is JetBrains Mono, with a double-size copy for HiDPI screens. Any TrueType or OpenType font (`.ttf`, `.otf`, `.ttc`, variable fonts included) can be loaded at any size while the program runs. Characters are drawn the first time they appear, so a Chinese, Japanese or Korean font with tens of thousands of them costs only what is on screen. A second font can stand behind the first for the characters it lacks.
+The built-in font is JetBrains Mono, with a double-size copy for HiDPI screens. Any TrueType or OpenType font (`.ttf`, `.otf`, `.ttc`, variable fonts included) can be loaded at any size while the program runs. A variable TrueType font's weight, width and other axes are set with `lg_font_set_axis`. Characters are drawn the first time they appear, so a Chinese, Japanese or Korean font with tens of thousands of them costs only what is on screen. A second font can stand behind the first for the characters it lacks.
 
 ```c
 lg_font *cjk = lg_font_load_file("NotoSansCJK.ttc", 16);

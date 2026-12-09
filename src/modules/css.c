@@ -562,6 +562,17 @@ static int lg__css_value(lg__cp *c, lg__css *css, lg__css_rule *r, const char *n
         lg__css_space(c);
         if (*c->p != ';' && *c->p != '}' && !lg__css_length(c, v)) return 0;
     }
+    if (prop == LG__P_RADIUS) {             /* one to four values, from the top-left, as in CSS */
+        float given[4];
+        int n = 1, i;
+        given[0] = v[0];
+        for (; n < 4; n++) {
+            lg__css_space(c);
+            if (*c->p == ';' || *c->p == '}' || !*c->p) break;
+            if (!lg__css_length(c, &given[n])) return 0;
+        }
+        for (i = 0; i < 4; i++) v[i] = given[i < n ? i : i == 3 && n > 1 ? 1 : 0];
+    }
     return 1;
 }
 static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const char *name, const char *value) {
@@ -933,7 +944,7 @@ static void lg__css_default(const lg_style *s, int kind, int prop, int states, f
     else if (prop == LG__P_SCALE) v[0] = v[1] = 1;
     else if (prop == LG__P_ROTATE) v[0] = 0;
     else if (prop == LG__P_BORDER_WIDTH) v[0] = s->border;
-    else if (prop == LG__P_RADIUS) v[0] = s->rounding;
+    else if (prop == LG__P_RADIUS) { int i; for (i = 0; i < 4; i++) v[i] = s->corners_differ ? s->corner[i] : s->rounding; }
     else if (prop == LG__P_PADDING) { v[0] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_x;
                                       v[1] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_y; }
     else if (prop == LG__P_GAP) v[0] = s->spacing_y;
@@ -1002,7 +1013,14 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
     case LG__P_SHADOW_COLOR: s->colors[LG_COL_SHADOW] = c; break;
     case LG__P_TITLE: s->colors[LG_COL_TITLE] = s->colors[LG_COL_TITLE_ACTIVE] = c; s->material.title_fade = 0; break;
     case LG__P_BORDER_WIDTH: s->border = n; break;
-    case LG__P_RADIUS: s->rounding = n; s->material.pill = 0; break;
+    case LG__P_RADIUS: {
+        int i;
+        for (i = 0; i < 4; i++) { s->corner[i] = lg__max(0, v[i]); n = lg__max(n, s->corner[i]); }
+        s->rounding = n;
+        s->corners_differ = s->corner[0] != n || s->corner[1] != n || s->corner[2] != n || s->corner[3] != n;
+        s->material.pill = 0;
+        break;
+    }
     case LG__P_PADDING:
         if (container) s->window_padding = n;
         else { s->padding_x = n; s->padding_y = lg__max(0, v[1]); }

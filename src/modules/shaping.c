@@ -12,6 +12,11 @@ static hb_font_t *lg__shape_font(lg__tt *font) {
         font->shaper = hb_font_create(face);
         hb_ot_font_set_funcs(font->shaper);
         hb_font_set_scale(font->shaper, font->units, font->units);
+        if (font->varied) {
+            int at[LG__AXES], a;
+            for (a = 0; a < font->naxes; a++) at[a] = (int)(font->axes[a].at * 16384);
+            hb_font_set_var_coords_normalized(font->shaper, at, (unsigned int)font->naxes);
+        }
         hb_face_destroy(face);
         hb_blob_destroy(blob);
     }

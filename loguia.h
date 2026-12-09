@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.20.2"
+#define LOGUIA_VERSION "0.21.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -189,6 +189,8 @@ typedef struct lg_style {
     float scrollbar_size;
     float border;                       /* outline thickness, 0 for none */
     float rounding;                     /* corner radius, 0 for square corners */
+    float corner[4];                    /* with corners_differ: top-left, top-right, bottom-right and */
+    int corners_differ;                 /* bottom-left; rounding is then the largest of them */
     float font_scale;                   /* 1 = the size the font was made for; a loaded font draws its
                                            characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
@@ -266,6 +268,14 @@ LGDEF lg_font *lg_font_load(const void *data, int size, float pixels);
 LGDEF lg_font *lg_font_load_file(const char *path, float pixels);
 #endif
 LGDEF void lg_font_free(lg_font *font);
+/* Variable fonts (TrueType outlines): one file holds every weight, width and so on, along "axes"
+   named by four letters, such as "wght" and "wdth". This moves one; the value is kept between the
+   axis's ends. For two cuts at once (body text and a wide bold heading) load the file twice, set
+   the second, and give it to the first with lg_font_family. Set axes before that, and between
+   frames. Returns 0 when the font has no such axis. Line height does not change. */
+LGDEF int lg_font_set_axis(lg_font *font, const char *tag, float value);
+/* The ends and the usual value of an axis (any of them may be NULL). 0: no such axis. */
+LGDEF int lg_font_axis(const lg_font *font, const char *tag, float *min, float *def, float *max);
 /* Characters that font does not have are taken from other (also from lg_font_load), at font's
    size and on its line: a Chinese font with a Latin one behind it, for example. Several can be
    chained. other has to stay alive as long as font is used; NULL takes the fallback away. */
@@ -2340,6 +2350,7 @@ static void lg__metrics(void) {
     lg_style *s = &lg__c.style;
     s->padding_x = 8; s->padding_y = 4; s->spacing_x = 8; s->spacing_y = 6;
     s->window_padding = 10; s->indent = 18; s->scrollbar_size = 10; s->border = 1; s->rounding = 4; s->shadow = 10;
+    s->corners_differ = 0;
     memset(&s->material, 0, sizeof s->material);        /* the plain look */
     if (s->font_scale <= 0) s->font_scale = 1;
 }
@@ -2480,6 +2491,8 @@ static void lg__default_font(int big) {
 #include <hb.h>
 #endif
 
+#define LG__AXES 16             /* of a variable font */
+
 /* a piece of the file, and a place in it; reading past its end gives zeros */
 typedef struct { const unsigned char *p; int n, at; } lg__rd;
 
@@ -2500,6 +2513,10 @@ typedef struct lg__tt {
     int cmap_format, loca_long, glyphs_total, hmetrics, units, ascent, descent, gap;
     int cff;                        /* 0: TrueType outlines, 1: CFF, 2: CFF2 */
     lg__rd cfftab, gsubrs, charstrings, subrs, fdarray, fdselect, vstore;
+    /* a variable TrueType font: its axes, where each is set (-1 to 1, as the tables count), and the changes */
+    lg__rd gvar, avar;
+    int naxes, varied;              /* varied: some axis is away from its default */
+    struct { char tag[4]; float min, def, max, now, at; } axes[LG__AXES];
     float pixels, scale, k, top;    /* the size; the screen scale it is drawn for; font units to picture pixels; the baseline */
     struct lg__tt *next;            /* where missing characters come from */
     struct lg__tt *faces[7];        /* see lg_font_family */
@@ -2609,14 +2626,181 @@ static void lg__path_cubic(lg__path *p, float ax, float ay, float bx, float by, 
     }
 }
 
+/* --- variable fonts: how far gvar moves a glyph's points at the chosen place on each axis */
+
+/* point numbers: how many, then runs of steps from one to the next. -1: every point */
+static int lg__var_points(lg__rd *r, int *out, int max) {
+    int n = lg__rd8(r), i = 0, v = 0;
+    if (n == 0) return -1;
+    if (n & 0x80) n = (n & 0x7F) << 8 | lg__rd8(r);
+    while (i < n && r->at < r->n) {
+        int control = lg__rd8(r), run = (control & 0x7F) + 1;
+        for (; run > 0 && i < n; run--, i++) {
+            v += (int)lg__rdn(r, control & 0x80 ? 2 : 1);
+            if (i < max) out[i] = v;
+        }
+    }
+    return i < max ? i : max;
+}
+static void lg__var_deltas(lg__rd *r, float *out, int n) {
+    int i = 0;
+    while (i < n) {
+        int control = r->at < r->n ? lg__rd8(r) : 0x80 | 0x3F, run = (control & 0x3F) + 1;
+        for (; run > 0 && i < n; run--, i++) {
+            if ((control & 0xC0) == 0x80) out[i] = 0;
+            else if ((control & 0xC0) == 0x40) out[i] = (float)(short)lg__rdn(r, 2);
+            else if (control & 0x40) out[i] = (float)(int)lg__rdn(r, 4);
+            else out[i] = (float)(signed char)lg__rd8(r);
+        }
+    }
+}
+static float lg__var_f2(lg__rd *r) { return (float)(short)lg__rdn(r, 2) / 16384; }
+/* a point the tuple does not name moves with its named neighbours on the same contour */
+static float lg__var_between(float c, float c1, float c2, float d1, float d2) {
+    if (c1 == c2) return d1 == d2 ? d1 : 0;
+    if (c1 > c2) { float t = c1; c1 = c2; c2 = t; t = d1; d1 = d2; d2 = t; }
+    if (c <= c1) return d1;
+    if (c >= c2) return d2;
+    return d1 + (d2 - d1) * (c - c1) / (c2 - c1);
+}
+static void lg__var_untouched(const float *xy, float *d, const unsigned char *named, int first, int last) {
+    int n = last - first + 1, start = -1, i, j, k, a;
+    for (i = first; i <= last; i++) if (named[i]) { start = i; break; }
+    if (start < 0) return;
+    for (i = 0; i < n; i = j) {                 /* from each named point to the next, round the contour */
+        int p = first + (start - first + i) % n, q;
+        for (j = i + 1; j < n && !named[first + (start - first + j) % n]; j++) ;
+        q = first + (start - first + j) % n;
+        for (k = i + 1; k < j; k++) {
+            int m = first + (start - first + k) % n;
+            for (a = 0; a < 2; a++) d[2 * m + a] = lg__var_between(xy[2 * m + a], xy[2 * p + a], xy[2 * q + a], d[2 * p + a], d[2 * q + a]);
+        }
+    }
+}
+/* Adds to move (x, y for each of `points` points and the 4 "phantom" ones after them, the first two of
+   which are the left and right ends of the advance) what the font says. xy: the points as stored and
+   ends: the last point of each contour, both NULL for a glyph made of others. */
+static void lg__var_glyph(const lg__tt *f, int gid, int points, const float *xy, const int *ends, int contours, float *move) {
+    lg__rd r = f->gvar, head, data, tuple;
+    int total = points + 4, shared_n, nshared = -1, glyphs, flags, count, i, t, a, wide;
+    unsigned int shared_at, array_at, from, to;
+    int *shared, *own;
+    float *dx, *dy, *d;
+    unsigned char *named;
+    if (!f->varied || !r.n) return;
+    r.at = 4;
+    if ((int)lg__rdn(&r, 2) != f->naxes) return;
+    shared_n = (int)lg__rdn(&r, 2); shared_at = lg__rdn(&r, 4);
+    glyphs = (int)lg__rdn(&r, 2); flags = (int)lg__rdn(&r, 2); array_at = lg__rdn(&r, 4);
+    if (gid >= glyphs) return;
+    wide = flags & 1 ? 4 : 2;
+    r.at = 20 + wide * gid;
+    from = lg__rdn(&r, wide); to = lg__rdn(&r, wide);
+    if (wide == 2) { from *= 2; to *= 2; }
+    if (to <= from || array_at > (unsigned int)r.n || to > (unsigned int)r.n - array_at) return;
+    head = lg__rd_part(&r, (int)(array_at + from), (int)(to - from));
+    count = (int)lg__rdn(&head, 2);
+    from = lg__rdn(&head, 2);
+    data = lg__rd_part(&head, (int)from, head.n - (int)from);
+    shared = (int *)LOGUIA_MALLOC((size_t)total * 2 * sizeof(int));
+    dx = (float *)LOGUIA_MALLOC((size_t)total * 4 * sizeof(float));
+    named = (unsigned char *)LOGUIA_MALLOC((size_t)total);
+    if (!shared || !dx || !named) { LOGUIA_FREE(shared); LOGUIA_FREE(dx); LOGUIA_FREE(named); return; }
+    own = shared + total; dy = dx + total; d = dy + total;
+    if (count & 0x8000) nshared = lg__var_points(&data, shared, total);
+    tuple = data;
+    for (t = 0; t < (count & 0x0FFF) && head.at < head.n; t++) {
+        int size = (int)lg__rdn(&head, 2), index = (int)lg__rdn(&head, 2), npts;
+        float peak[LG__AXES], lo[LG__AXES], hi[LG__AXES], scalar = 1;
+        const int *list;
+        lg__rd body = lg__rd_part(&data, tuple.at, size);
+        tuple.at += size;
+        if (index & 0x8000) for (a = 0; a < f->naxes; a++) peak[a] = lg__var_f2(&head);
+        else {
+            lg__rd s = f->gvar;
+            if ((index & 0x0FFF) >= shared_n || shared_at > (unsigned int)s.n) break;
+            s.at = (int)shared_at + (index & 0x0FFF) * f->naxes * 2;
+            for (a = 0; a < f->naxes; a++) peak[a] = lg__var_f2(&s);
+        }
+        if (index & 0x4000) {
+            for (a = 0; a < f->naxes; a++) lo[a] = lg__var_f2(&head);
+            for (a = 0; a < f->naxes; a++) hi[a] = lg__var_f2(&head);
+        }
+        for (a = 0; a < f->naxes && scalar != 0; a++) {      /* how much of this tuple applies here */
+            float v = f->axes[a].at, p = peak[a];
+            if (p == 0 || v == p) continue;
+            if (index & 0x4000) {
+                if (lo[a] > p || p > hi[a] || (lo[a] < 0 && hi[a] > 0)) continue;
+                if (v < lo[a] || v > hi[a]) scalar = 0;
+                else if (v < p) scalar *= p == lo[a] ? 1 : (v - lo[a]) / (p - lo[a]);
+                else scalar *= p == hi[a] ? 1 : (hi[a] - v) / (hi[a] - p);
+            } else if (v == 0 || v < lg__min(0, p) || v > lg__max(0, p)) scalar = 0;
+            else scalar *= v / p;
+        }
+        if (scalar == 0) continue;
+        npts = nshared; list = shared;
+        if (index & 0x2000) { npts = lg__var_points(&body, own, total); list = own; }
+        if (npts < 0) {                             /* every point */
+            lg__var_deltas(&body, dx, total);
+            lg__var_deltas(&body, dy, total);
+            for (i = 0; i < total; i++) { move[2 * i] += scalar * dx[i]; move[2 * i + 1] += scalar * dy[i]; }
+            continue;
+        }
+        lg__var_deltas(&body, dx, npts);
+        lg__var_deltas(&body, dy, npts);
+        memset(d, 0, (size_t)total * 2 * sizeof(float));
+        memset(named, 0, (size_t)total);
+        for (i = 0; i < npts; i++)
+            if (list[i] >= 0 && list[i] < total) { named[list[i]] = 1; d[2 * list[i]] = dx[i]; d[2 * list[i] + 1] = dy[i]; }
+        if (xy && ends) {
+            int c, first = 0;
+            for (c = 0; c < contours; first = ends[c] + 1, c++)
+                if (ends[c] >= first && ends[c] < points) lg__var_untouched(xy, d, named, first, ends[c]);
+        }
+        for (i = 0; i < 2 * total; i++) move[i] += scalar * d[i];
+    }
+    LOGUIA_FREE(shared); LOGUIA_FREE(dx); LOGUIA_FREE(named);
+}
+/* where an axis value falls between -1 and 1: by its ends, then bent as avar says */
+static void lg__var_place(lg__tt *f) {
+    lg__rd r = f->avar;
+    int a, i, pairs;
+    r.at = 8;
+    f->varied = 0;
+    for (a = 0; a < f->naxes; a++) {
+        float v = f->axes[a].now, def = f->axes[a].def, n = 0, from0 = -1, to0 = -1;
+        if (v < def && def > f->axes[a].min) n = (v - def) / (def - f->axes[a].min);
+        else if (v > def && f->axes[a].max > def) n = (v - def) / (f->axes[a].max - def);
+        n = lg__clamp(n, -1, 1);
+        pairs = r.at < r.n ? (int)lg__rdn(&r, 2) : 0;
+        for (i = 0; i < pairs && r.at < r.n; i++) {
+            float from = lg__var_f2(&r), to = lg__var_f2(&r);
+            if (n >= from0 && n <= from && from > from0) {
+                n = to0 + (to - to0) * (n - from0) / (from - from0);
+                r.at += 4 * (pairs - i - 1);
+                break;
+            }
+            from0 = from; to0 = to;
+        }
+        f->axes[a].at = lg__floor(n * 16384 + 0.5f) / 16384;
+        if (f->axes[a].at != 0) f->varied = 1;
+    }
+}
+
 /* --- TrueType outlines (the glyf table): straight lines and quadratic curves */
-static void lg__glyf_outline(const lg__tt *f, int gid, lg__path *p, const float *m, int depth) {
+/* advance: set to how much a variable font changes the glyph's advance, in font units */
+static void lg__glyf_outline(const lg__tt *f, int gid, lg__path *p, const float *m, int depth, float *advance) {
     unsigned int a, b, g;
     int contours;
     if (gid < 0 || gid >= f->glyphs_total || depth > 8) return;
     if (f->loca_long) { a = lg__t32(f, f->loca + 4 * (unsigned int)gid); b = lg__t32(f, f->loca + 4 * (unsigned int)gid + 4); }
     else { a = 2 * lg__t16(f, f->loca + 2 * (unsigned int)gid); b = 2 * lg__t16(f, f->loca + 2 * (unsigned int)gid + 2); }
-    if (a >= b) return;                 /* an empty glyph: a space */
+    if (a >= b) {                       /* an empty glyph: a space, whose width may still vary */
+        float move[8] = { 0 };
+        lg__var_glyph(f, gid, 0, 0, 0, 0, move);
+        if (advance) *advance = move[2] - move[0];
+        return;
+    }
     g = f->glyf + a;
     contours = lg__ts16(f, g);
     if (contours >= 0) {
@@ -2646,6 +2830,21 @@ static void lg__glyf_outline(const lg__tt *f, int gid, lg__path *p, const float 
             if (flag & 4) { int d = at < (unsigned int)f->size ? f->data[at] : 0; at++; v += flag & 32 ? d : -d; }
             else if (!(flag & 32)) { v += lg__ts16(f, at); at += 2; }
             xy[2 * i + 1] = (float)v;
+        }
+        if (f->varied) {
+            float *move = (float *)LOGUIA_MALLOC(((size_t)points + 4) * 2 * sizeof(float));
+            int *last = (int *)LOGUIA_MALLOC((size_t)contours * sizeof(int) + 1);
+            if (move && last) {
+                memset(move, 0, ((size_t)points + 4) * 2 * sizeof(float));
+                for (c = 0; c < contours; c++) last[c] = (int)lg__t16(f, ends + 2 * (unsigned int)c);
+                lg__var_glyph(f, gid, points, xy, last, contours, move);
+                for (i = 0; i < points; i++) {      /* the left end of the advance stays at 0 */
+                    xy[2 * i] += move[2 * i] - move[2 * points];
+                    xy[2 * i + 1] += move[2 * i + 1];
+                }
+                if (advance) *advance = move[2 * points + 2] - move[2 * points];
+            }
+            LOGUIA_FREE(move); LOGUIA_FREE(last);
         }
         for (i = 0; i < points; i++) {  /* through the transform of a composite glyph */
             float x = xy[2 * i], y = xy[2 * i + 1];
@@ -2679,6 +2878,23 @@ static void lg__glyf_outline(const lg__tt *f, int gid, lg__path *p, const float 
         LOGUIA_FREE(fl); LOGUIA_FREE(xy);
     } else {                            /* made of other glyphs, each moved, maybe turned or scaled */
         unsigned int at = g + 10, flags;
+        float *move = 0, origin = 0;
+        int parts = 0, part = 0;
+        if (f->varied) {                /* a composite glyph varies where its parts are put */
+            unsigned int scan = at;
+            do {
+                flags = lg__t16(f, scan);
+                scan += 4 + (flags & 1 ? 4 : 2) + (flags & 8 ? 2 : flags & 0x40 ? 4 : flags & 0x80 ? 8 : 0);
+                parts++;
+            } while ((flags & 0x20) && scan < (unsigned int)f->size && parts < 4096);
+            move = (float *)LOGUIA_MALLOC(((size_t)parts + 4) * 2 * sizeof(float));
+            if (move) {
+                memset(move, 0, ((size_t)parts + 4) * 2 * sizeof(float));
+                lg__var_glyph(f, gid, parts, 0, 0, 0, move);
+                origin = move[2 * parts];
+                if (advance) *advance = move[2 * parts + 2] - origin;
+            }
+        }
         do {
             float t[4] = { 1, 0, 0, 1 }, dx, dy, mm[6];
             int child;
@@ -2686,14 +2902,17 @@ static void lg__glyf_outline(const lg__tt *f, int gid, lg__path *p, const float 
             if (flags & 1) { dx = (float)lg__ts16(f, at); dy = (float)lg__ts16(f, at + 2); at += 4; }
             else { dx = (float)(signed char)(at < (unsigned int)f->size ? f->data[at] : 0); dy = (float)(signed char)(at + 1 < (unsigned int)f->size ? f->data[at + 1] : 0); at += 2; }
             if (!(flags & 2)) dx = dy = 0;      /* matched points: rare, left where they are */
+            else if (move && part < parts) { dx += move[2 * part] - origin; dy += move[2 * part + 1]; }
+            part++;
             if (flags & 8) { t[0] = t[3] = (float)lg__ts16(f, at) / 16384; at += 2; }
             else if (flags & 0x40) { t[0] = (float)lg__ts16(f, at) / 16384; t[3] = (float)lg__ts16(f, at + 2) / 16384; at += 4; }
             else if (flags & 0x80) { t[0] = (float)lg__ts16(f, at) / 16384; t[1] = (float)lg__ts16(f, at + 2) / 16384; t[2] = (float)lg__ts16(f, at + 4) / 16384; t[3] = (float)lg__ts16(f, at + 6) / 16384; at += 8; }
             mm[0] = m[0] * t[0] + m[2] * t[1]; mm[1] = m[1] * t[0] + m[3] * t[1];
             mm[2] = m[0] * t[2] + m[2] * t[3]; mm[3] = m[1] * t[2] + m[3] * t[3];
             mm[4] = m[0] * dx + m[2] * dy + m[4]; mm[5] = m[1] * dx + m[3] * dy + m[5];
-            lg__glyf_outline(f, child, p, mm, depth + 1);
+            lg__glyf_outline(f, child, p, mm, depth + 1, 0);
         } while ((flags & 0x20) && at < (unsigned int)f->size);
+        LOGUIA_FREE(move);
     }
 }
 
@@ -3045,7 +3264,7 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     const lg__tt *src = f;
     unsigned int cp = key & ((1u << LG__ZOOM_SHIFT) - 1), eighths = (key >> LG__ZOOM_SHIFT) & 127u;
-    float zoom = eighths ? (float)eighths / 8 : 1;
+    float zoom = eighths ? (float)eighths / 8 : 1, widen = 0, adv;
     int gid = 0, i, w = 0, h = 0, lo = 0, hi = f->count, guard = 0;
     if (key & LG__GLYPH_ID) {
         if (f->builtin) return 0;
@@ -3062,14 +3281,16 @@ static const lg_glyph *lg__tt_add(lg__tt *f, unsigned int key) {
     memset(&g, 0, sizeof g);
     p.k = f->pixels * f->font.scale * zoom / (float)src->units;
     if (src->cff) lg__cff_outline(src, gid, &p);
-    else { static const float id[6] = { 1, 0, 0, 1, 0, 0 }; lg__glyf_outline(src, gid, &p, id, 0); }
+    else { static const float id[6] = { 1, 0, 0, 1, 0, 0 }; lg__glyf_outline(src, gid, &p, id, 0, &widen); }
     for (i = 0; i < p.n; i++) {
         x0 = lg__min(x0, lg__min(p.seg[4 * i], p.seg[4 * i + 2])); x1 = lg__max(x1, lg__max(p.seg[4 * i], p.seg[4 * i + 2]));
         y0 = lg__min(y0, lg__min(p.seg[4 * i + 1], p.seg[4 * i + 3])); y1 = lg__max(y1, lg__max(p.seg[4 * i + 1], p.seg[4 * i + 3]));
     }
     g.cp = key;
-    g.adv = (unsigned short)lg__floor((float)lg__t16(src, src->hmtx + 4 * (unsigned int)(gid < src->hmetrics ? gid : src->hmetrics - 1)) * p.k + 0.5f);
-    if (p.n) {
+    adv = (float)lg__t16(src, src->hmtx + 4 * (unsigned int)(gid < src->hmetrics ? gid : src->hmetrics - 1)) + widen;
+    g.adv = (unsigned short)lg__floor(lg__clamp(adv * p.k, 0, 60000) + 0.5f);
+    /* a damaged font can put points anywhere: such a character is left blank */
+    if (p.n && x0 > -16000 && y0 > -16000 && x1 < 16000 && y1 < 16000) {
         x0 = lg__floor(x0); y0 = lg__floor(y0);
         w = (int)-lg__floor(-x1) - (int)x0; h = (int)-lg__floor(-y1) - (int)y0;
         if (w + 2 > f->font.width || h > 1000) w = h = 0;
@@ -3171,6 +3392,31 @@ LGDEF lg_font *lg_font_load(const void *data, int size, float pixels) {
     }
     if (!head || !hhea || !f->hmtx || !f->cmap || f->units <= 0 || f->hmetrics <= 0 ||
         (f->cff ? !f->charstrings.n : (!f->glyf || !f->loca))) { LOGUIA_FREE(f); return 0; }
+    {
+        unsigned int fvar, gvar, avar, flen = 0, glen = 0, alen = 0;
+        fvar = lg__tt_table(f, font, "fvar", &flen);
+        gvar = lg__tt_table(f, font, "gvar", &glen);
+        avar = lg__tt_table(f, font, "avar", &alen);
+        if (fvar && gvar && !f->cff) {          /* CFF2 fonts stay at their default */
+            lg__rd r = lg__rd_make(d + fvar, (int)flen);
+            int at, na, step, a;
+            r.at = 4;
+            at = (int)lg__rdn(&r, 2); r.at += 2;
+            na = (int)lg__rdn(&r, 2); step = (int)lg__rdn(&r, 2);
+            if (na > 0 && na <= LG__AXES && step >= 20 && at + na * step <= r.n) {
+                for (a = 0; a < na; a++) {
+                    r.at = at + a * step;
+                    for (i = 0; i < 4; i++) f->axes[a].tag[i] = (char)lg__rd8(&r);
+                    f->axes[a].min = (float)(int)lg__rdn(&r, 4) / 65536;
+                    f->axes[a].def = f->axes[a].now = (float)(int)lg__rdn(&r, 4) / 65536;
+                    f->axes[a].max = (float)(int)lg__rdn(&r, 4) / 65536;
+                }
+                f->naxes = na;
+                f->gvar = lg__rd_make(d + gvar, (int)glen);
+                if (avar) f->avar = lg__rd_make(d + avar, (int)alen);
+            }
+        }
+    }
     f->pixels = lg__clamp(pixels, 4, 256);
     f->font.source = f;
     lg__tt_reset(f, lg__c.pixel_scale > 0 ? lg__c.pixel_scale : 1);
@@ -3192,6 +3438,35 @@ LGDEF lg_font *lg_font_load_file(const char *path, float pixels) {
     return font;
 }
 #endif
+static int lg__font_axis_at(const lg__tt *f, const char *tag) {
+    int a;
+    if (!f || !tag || strlen(tag) != 4) return -1;
+    for (a = 0; a < f->naxes; a++) if (!memcmp(f->axes[a].tag, tag, 4)) return a;
+    return -1;
+}
+LGDEF int lg_font_axis(const lg_font *font, const char *tag, float *min, float *def, float *max) {
+    const lg__tt *f = font ? (const lg__tt *)font->source : 0;
+    int a = lg__font_axis_at(f, tag);
+    if (a < 0) return 0;
+    if (min) *min = f->axes[a].min;
+    if (def) *def = f->axes[a].def;
+    if (max) *max = f->axes[a].max;
+    return 1;
+}
+LGDEF int lg_font_set_axis(lg_font *font, const char *tag, float value) {
+    lg__tt *f = font ? (lg__tt *)font->source : 0;
+    int a = lg__font_axis_at(f, tag);
+    if (a < 0 || value != value) return 0;
+    value = lg__clamp(value, f->axes[a].min, f->axes[a].max);
+    if (value == f->axes[a].now) return 1;
+    f->axes[a].now = value;
+    lg__var_place(f);
+#ifdef LOGUIA_SHAPING
+    if (f->shaper) { hb_font_destroy(f->shaper); f->shaper = 0; }      /* made again at the new place */
+#endif
+    lg__tt_reset(f, f->scale);          /* the characters are drawn again */
+    return 1;
+}
 LGDEF void lg_font_fallback(lg_font *font, lg_font *other) {
     lg__tt *f = font ? (lg__tt *)font->source : 0;
     if (!f || (other && other->source == f)) return;
@@ -3576,9 +3851,16 @@ static int lg__round_path4(lg__rect r, const float *rads, float *p) {
     return n;
 }
 static int lg__round_path(lg__rect r, float rad, int corners, float *p) {
+    const lg_style *s = &lg__c.style;
     float rads[4];
     int k;
-    for (k = 0; k < 4; k++) rads[k] = (corners >> k & 1) ? rad : 0;
+    /* A style with unequal corners applies to widgets' own boxes and the rings round them (radius
+       `rounding` or more); smaller parts inside, such as a check box's mark, stay even. */
+    int own = s->corners_differ && rad >= s->rounding;
+    for (k = 0; k < 4; k++) {
+        float cr = own ? lg__max(0, s->corner[k] + rad - s->rounding) : rad;
+        rads[k] = (corners >> k & 1) ? lg__min(cr, lg__min(r.w, r.h) / 2) : 0;
+    }
     return lg__round_path4(r, rads, p);
 }
 /* for every point: the direction out of the shape, sized so that moving the point by it shifts both its edges by 1 */
@@ -3865,7 +4147,13 @@ static void lg__icon(unsigned int cp, float x, float y, float size, unsigned int
 }
 
 LGDEF void lg_draw_rect(float x, float y, float w, float h, unsigned int rgba) { lg__fill(lg__r(x, y, w, h), rgba); }
-LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) { lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15); }
+/* the program's own shapes keep the radius it gives, whatever the style says about corners */
+static int lg__even_corners(void) { int was = lg__c.style.corners_differ; lg__c.style.corners_differ = 0; return was; }
+LGDEF void lg_draw_rounded(float x, float y, float w, float h, float radius, unsigned int rgba) {
+    int was = lg__even_corners();
+    lg__fill_round(lg__r(x, y, w, h), rgba, radius, 15);
+    lg__c.style.corners_differ = was;
+}
 static int lg__corner_path(lg__rect r, float tl, float tr, float br, float bl, float *p) {
     float rads[4], most = lg__max(0, lg__min(r.w, r.h) / 2);
     int k;
@@ -3889,7 +4177,9 @@ LGDEF void lg_set_mouse_cursor(int shape) { lg__c.mouse_cursor = shape; }
 LGDEF int lg_mouse_cursor(void) { return lg__c.mouse_cursor; }
 LGDEF void lg_draw_outline(float x, float y, float w, float h, float t, unsigned int rgba) { lg__outline(lg__r(x, y, w, h), t, rgba); }
 LGDEF void lg_draw_rounded_outline(float x, float y, float w, float h, float radius, float t, unsigned int rgba) {
+    int was = lg__even_corners();
     lg__outline_round(lg__r(x, y, w, h), t, rgba, radius, 15);
+    lg__c.style.corners_differ = was;
 }
 LGDEF void lg_draw_triangle(float x0, float y0, float x1, float y1, float x2, float y2, unsigned int rgba) {
     float p[6];
@@ -3925,7 +4215,7 @@ LGDEF void lg_draw_rounded_gradient(float x, float y, float w, float h, float ra
     rad = lg__min(rad, lg__min(w, h) / 2);
     if (rad < 0.5f) { lg_draw_gradient(x, y, w, h, top, bottom); return; }
     if (lg__offscreen(r)) return;
-    n = lg__round_path(r, rad, 15, p);
+    { int was = lg__even_corners(); n = lg__round_path(r, rad, 15, p); lg__c.style.corners_differ = was; }
     for (i = 0; i < n; i++) cols[i] = lg_mix(top, bottom, h > 0 ? lg__clamp((p[2 * i + 1] - y) / h, 0, 1) : 0);
     lg__poly_fill_ex(p, n, cols, 0, aa, aa);
 }
@@ -3963,7 +4253,11 @@ LGDEF void lg_draw_shadow(float x, float y, float w, float h, float rad, float s
     if (size <= 0 || lg__offscreen(lg__r(x - size, y - size, w + 2 * size, h + 2 * size))) return;
     rad = lg__min(rad, lg__min(w, h) / 2);
     if (size > 48) { lg__glow(r, rad, size, rgba); return; }
-    lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
+    {
+        int was = lg__even_corners();
+        lg__poly_fill_ex(p, lg__round_path(r, rad, 15, p), 0, rgba, 0, size);
+        lg__c.style.corners_differ = was;
+    }
 }
 /* ---- the material: how raised parts and fields are drawn (see lg_material) */
 
@@ -7006,6 +7300,11 @@ static hb_font_t *lg__shape_font(lg__tt *font) {
         font->shaper = hb_font_create(face);
         hb_ot_font_set_funcs(font->shaper);
         hb_font_set_scale(font->shaper, font->units, font->units);
+        if (font->varied) {
+            int at[LG__AXES], a;
+            for (a = 0; a < font->naxes; a++) at[a] = (int)(font->axes[a].at * 16384);
+            hb_font_set_var_coords_normalized(font->shaper, at, (unsigned int)font->naxes);
+        }
         hb_face_destroy(face);
         hb_blob_destroy(blob);
     }
@@ -13260,6 +13559,17 @@ static int lg__css_value(lg__cp *c, lg__css *css, lg__css_rule *r, const char *n
         lg__css_space(c);
         if (*c->p != ';' && *c->p != '}' && !lg__css_length(c, v)) return 0;
     }
+    if (prop == LG__P_RADIUS) {             /* one to four values, from the top-left, as in CSS */
+        float given[4];
+        int n = 1, i;
+        given[0] = v[0];
+        for (; n < 4; n++) {
+            lg__css_space(c);
+            if (*c->p == ';' || *c->p == '}' || !*c->p) break;
+            if (!lg__css_length(c, &given[n])) return 0;
+        }
+        for (i = 0; i < 4; i++) v[i] = given[i < n ? i : i == 3 && n > 1 ? 1 : 0];
+    }
     return 1;
 }
 static int lg__css_keep_decl(lg__cp *c, lg__css *css, lg__css_rule *r, const char *name, const char *value) {
@@ -13631,7 +13941,7 @@ static void lg__css_default(const lg_style *s, int kind, int prop, int states, f
     else if (prop == LG__P_SCALE) v[0] = v[1] = 1;
     else if (prop == LG__P_ROTATE) v[0] = 0;
     else if (prop == LG__P_BORDER_WIDTH) v[0] = s->border;
-    else if (prop == LG__P_RADIUS) v[0] = s->rounding;
+    else if (prop == LG__P_RADIUS) { int i; for (i = 0; i < 4; i++) v[i] = s->corners_differ ? s->corner[i] : s->rounding; }
     else if (prop == LG__P_PADDING) { v[0] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_x;
                                       v[1] = kind == LG_NODE_WINDOW || kind == LG_NODE_PANEL ? s->window_padding : s->padding_y; }
     else if (prop == LG__P_GAP) v[0] = s->spacing_y;
@@ -13700,7 +14010,14 @@ static void lg__css_put(lg_style *s, int kind, int prop, const float *v) {
     case LG__P_SHADOW_COLOR: s->colors[LG_COL_SHADOW] = c; break;
     case LG__P_TITLE: s->colors[LG_COL_TITLE] = s->colors[LG_COL_TITLE_ACTIVE] = c; s->material.title_fade = 0; break;
     case LG__P_BORDER_WIDTH: s->border = n; break;
-    case LG__P_RADIUS: s->rounding = n; s->material.pill = 0; break;
+    case LG__P_RADIUS: {
+        int i;
+        for (i = 0; i < 4; i++) { s->corner[i] = lg__max(0, v[i]); n = lg__max(n, s->corner[i]); }
+        s->rounding = n;
+        s->corners_differ = s->corner[0] != n || s->corner[1] != n || s->corner[2] != n || s->corner[3] != n;
+        s->material.pill = 0;
+        break;
+    }
     case LG__P_PADDING:
         if (container) s->window_padding = n;
         else { s->padding_x = n; s->padding_y = lg__max(0, v[1]); }

@@ -4,6 +4,7 @@ static void lg__metrics(void) {
     lg_style *s = &lg__c.style;
     s->padding_x = 8; s->padding_y = 4; s->spacing_x = 8; s->spacing_y = 6;
     s->window_padding = 10; s->indent = 18; s->scrollbar_size = 10; s->border = 1; s->rounding = 4; s->shadow = 10;
+    s->corners_differ = 0;
     memset(&s->material, 0, sizeof s->material);        /* the plain look */
     if (s->font_scale <= 0) s->font_scale = 1;
 }

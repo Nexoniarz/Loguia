@@ -89,7 +89,7 @@ which beat a type; between equals the later rule wins.
 | `background`, `background-color` | colour | on `selectable` and `tree`, the highlight of a hovered or selected row |
 | `title-background` | colour | a window's title bar |
 | `border-color`, `border-width` | colour, length | |
-| `border-radius` | length | |
+| `border-radius` | one to four lengths | from the top-left, clockwise, as in CSS |
 | `padding` | one or two lengths | up-and-down, then left-and-right; windows and panels use one |
 | `width`, `height` | length | not on windows: use `rect` |
 | `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |

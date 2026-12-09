@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.20.2"
+#define LOGUIA_VERSION "0.21.0"
 
 /* ---------------------------------------------------------------- style */
 
@@ -70,6 +70,8 @@ typedef struct lg_style {
     float scrollbar_size;
     float border;                       /* outline thickness, 0 for none */
     float rounding;                     /* corner radius, 0 for square corners */
+    float corner[4];                    /* with corners_differ: top-left, top-right, bottom-right and */
+    int corners_differ;                 /* bottom-left; rounding is then the largest of them */
     float font_scale;                   /* 1 = the size the font was made for; a loaded font draws its
                                            characters again at the new size, so they stay sharp */
     float shadow;                       /* how far the shadow of popups and tooltips reaches, 0 for none */
@@ -147,6 +149,14 @@ LGDEF lg_font *lg_font_load(const void *data, int size, float pixels);
 LGDEF lg_font *lg_font_load_file(const char *path, float pixels);
 #endif
 LGDEF void lg_font_free(lg_font *font);
+/* Variable fonts (TrueType outlines): one file holds every weight, width and so on, along "axes"
+   named by four letters, such as "wght" and "wdth". This moves one; the value is kept between the
+   axis's ends. For two cuts at once (body text and a wide bold heading) load the file twice, set
+   the second, and give it to the first with lg_font_family. Set axes before that, and between
+   frames. Returns 0 when the font has no such axis. Line height does not change. */
+LGDEF int lg_font_set_axis(lg_font *font, const char *tag, float value);
+/* The ends and the usual value of an axis (any of them may be NULL). 0: no such axis. */
+LGDEF int lg_font_axis(const lg_font *font, const char *tag, float *min, float *def, float *max);
 /* Characters that font does not have are taken from other (also from lg_font_load), at font's
    size and on its line: a Chinese font with a Latin one behind it, for example. Several can be
    chained. other has to stay alive as long as font is used; NULL takes the fallback away. */

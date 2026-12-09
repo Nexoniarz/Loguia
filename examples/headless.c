@@ -2542,6 +2542,127 @@ static void accessibility(const char *dir) {
     frame();
 }
 
+/* 0.21: variable fonts and per-corner border-radius. The font, made for this test with fontTools,
+   has one axis, "wdth" from 100 to 200. A is a box 400 units wide with a point in the middle of its
+   top that gvar leaves out; B is A moved 100 right, as a composite; the space only gets wider. */
+static const unsigned char variable_font[544] = {
+    0,1,0,0,0,9,0,128,0,3,0,16,99,109,97,112,0,117,0,92,0,0,1,40,
+    0,0,0,60,102,118,97,114,121,6,117,134,0,0,1,156,0,0,0,36,103,108,121,102,
+    99,35,76,74,0,0,1,112,0,0,0,42,103,118,97,114,53,202,204,12,0,0,1,192,
+    0,0,0,96,104,101,97,100,97,210,67,156,0,0,0,156,0,0,0,54,104,104,101,97,
+    5,222,2,93,0,0,0,212,0,0,0,36,104,109,116,120,8,52,1,44,0,0,1,24,
+    0,0,0,16,108,111,99,97,0,21,0,13,0,0,1,100,0,0,0,10,109,97,120,112,
+    0,8,0,13,0,0,0,248,0,0,0,32,0,1,0,0,0,1,0,0,0,251,67,30,
+    95,15,60,245,0,3,3,232,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,100,0,0,2,88,2,188,0,0,0,3,0,2,0,0,0,0,0,0,0,1,0,0,
+    3,32,255,56,0,0,2,188,0,100,0,100,2,88,0,1,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,4,0,1,0,0,0,4,0,5,0,1,0,5,0,1,0,2,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,244,0,0,1,44,0,0,
+    2,88,0,100,2,188,0,200,0,0,0,2,0,0,0,3,0,0,0,20,0,3,0,1,
+    0,0,0,20,0,4,0,40,0,0,0,6,0,4,0,1,0,2,0,32,0,66,255,255,
+    0,0,0,32,0,65,255,255,255,225,255,193,0,1,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,13,0,21,0,0,0,1,0,100,0,0,1,244,2,188,0,4,0,0,51,17,
+    51,51,17,100,200,200,2,188,253,68,255,255,0,200,0,0,2,88,2,188,0,6,0,2,
+    100,0,0,0,0,1,0,0,0,16,0,2,0,1,0,20,0,0,0,8,119,100,116,104,
+    0,100,0,0,0,100,0,0,0,200,0,0,0,0,1,0,0,1,0,0,0,1,0,1,
+    0,0,0,30,0,4,0,0,0,0,0,32,0,0,0,0,0,8,0,23,0,32,64,0,
+    128,1,0,8,0,6,0,0,0,128,64,0,200,129,131,0,128,1,0,8,0,12,0,0,
+    8,7,0,1,2,1,1,1,1,1,129,65,1,44,1,44,128,64,1,44,129,135,128,1,
+    0,8,0,8,0,0,0,1,50,0,64,1,44,129,132,0,
+};
+static const lg_glyph *shown_glyph(unsigned int cp) {
+    const lg_font *f = lg_get_font();
+    int i;
+    for (i = 0; i < f->glyph_count; i++) if (f->glyphs[i].cp == cp) return &f->glyphs[i];
+    return 0;
+}
+static void variable_fonts(void) {
+    lg_font builtin = *lg_get_font(), *f = lg_font_load(variable_font, (int)sizeof variable_font, 100);
+    float min = 0, def = 0, max = 0;
+    const lg_glyph *g;
+    int n;
+    CHECK(f);
+    if (!f) return;
+    CHECK(lg_font_axis(f, "wdth", &min, &def, &max) && min == 100 && def == 100 && max == 200);
+    CHECK(!lg_font_axis(f, "wght", 0, 0, 0) && !lg_font_set_axis(f, "wght", 400) && !lg_font_set_axis(f, "wd", 1));
+    lg_set_font(f);
+    CHECK(lg_text_width("A") == 60 && lg_text_width(" ") == 30 && lg_text_width("B") == 70);
+    g = shown_glyph('A');
+    CHECK(g && g->w == 40 && g->h == 70 && g->xo == 10);
+    CHECK(lg_font_set_axis(f, "wdth", 200));
+    lg_set_font(f);
+    CHECK(lg_text_width("A") == 90 && lg_text_width(" ") == 50 && lg_text_width("B") == 100);
+    g = shown_glyph('A');
+    CHECK(g && g->w == 70 && g->h == 70 && g->xo == 10);
+    lg_text_width("B");
+    g = shown_glyph('B');
+    CHECK(g && g->w == 70 && g->xo == 25);              /* moved by 100 units, and 50 more at 200 */
+    CHECK(lg_font_set_axis(f, "wdth", 150));
+    lg_set_font(f);
+    CHECK(lg_text_width("A") == 75);
+    CHECK(lg_font_set_axis(f, "wdth", 9999));           /* kept to the axis */
+    lg_set_font(f);
+    CHECK(lg_text_width("A") == 90);
+    lg_set_font(&builtin);
+    lg_font_free(f);
+    /* damaged copies: whatever comes of them, no reading outside the data */
+    for (n = 0; n < 4000; n++) {
+        static unsigned int seed = 7;
+        unsigned char *copy = (unsigned char *)malloc(sizeof variable_font);
+        int i;
+        memcpy(copy, variable_font, sizeof variable_font);
+        for (i = 0; i < 1 + n % 5; i++) {
+            seed = seed * 1103515245u + 12345u;
+            copy[(seed >> 8) % sizeof variable_font] = (unsigned char)(seed >> 3);
+        }
+        f = lg_font_load(copy, (int)sizeof variable_font, 20);
+        if (f) {
+            lg_font_set_axis(f, "wdth", 170);
+            lg_set_font(f);
+            lg_text_width("AB ");
+            lg_set_font(&builtin);
+            lg_font_free(f);
+        }
+        free(copy);
+    }
+    frame();
+}
+
+static void corners(void) {
+    char error[128];
+    lg_retained *tree = lg_ui_load("{\"version\":1,\"root\":[{\"type\":\"window\",\"rect\":[0,0,300,200],"
+                                   "\"children\":[{\"type\":\"button\",\"label\":\"x\"}]}]}", error, sizeof error);
+    static const char *const good[] = {"button { border-radius: 8px 2px; }", "button { border-radius: 8px 2px 4px; }",
+        "button { border-radius: 12px 4px 12px 12px; transition: border-radius 100ms; }",
+        ":root { --r: 3px } button { border-radius: var(--r) 9px var(--r) var(--r); }"};
+    static const char *const bad[] = {"button { border-radius: 1px 2px 3px 4px 5px; }", "button { border-radius: -1px 2px; }"};
+    static unsigned char px[W * H * 4];
+    int i;
+    CHECK(tree);
+    if (!tree) return;
+    for (i = 0; i < 4; i++) CHECK(lg_ui_style(tree, good[i], error, sizeof error));
+    for (i = 0; i < 2; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    /* drawn: a widget's box takes the style's corners, the program's own shapes do not */
+    {
+        lg_style *s = lg_get_style();
+        s->rounding = 12; s->corners_differ = 1;
+        s->corner[0] = 0; s->corner[1] = s->corner[2] = s->corner[3] = 12;
+        memset(px, 0, sizeof px);
+        lg_begin_frame(W, H, 1.0f / 60);
+        lg__fill_round(lg__r(100, 100, 60, 40), 0xFF0000FF, 12, 15);
+        lg_draw_rounded(200, 100, 60, 40, 12, 0xFF0000FF);
+        lg_end_frame();
+        lg_soft_render(px, W, H);
+        CHECK(px[(101 * W + 101) * 4] == 255);          /* top-left: square */
+        CHECK(px[(101 * W + 158) * 4] == 0);            /* top-right: round */
+        CHECK(px[(101 * W + 201) * 4] == 0);            /* the program's: round all round */
+        lg_style_dark();
+        CHECK(!lg_get_style()->corners_differ);
+    }
+    lg_retained_destroy(tree);
+    frame();
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     lg_init();
@@ -2699,6 +2820,8 @@ int main(int argc, char **argv) {
     retained();
     ui_files();
     css_files();
+    variable_fonts();
+    corners();
     rows();
     keyframes();
     effects();
