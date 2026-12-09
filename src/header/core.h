@@ -8,7 +8,7 @@
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.22.0"
+#define LOGUIA_VERSION "0.22.1"
 
 /* ---------------------------------------------------------------- style */
 

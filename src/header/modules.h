@@ -98,7 +98,8 @@ LGDEF void lg_window_borderless(int borderless);
    Call before lg_window_open, which gives the size. x, y: where the window goes, in screen pixels from
    the top left. reserve: how many pixels from that edge other windows must leave free (0: none, the
    panel floats over them). The panel has no frame, is on every desktop and stays out of task lists.
-   X11 only: on other systems the window opens as usual. */
+   Called again once the window is open, it moves the panel to another edge or strip (a dock that
+   changes sides), keeping its size. X11 only: on other systems the window opens as usual. */
 enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 /* Move and resize the window after it is open (x, y, w, h in logical pixels; for a panel the strip it

@@ -155,6 +155,7 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+    if (lg__w.open && edge && lg__w.scale > 0) lg__window_place(x, y, (int)((float)lg__w.w / lg__w.scale), (int)((float)lg__w.h / lg__w.scale));
 }
 LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
 LGDEF int lg_window_screen_size(int *w, int *h) {

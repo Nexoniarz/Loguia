@@ -127,7 +127,7 @@ extern "C" {
 #endif
 #endif
 
-#define LOGUIA_VERSION "0.22.0"
+#define LOGUIA_VERSION "0.22.1"
 
 /* ---------------------------------------------------------------- style */
 
@@ -953,7 +953,8 @@ LGDEF void lg_window_borderless(int borderless);
    Call before lg_window_open, which gives the size. x, y: where the window goes, in screen pixels from
    the top left. reserve: how many pixels from that edge other windows must leave free (0: none, the
    panel floats over them). The panel has no frame, is on every desktop and stays out of task lists.
-   X11 only: on other systems the window opens as usual. */
+   Called again once the window is open, it moves the panel to another edge or strip (a dock that
+   changes sides), keeping its size. X11 only: on other systems the window opens as usual. */
 enum { LG_PANEL_NONE = 0, LG_PANEL_LEFT, LG_PANEL_RIGHT, LG_PANEL_TOP, LG_PANEL_BOTTOM };
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve);
 /* Move and resize the window after it is open (x, y, w, h in logical pixels; for a panel the strip it
@@ -14822,6 +14823,7 @@ LGDEF const void *lg_window_clipboard_picture(int *size) {
 LGDEF void lg_window_borderless(int borderless) { lg__borderless_wanted = borderless != 0; }
 LGDEF void lg_window_panel(int edge, int x, int y, int reserve) {
     lg__panel_edge = edge; lg__panel_x = x; lg__panel_y = y; lg__panel_reserve = reserve;
+    if (lg__w.open && edge && lg__w.scale > 0) lg__window_place(x, y, (int)((float)lg__w.w / lg__w.scale), (int)((float)lg__w.h / lg__w.scale));
 }
 LGDEF void lg_window_set_rect(int x, int y, int w, int h) { if (lg__w.open && w > 0 && h > 0) lg__window_place(x, y, w, h); }
 LGDEF int lg_window_screen_size(int *w, int *h) {
