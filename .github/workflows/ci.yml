@@ -13,7 +13,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0 libvulkan-dev mesa-vulkan-drivers
       - name: LibVeyra, the CSS engine
         run: |
-          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
+          git clone --depth 1 --branch v26.12.02.01 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
           cmake -S "$RUNNER_TEMP/LibVeyra" -B "$RUNNER_TEMP/LibVeyra/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DVEYRA_BUILD_TESTS=OFF
           cmake --build "$RUNNER_TEMP/LibVeyra/build" -j4
           sudo cmake --install "$RUNNER_TEMP/LibVeyra/build" && sudo ldconfig
@@ -50,7 +50,7 @@ jobs:
       - name: LibVeyra, the CSS engine
         shell: pwsh
         run: |
-          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$env:RUNNER_TEMP\LibVeyra"
+          git clone --depth 1 --branch v26.12.02.01 https://github.com/Nexoniarz/LibVeyra.git "$env:RUNNER_TEMP\LibVeyra"
           cmake -S "$env:RUNNER_TEMP\LibVeyra" -B "$env:RUNNER_TEMP\LibVeyra\build" -DVEYRA_BUILD_TESTS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_INSTALL_PREFIX=C:/veyra
           cmake --build "$env:RUNNER_TEMP\LibVeyra\build" --config Release
           cmake --install "$env:RUNNER_TEMP\LibVeyra\build" --config Release
@@ -69,9 +69,10 @@ jobs:
       - uses: actions/checkout@v5
       - name: LibVeyra, the CSS engine
         run: |
-          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
+          git clone --depth 1 --branch v26.12.02.01 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
           cmake -S "$RUNNER_TEMP/LibVeyra" -B "$RUNNER_TEMP/LibVeyra/build" -DCMAKE_BUILD_TYPE=Release -DVEYRA_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$HOME/veyra"
-          cmake --build "$RUNNER_TEMP/LibVeyra/build" -j4 && cmake --install "$RUNNER_TEMP/LibVeyra/build"
+          cmake --build "$RUNNER_TEMP/LibVeyra/build" -j4
+          cmake --install "$RUNNER_TEMP/LibVeyra/build"
           echo "V=-I$HOME/veyra/include/veyra/include -L$HOME/veyra/lib -lveyra_css -lc++" >> "$GITHUB_ENV"
       - name: build with clang
         run: cd examples && cc -std=c99 -Wall -Wextra -O2 -DLOGUIA_RETAINED demo_window.c -o demo $V -framework Cocoa
