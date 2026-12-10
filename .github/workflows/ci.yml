@@ -11,56 +11,76 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror tools/join.c -o join && ./join --check
       - name: libraries
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev libglfw3-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core libegl-dev libegl-mesa0 libvulkan-dev mesa-vulkan-drivers
+      - name: LibVeyra, the CSS engine
+        run: |
+          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
+          cmake -S "$RUNNER_TEMP/LibVeyra" -B "$RUNNER_TEMP/LibVeyra/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DVEYRA_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/LibVeyra/build" -j4
+          sudo cmake --install "$RUNNER_TEMP/LibVeyra/build" && sudo ldconfig
+          echo "V=$(pkg-config --cflags --libs libveyra)" >> "$GITHUB_ENV"
       - name: tests (with address and undefined-behaviour checks)
         run: |
           cd examples
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined headless.c -o headless
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined headless.c -o headless $V
           mkdir -p out && ./headless out
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined files_test.c -o files_test && ./files_test
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -fsanitize=address,undefined files_test.c -o files_test $V && ./files_test
       - name: bidirectional text and GPU drawing
         run: |
           cd examples
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $(pkg-config --libs harfbuzz fribidi)
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 -DLOGUIA_TEST_SHAPING $(pkg-config --cflags harfbuzz fribidi) headless.c -o headless_shaping $V $(pkg-config --libs harfbuzz fribidi)
           ./headless_shaping out /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 gl3_test.c -o gl3_test -lEGL
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 gl3_test.c -o gl3_test $V -lEGL
           EGL_PLATFORM=surfaceless ./gl3_test
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 vulkan_test.c -o vulkan_test -lvulkan
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O1 vulkan_test.c -o vulkan_test $V -lvulkan
           ./vulkan_test
       - name: windows build (X11, Wayland, C++, GLFW)
         run: |
           cd examples
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_window.c -o demo -lX11
-          cc -std=c99 -Wall -Wextra -Werror -O2 -DLOGUIA_WAYLAND demo_window.c -o demo_wl -lwayland-client -lxkbcommon -lX11
-          c++ -x c++ -Wall -Wextra -O1 -DLOGUIA_RETAINED demo_window.c -o demo_cpp -lX11
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_css.c -o demo_css -lX11
-          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 -DLOGUIA_GL3 demo_window.c -o demo_gl -lX11 -ldl
-          cc -std=c99 -Wall -Wextra -O1 demo_glfw.c -o demo_glfw -lglfw -lGL
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_window.c -o demo $V -lX11
+          cc -std=c99 -Wall -Wextra -Werror -O2 -DLOGUIA_WAYLAND demo_window.c -o demo_wl $V -lwayland-client -lxkbcommon -lX11
+          c++ -x c++ -Wall -Wextra -O1 -DLOGUIA_RETAINED demo_window.c -o demo_cpp $V -lX11
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 demo_css.c -o demo_css $V -lX11
+          cc -std=c99 -Wall -Wextra -pedantic -Werror -O2 -DLOGUIA_GL3 demo_window.c -o demo_gl $V -lX11 -ldl
+          cc -std=c99 -Wall -Wextra -O1 demo_glfw.c -o demo_glfw $V -lglfw -lGL
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: ilammy/msvc-dev-cmd@v1
+      - name: LibVeyra, the CSS engine
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$env:RUNNER_TEMP\LibVeyra"
+          cmake -S "$env:RUNNER_TEMP\LibVeyra" -B "$env:RUNNER_TEMP\LibVeyra\build" -DVEYRA_BUILD_TESTS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_INSTALL_PREFIX=C:/veyra
+          cmake --build "$env:RUNNER_TEMP\LibVeyra\build" --config Release
+          cmake --install "$env:RUNNER_TEMP\LibVeyra\build" --config Release
       - name: build with MSVC
-        run: cd examples && cl /nologo /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe user32.lib gdi32.lib imm32.lib && cl /nologo /W3 /O2 /DLOGUIA_GL3 demo_window.c /Fe:demo_gl.exe user32.lib gdi32.lib imm32.lib
-      - run: cd examples && cl /nologo /W3 /O2 files_test.c /Fe:files_test.exe && .\files_test.exe
+        run: cd examples && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 /DLOGUIA_RETAINED demo_window.c /Fe:demo.exe C:/veyra/lib/veyra_css.lib user32.lib gdi32.lib imm32.lib && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 /DLOGUIA_GL3 demo_window.c /Fe:demo_gl.exe C:/veyra/lib/veyra_css.lib user32.lib gdi32.lib imm32.lib
+      - run: cd examples && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 files_test.c /Fe:files_test.exe C:/veyra/lib/veyra_css.lib && .\files_test.exe
       - name: Windows accessibility tests
-        run: cd examples && cl /nologo /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
+        run: cd examples && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 win32_access_test.c /Fe:win32_access_test.exe C:/veyra/lib/veyra_css.lib user32.lib gdi32.lib ole32.lib && .\win32_access_test.exe
       - name: Direct3D 11 pixel checks with WARP
-        run: cd examples && cl /nologo /W3 /O2 d3d11_test.c /Fe:d3d11_test.exe d3d11.lib && .\d3d11_test.exe
+        run: cd examples && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 d3d11_test.c /Fe:d3d11_test.exe C:/veyra/lib/veyra_css.lib d3d11.lib && .\d3d11_test.exe
       - name: Direct3D 12 pixel checks with WARP
-        run: cd examples && cl /nologo /W3 /O2 d3d12_test.c /Fe:d3d12_test.exe d3d12.lib dxgi.lib && .\d3d12_test.exe
+        run: cd examples && cl /nologo /IC:/veyra/include/veyra/include /W3 /O2 d3d12_test.c /Fe:d3d12_test.exe C:/veyra/lib/veyra_css.lib d3d12.lib dxgi.lib && .\d3d12_test.exe
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+      - name: LibVeyra, the CSS engine
+        run: |
+          git clone --depth 1 --branch v26.12.02 https://github.com/Nexoniarz/LibVeyra.git "$RUNNER_TEMP/LibVeyra"
+          cmake -S "$RUNNER_TEMP/LibVeyra" -B "$RUNNER_TEMP/LibVeyra/build" -DCMAKE_BUILD_TYPE=Release -DVEYRA_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$HOME/veyra"
+          cmake --build "$RUNNER_TEMP/LibVeyra/build" -j4 && cmake --install "$RUNNER_TEMP/LibVeyra/build"
+          echo "V=-I$HOME/veyra/include/veyra/include -L$HOME/veyra/lib -lveyra_css -lc++" >> "$GITHUB_ENV"
       - name: build with clang
-        run: cd examples && cc -std=c99 -Wall -Wextra -O2 -DLOGUIA_RETAINED demo_window.c -o demo -framework Cocoa
-      - run: cd examples && cc -std=c99 -Wall -Wextra -O1 files_test.c -o files_test && ./files_test
+        run: cd examples && cc -std=c99 -Wall -Wextra -O2 -DLOGUIA_RETAINED demo_window.c -o demo $V -framework Cocoa
+      - run: cd examples && cc -std=c99 -Wall -Wextra -O1 files_test.c -o files_test $V && ./files_test
       - name: Cocoa drag and accessibility tests
-        run: cd examples && cc -std=c99 -Wall -Wextra -O1 cocoa_test.c -o cocoa_test -framework Cocoa && ./cocoa_test
+        run: cd examples && cc -std=c99 -Wall -Wextra -O1 cocoa_test.c -o cocoa_test $V -framework Cocoa && ./cocoa_test
       - name: Metal build and pixel checks
         run: |
           cd examples
-          cc -std=c99 -Wall -Wextra -Werror -DLOGUIA_IMPLEMENTATION -DLOGUIA_METAL -x c -c ../loguia.h -o metal_impl.o
-          cc -Wall -Wextra -Werror -fobjc-arc metal_test.m metal_impl.o -framework Foundation -framework Metal -o metal_test
+          cc -std=c99 -Wall -Wextra -Werror -DLOGUIA_IMPLEMENTATION -DLOGUIA_METAL -I$HOME/veyra/include/veyra/include -x c -c ../loguia.h -o metal_impl.o
+          cc -Wall -Wextra -Werror -fobjc-arc metal_test.m metal_impl.o -framework Foundation -framework Metal -o metal_test $V
           ./metal_test

@@ -1,9 +1,9 @@
-window { background: #14121f; title-background: #1f1b33; border-color: #34305a; border-radius: 14px; padding: 18px; gap: 10px; color: #e9e7f5; accent-color: #8b7cff; box-shadow: 24px #00000088 }
+window { background: #14121f; --title-background: #1f1b33; border-color: #34305a; border-radius: 14px; padding: 18px; gap: 10px; color: #e9e7f5; accent-color: #8b7cff; box-shadow: 0 0 24px #00000088 }
 label.heading { font-size: 20px; font-weight: bold }
 label.muted { color: #8f8aad }
-button { background: #28243f; border-radius: 9px; padding: 8px 16px; transition: background 160ms ease-out, border-radius 400ms spring, translate 160ms ease-out }
+button { background: #28243f; border-radius: 9px; padding: 8px 16px; transition: background 160ms ease-out, border-radius 400ms linear(0, 0.62 18%, 1.08 34%, 1.12 42%, 0.98 62%, 1.01 80%, 1), translate 160ms ease-out }
 button:hover { background: #363155; translate: 0 -2px }
-button.primary { background: #6c5ce7; box-shadow: 12px #6c5ce799 }
+button.primary { background: #6c5ce7; box-shadow: 0 0 12px #6c5ce799 }
 button.primary:hover { background: #8476ff }
 input, slider, progress, checkbox, toggle { background: #221f36; border-radius: 8px }
 tab { border-radius: 8px }

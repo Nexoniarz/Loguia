@@ -1,8 +1,8 @@
-window { background: #05080a; title-background: #0a1114; border-color: #19e3b1; border-width: 1px; border-radius: 0px; padding: 18px; gap: 10px; color: #c9fff0; accent-color: #19e3b1; box-shadow: 22px #19e3b155 }
+window { background: #05080a; --title-background: #0a1114; border-color: #19e3b1; border-style: solid; border-width: 1px; border-radius: 0px; padding: 18px; gap: 10px; color: #c9fff0; accent-color: #19e3b1; box-shadow: 0 0 22px #19e3b155 }
 label.heading { font-size: 20px; font-weight: bold; color: #19e3b1 }
 label.muted { color: #5a8f84 }
-button { background: #0b1518; border-color: #1b4b44; border-width: 1px; border-radius: 0px; padding: 8px 16px; transition: background 120ms linear, border-color 120ms linear, box-shadow 200ms ease-out }
-button:hover { border-color: #19e3b1; box-shadow: 14px #19e3b166 }
+button { background: #0b1518; border-color: #1b4b44; border-style: solid; border-width: 1px; border-radius: 0px; padding: 8px 16px; transition: background 120ms linear, border-color 120ms linear, box-shadow 200ms ease-out }
+button:hover { border-color: #19e3b1; box-shadow: 0 0 14px #19e3b166 }
 button.primary { background: #19e3b1; border-color: #19e3b1; color: #04120e; font-weight: bold }
 input, slider, progress, checkbox, toggle { background: #0b1518; border-color: #1b4b44; border-radius: 0px }
 tab { border-radius: 0px }

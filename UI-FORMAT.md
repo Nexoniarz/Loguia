@@ -66,59 +66,68 @@ Optional: `id`, `class` (one or more names, spaces between), `label`, `text`, `v
 
 A `row` puts its children side by side. Children with a `width` (in `.ui` or CSS) keep it; the
 others share what is left equally. A `column` stacks its children as one block. Buttons fill
-their share of a row, or the width of a column. Nothing is clipped, so something wider than its share overlaps its neighbour. For
-CSS, rows and columns take `width`, `gap`, `color` and `accent-color`; they have no background.
+their share of a row, or the width of a column. Nothing is clipped, so something wider than its share overlaps its neighbour. In
+CSS, rows and columns are elements like any widget (a background, border, corners or padding draw a box
+around their children).
 
-## CSS: a small, fixed subset
+## CSS: real CSS, through LibVeyra
 
-It looks like CSS but is not a browser. Anything unsupported is an error with its line number.
+Style sheets are read by [LibVeyra](https://github.com/Nexoniarz/LibVeyra), a complete CSS engine Loguia links
+as a library. They are real CSS: anything a browser's cascade understands works here, and anything a browser
+would drop (an unknown property, a value of the wrong type, a selector it cannot read) is dropped the same
+way, without an error.
 
-**Selectors:** a type, `*`, `.class`, `#id` and the states `:hover`, `:active`, `:focus`,
-`:checked` (or `:selected`), `:disabled` and `:focus-visible` (focus that should be shown: from
-the keyboard, or a text field being typed in), combined (`button.primary.wide:hover`) or listed (`input, slider`). Up to four parts
-can be joined: `panel button` (anywhere inside), `row > button` (directly inside),
-`label + input` (right after) and `label ~ button` (somewhere after, beside it). Windows, panels,
-rows and columns have `:hover`, so `panel:hover button` works. `#id` beats `.class` and states,
-which beat a type; between equals the later rule wins.
+**Elements.** Every styled widget is an element named by its type (`window`, `panel`, `button`, `label`,
+`input`, `row`, `column`... and the immediate-mode types below), with its `id` and `class`. Windows are the
+top elements, under a root you can style with `:root` (or `loguia`). Widgets have the states `:hover`,
+`:active`, `:focus`, `:focus-visible`, `:focus-within`, `:checked`, `:disabled` and `:enabled`.
 
-| Property | Value | Notes |
-| --- | --- | --- |
-| `color` | colour | text; inherited by children |
-| `accent-color` | colour | check marks, slider handles, focus; inherited |
-| `gap` | length | space between widgets; inherited |
-| `background`, `background-color` | colour | on `selectable` and `tree`, the highlight of a hovered or selected row |
-| `title-background` | colour | a window's title bar |
-| `border-color`, `border-width` | colour, length | |
-| `border-radius` | one to four lengths | from the top-left, clockwise, as in CSS |
-| `padding` | one or two lengths | up-and-down, then left-and-right; windows and panels use one |
-| `width`, `height` | length | not on windows: use `rect` |
-| `box-shadow` | `none`, or a size and optional colour | the shadow under raised parts such as buttons; no offsets |
-| `font-size` | `px`, `em` or `%` | `em` and `%` are relative to the parent's text; inherited |
-| `font-weight` | `normal`, `bold`, `100` to `900` | 600 and up is bold; inherited |
-| `font-style` | `normal`, `italic` | inherited |
-| `font-family` | one name | a face added with `lg_font_family`; inherited |
-| `justify-content` | `start`, `center`, `end`, `space-between` | rows whose children all have a `width` |
-| `align-items` | `start`, `center`, `end` | down a row; across a column for children with a `width` |
-| `flex-wrap` | `nowrap`, `wrap` | rows; a child without a `width` needs at least 80px of a line |
-| `opacity`, `translate`, `scale`, `rotate` | see below | |
-| `transition`, `animation` | see below | |
+**Selectors and cascade.** Selectors 4 (`:is()`, `:where()`, `:not()`, `:nth-child()`, `+`, `~`, `>`...),
+nesting, `@layer`, `@scope`, `@media`, `@supports`, custom properties,
+`@property`, `@function`, `calc()` and the other math functions, every CSS colour (`oklch()`, `color-mix()`,
+relative colours, `light-dark()`), `!important` and the usual specificity and source order. A widget is styled as it is drawn,
+before what comes after it, so selectors that look at its children or at later siblings (`:has()`,
+`:last-child`, `:nth-last-child()`, `:empty`) do not match.
 
-Rows and columns show nothing of their own unless a rule gives them a `background`, a
-`border-width` with `border-color`, `border-radius` or `padding`.
+**What Loguia draws from the computed style.** Properties no rule declares (on the widget, or on an
+ancestor for inherited ones) keep the theme's look:
 
-Colours: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `white`, `black`,
-`transparent`, and `color-mix(in srgb, a 20%, b)` for a colour made of two (state layers, tints). Lengths are in `px`.
+| Property | What it styles |
+| --- | --- |
+| `color` | text (inherited) |
+| `accent-color` | check marks, slider handles, focus (inherited) |
+| `background-color` | the widget's face; on `selectable` and `tree`, the highlight of a hovered or selected row |
+| `--title-background` | a window's title bar (a registered `<color>` custom property) |
+| `border-color`, `border-width` (with a `border-style`) | the edge; a border needs a style, as in any CSS |
+| `border-radius` | the four corners |
+| `padding` | left and top for widgets; windows and panels use the left one all round |
+| `row-gap`, `column-gap` (`gap`) | space between widgets inside (inherited by their children) |
+| `width`, `height`, `min-width`, `min-height` | sizes; not on windows: use `rect` |
+| `margin`, `margin-*` | room around widgets, panels, rows and columns (margins add up) |
+| `box-shadow` | the first shadow's colour and blur (or offset down): how high the widget is lifted |
+| `outline` (`outline-width`, `-style`, `-color`, `-offset`) | drawn around, taking no room |
+| `font-size` | in pixels; `medium` (`1em` at the root) is the theme font's size (inherited) |
+| `font-weight`, `font-style`, `font-family` | bold from 600, italic or oblique, a face added with `lg_font_family` (inherited) |
+| `justify-content` | rows: `start`, `center`, `end`, `space-between` (and `flex-start`, `left`...) |
+| `align-items` | `start`, `center`, `end` |
+| `flex-wrap` | rows: `nowrap`, `wrap` |
+| `opacity`, `translate`, `scale`, `rotate` | see below |
+| `transition`, `animation` | see below |
+
+Rows and columns show nothing of their own unless a rule gives them a background, a border, corners or
+padding.
 
 ## Animation
 
 ```css
-button { transition: background 150ms ease-out, width 400ms spring; }
-panel  { transition: all 0.6s linear(0, 1.2 40%, 0.9 70%, 1); }
+button { transition: background-color 150ms ease-out, width 400ms linear(0, 1.12 40%, 0.98 70%, 1); }
+@media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
 ```
 
-Easings: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out` (the default), `spring` and
-`linear(...)`. The last is a list of points that describes any curve you like, for any property:
-bounces, overshoots, steps, holds or your own easing. Reduced motion turns transitions off.
+Transitions and `@keyframes` animations are CSS's own: every easing (`cubic-bezier()`, `steps()`, `linear()`
+with stops for springs and bounces), delays, iteration counts, directions, fill modes, `animation-composition`,
+`@starting-style`, discrete transitions. Their time is Loguia's frame clock. Reduced motion is the
+`prefers-reduced-motion` media feature (`lg_set_reduced_motion`), so a sheet decides what it turns off.
 
 ### Fading, moving, scaling and turning
 
@@ -147,16 +156,12 @@ button:hover      { translate: 0 -2px; }
 ### Keyframes
 
 ```css
-@keyframes pulse { from { box-shadow: 4px #7c5cff88 } to { box-shadow: 16px #7c5cffcc } }
+@keyframes pulse { from { box-shadow: 0 0 4px #7c5cff88 } to { box-shadow: 0 0 16px #7c5cffcc } }
 button.primary   { animation: pulse 900ms ease-in-out infinite alternate; }
 ```
 
-`animation: name time [easing] [delay] [plays | infinite] [alternate] [backwards | forwards | both]`,
-or `none`. Up to four, separated by commas; where two set the same property, the later one wins. `backwards` shows the first step during the delay; `forwards` keeps the last one. Steps
-are `from`, `to` or percentages, and take the properties above. The easing applies between each
-pair of steps. A missing first or last step uses the widget's own value. It starts when the
-widget first gets the animation, and again each time the widget reappears or the animation is
-reapplied, for example by `:hover`. Without `forwards`, the widget's own style returns when it has played.
+An animation starts when the widget first gets it, and again each time the widget reappears (it was hidden or
+closed for a frame) or the animation is reapplied, for example by `:hover`.
 
 ## Fonts
 
@@ -196,47 +201,19 @@ your colour. `#name` is the label, or what follows `##` in it. There are no `row
 rules: immediate mode lays out in code.
 To reload, load a new sheet, set it, and free the old one.
 
-## Variables and `calc()`
+## Variables, `calc()` and media queries
 
 ```css
 :root { --accent: #7c5cff; --gap: 8px; }
 .danger { --accent: #c33; }            /* for this widget and everything inside it */
 button { background: var(--accent); margin: var(--gap) 0; width: calc(var(--gap) * 20); }
-input { border-color: var(--edge, #444); }      /* the second part is used when --edge is not set */
-```
-
-Variables are looked up on the widget, then on what it is inside, then in `:root`. A value whose
-variable is missing and has no fallback, or that makes no sense once filled in, is ignored; this
-shows up when drawing. A `var()` without a fallback that names a variable set nowhere in the
-sheet, such as a misspelt one, is an error when the sheet is loaded. `var()` works for colours, sizes and the
-other single values, not in `transition`, `animation` or the font properties other than
-`font-size`. `calc()` takes `+ - * /` and brackets; `+` and `-` need spaces around them and one
-unit on both sides (`px` with `px`, not `px` with `%` or `em`).
-
-## Media queries
-
-```css
 @media (max-width: 600px) { .side { width: 120px; } }
 @media (prefers-color-scheme: light) { :root { --accent: #5a3fd6; } }
 ```
 
-The features are `min-width`, `max-width`, `min-height`, `max-height` (the size given to
-`lg_begin_frame`), `prefers-color-scheme` (what you told `lg_set_prefers_dark`) and
-`prefers-reduced-motion` (`reduce`, `no-preference`). Join them with `and`, or `,` for "or".
-
-## Margin, least size and outline
-
-| Property | Value | Notes |
-| --- | --- | --- |
-| `margin` | one to four lengths | top, right, bottom, left; margins add up, they do not collapse |
-| `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | length | |
-| `min-width`, `min-height` | length | |
-| `outline` | `none`, or a width, optionally `solid` and a colour | takes no room |
-| `outline-width`, `outline-color`, `outline-offset` | | |
-
-These apply to widgets, panels, rows and columns, not to windows, menu bars, tables, tab bars or
-popups, toolbars or splitters. Checkboxes, radio buttons, toggles, selectables and text are as
-wide as their words: `width` can only widen them.
+Custom properties, `var()` with fallbacks and every math function work as in CSS. Media queries see the size
+given to `lg_begin_frame`, `prefers-color-scheme` (what you told `lg_set_prefers_dark`) and
+`prefers-reduced-motion`, besides everything else Media Queries 5 asks.
 
 ## Disabled widgets
 
@@ -244,7 +221,15 @@ In a `.ui` file give a node `"disabled": true`, or call `lg_node_set_disabled`. 
 put widgets between `lg_begin_disabled(1)` and `lg_end_disabled()`. Disabled widgets are drawn at
 half strength and take no input; `:disabled` rules style them further.
 
-## Not there yet
+## Building
 
-- `:nth-child`, `:not` and other pseudo-classes.
-- Single sides of `padding` and borders, percentages for sizes, gradients and images.
+The CSS engine is LibVeyra, linked as a library (C++20 inside, a C API to Loguia). Install it once
+(`cmake --install` from its repository, see its README) and link it with every program that includes
+`loguia.h`:
+
+```sh
+cc -std=c99 app.c $(pkg-config --cflags --libs libveyra) -lX11          # with a shared libveyra
+cc -std=c99 app.c $(pkg-config --static --cflags --libs libveyra) -lX11 # with a static one
+```
+
+In CMake, `find_package(LibVeyra 26.12 REQUIRED)` and link `veyra::css`.
