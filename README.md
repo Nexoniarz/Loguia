@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>A GUI library in one C header, styled with CSS.</b><br>
+<p align="center"><b>A GUI library in one C header, styled with real CSS.</b><br>
 Immediate and retained mode, native windows, many renderers, animations and screen readers.</p>
 
 <p align="center"><img src="assets/showcase.gif" alt="One settings window shown in three .css themes, with hover animations" width="420"></p>
@@ -17,7 +17,7 @@ Immediate and retained mode, native windows, many renderers, animations and scre
 
 ---
 
-Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before including it in exactly one C or C++ file. Include `loguia.h` normally everywhere else. The core comes with a font and needs no extra libraries.
+Copy `loguia.h` into your project and define `LOGUIA_IMPLEMENTATION` before including it in exactly one C or C++ file. Include `loguia.h` normally everywhere else. The core comes with a font. Styling goes through [LibVeyra](https://github.com/Nexoniarz/LibVeyra), a complete CSS engine linked as a library: install it once and add `$(pkg-config --cflags --libs libveyra)` when you build (see [building](#building)). Loguia itself stays C99.
 
 Loguia has two ways to build an interface. Both are always available, so pick whichever suits the job, or mix them:
 
@@ -387,12 +387,28 @@ Changing the target mid-animation starts from the value on screen. Both function
 
 ```sh
 cd examples
-cc demo_window.c -o demo_window -lX11 && ./demo_window      # every widget in one window
+V="$(pkg-config --cflags --libs libveyra)"                  # the CSS engine (see building)
+cc demo_window.c -o demo_window $V -lX11 && ./demo_window   # every widget in one window
 ./demo_window NotoSansCJK.ttc Inter.ttf                     # the same with fonts of your choice
-cc demo_css.c -o demo_css -lX11 && ./demo_css              # .ui and .css, reloaded as you edit them
-cc demo_glfw.c -o demo -lglfw -lGL                          # through GLFW and OpenGL
-cc -std=c99 headless.c -o headless && mkdir -p out && ./headless out   # no window: plays the mouse and keyboard, checks every widget, saves pictures
+cc demo_css.c -o demo_css $V -lX11 && ./demo_css           # .ui and .css, reloaded as you edit them
+cc demo_glfw.c -o demo $V -lglfw -lGL                       # through GLFW and OpenGL
+cc -std=c99 headless.c -o headless $V && mkdir -p out && ./headless out   # no window: plays the mouse and keyboard, checks every widget, saves pictures
 ```
+
+## Building
+
+Loguia's `.css` is read by [LibVeyra](https://github.com/Nexoniarz/LibVeyra) (C++20 inside, a C API outside),
+so programs link it. Install it once:
+
+```sh
+git clone https://github.com/Nexoniarz/LibVeyra && cd LibVeyra
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DVEYRA_BUILD_TESTS=OFF
+cmake --build build -j && sudo cmake --install build
+```
+
+then build with `$(pkg-config --cflags --libs libveyra)` (a static LibVeyra: `pkg-config --static`, which adds the
+C++ runtime), or in CMake `find_package(LibVeyra 26.12 REQUIRED)` and `veyra::css`. A shared LibVeyra is picked up
+again by every program when it is updated. Loguia's own code stays C99.
 
 `headless.c` is also Loguia's test suite. Give it font files as further arguments to test fonts too.
 
@@ -437,7 +453,7 @@ The median of 600 frames of one 1280x720 window, on an AMD Ryzen 7 5700G with GC
 | Frame | 100 widgets | 1000 widgets |
 |---|---|---|
 | Build the interface | 0.20 ms | 0.54 ms |
-| Build it, styled with `.css` | 0.24 ms | 0.81 ms |
+| Build it, styled with `.css` | 0.23 ms | 0.70 ms |
 | Build and draw in software | 25 ms | 30 ms |
 
 Building the interface is cheap. The software renderer is much slower than that: it is there for tests, screenshots and machines without a GPU, so use a GPU renderer for smooth animation. GPU drawing is not measured here. With 1000 widgets, many are scrolled out of view and are not drawn.

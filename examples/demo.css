@@ -1,6 +1,6 @@
 window {
     background: #1b1430;
-    title-background: #2c2152;
+    --title-background: #2c2152;
     border-color: #7c5cff;
     border-radius: 12px;
     padding: 16px;
@@ -12,25 +12,25 @@ button {
     background: #3a2d63;
     border-radius: 10px;
     padding: 8px 14px;
-    transition: background 180ms ease-out, border-radius 450ms spring;
+    transition: background 180ms ease-out, border-radius 450ms linear(0, 0.62 18%, 1.08 34%, 1.12 42%, 0.98 62%, 1.01 80%, 1);
 }
 button:hover  { background: #4d3b85; border-radius: 4px; }
 button:active { background: #2c2152; }
 
-button.primary       { background: #7c5cff; box-shadow: 10px #7c5cff88; }
+button.primary       { background: #7c5cff; box-shadow: 0 0 10px #7c5cff88; }
 button.primary:hover { background: #9478ff; }
 
 input, editor, slider, checkbox { background: #2a2147; }
 
 /* Save glows in and out, and holds still under the mouse. */
-@keyframes pulse { from { box-shadow: 4px #7c5cff66 } to { box-shadow: 16px #7c5cffcc } }
+@keyframes pulse { from { box-shadow: 0 0 4px #7c5cff66 } to { box-shadow: 0 0 16px #7c5cffcc } }
 button.primary       { animation: pulse 900ms ease-in-out infinite alternate; }
 button.primary:hover { animation: none; }
 
 /* the window fades in and rises into place; small buttons lift under the mouse */
 @keyframes arrive { from { opacity: 0; translate: 0 14px } }
 window            { animation: arrive 300ms ease-out; }
-#new, #open, #cancel             { transition: background 180ms ease-out, border-radius 450ms spring, translate 120ms ease-out; }
+#new, #open, #cancel             { transition: background 180ms ease-out, border-radius 450ms linear(0, 0.62 18%, 1.08 34%, 1.12 42%, 0.98 62%, 1.01 80%, 1), translate 120ms ease-out; }
 #new:hover, #open:hover, #cancel:hover { translate: 0 -2px; }
 
 /* a turning mark, a button that gives when pressed, and a row with a box of its own */

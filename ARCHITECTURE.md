@@ -26,6 +26,18 @@ forward declaration (mostly in `core/context.h`).
 Widgets are not objects. What survives a frame lives in the context (`lg__ctx`): windows and
 panels in `boxes`, small values such as "is this node open" in the `lg__state` table.
 
+## Styling (`modules/css.c`)
+
+`.css` is read by LibVeyra, a CSS engine linked as a library, through its C API (`veyra_c.h`). Each styled
+widget has a `struct lg__css_node`: an element of a mirror tree the engine sees (its type as the tag, its id,
+classes and states), linked under its parent as widgets are drawn, frame by frame. `lg__css_apply` restyles the
+element with `veyra_restyle_subtree` (the frame's time drives transitions and animations) and reads what the
+computed style gives `lg_style` (only properties a rule declared), caching it: a widget whose kind, id,
+classes, states, parent and previous sibling are as last frame, with nothing moving and the media unchanged,
+keeps last frame's values without asking the engine. `lg__css_enter` / `lg__css_leave` lay those values
+over the style while the widget draws, as before. A widget that goes away is forgotten by the engine
+(`lg__css_node_free`).
+
 ## IDs
 
 A widget's ID is a hash of its label, seeded by the ID stack (`lg__id`). Focus, the held
@@ -39,7 +51,7 @@ with `lg__id(label)`. The retained module can then reuse the inner one.
 Follow `lg__button` in `core/widgets.c`. Then:
 
 - declare it in `src/header/core.h` and document it in `DOC.md`;
-- add it to `modules/retained.c`, and to `modules/ui.c` and `modules/css.c`, if it should have it;
+- add it to `modules/retained.c`, and to `modules/ui.c` and `modules/css.c` (its element name), if it should have it;
 - add checks to `examples/headless.c`.
 
 ## Names

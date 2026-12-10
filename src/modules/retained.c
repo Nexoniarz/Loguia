@@ -16,6 +16,7 @@ typedef struct lg__css_who {
     int kind, states;
     const char *name, *classes;
     const struct lg__css_who *up, *prev;        /* around it, and before it beside it */
+    struct lg__css_node *fx;                    /* its element in the style engine, once styled */
 } lg__css_who;
 static unsigned int lg__css_apply(const lg__css *css, struct lg__css_node *fx, int kind, const char *id, const char *classes,
                                   int states, const lg__css_who *self, float *width, float *height, float *effect);
@@ -35,6 +36,7 @@ static void lg__css_leave(lg__css_scope *s);
 static int lg__css_size(int kind, float width, float height);
 static void lg__style_back(const lg_style *put, const lg_style *back);
 static struct lg__css_node *lg__css_node_new(void);
+static void lg__css_node_free(struct lg__css_node *fx);
 static void lg__css_inherit(const lg_style *from, unsigned int which);
 
 struct lg_retained {
@@ -124,7 +126,7 @@ static void lg__node_free(lg_node *node) {
             LOGUIA_FREE(node->text);
             LOGUIA_FREE(node->name);
             LOGUIA_FREE(node->classes);
-            LOGUIA_FREE(node->fx);
+            lg__css_node_free(node->fx);
             LOGUIA_FREE(node);
         }
         node = next;

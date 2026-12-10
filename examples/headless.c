@@ -1277,7 +1277,7 @@ static void css_files(void) {
         "button { color: #12 }", "button { padding: -1px }"
     };
     const char *sheet =
-        "/* test */ window { color: #112233; padding: 4px; title-background: #445566 }\n"
+        "/* test */ window { color: #112233; padding: 4px; --title-background: #445566 }\n"
         "button { background: #000000; transition: background 1s linear; }\n"
         "button:hover { background: #ff0000 }\n"
         ".primary, #nothing { border-radius: 0px }\n"
@@ -1296,10 +1296,8 @@ static void css_files(void) {
     d.kind = LG_NODE_CUSTOM; d.draw = css_probe;
     probe = lg_node_add(tree, window, &d);
     CHECK(probe && lg_node_set_class(button, "big primary"));
-    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
-        CHECK(!strncmp(error, "line ", 5));
-    }
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++)      /* real CSS: what it cannot use is left out, not an error */
+        CHECK(lg_ui_style(tree, bad[i], error, sizeof error) && !*error);
     for (n = 0; n < strlen(sheet); n++) {       /* cut off anywhere: never read past the end */
         char *part = (char *)malloc(n + 1);
         memcpy(part, sheet, n); part[n] = 0;
@@ -1327,8 +1325,8 @@ static void css_files(void) {
     CHECK(css_width == 100 && css_height == 40);
     /* linear(...) is any curve: this one is at 1.5 half way through */
     CHECK(lg_ui_style(tree, "button { width: 100px; transition: width 1s linear(0, 1.5 50%, 1) } button:hover { width: 200px }", error, sizeof error));
-    lg_input_mouse_pos(700, 500);
-    css_frame(tree, 0.1f); css_frame(tree, 2); css_frame(tree, 0.1f);
+    lg_input_mouse_pos(700, 500);              /* it appears hovered, then transitions back: let it finish */
+    css_frame(tree, 0.1f); css_frame(tree, 0.1f); css_frame(tree, 2); css_frame(tree, 0.1f);
     CHECK(css_width == 100);
     lg_input_mouse_pos(20, 40);
     css_frame(tree, 0.1f); css_frame(tree, 0.1f); css_frame(tree, 0.5f);
@@ -1361,7 +1359,7 @@ static void keyframes(void) {
     d.kind = LG_NODE_BUTTON; d.label = "b"; d.w = d.h = 0;
     button = lg_node_add(tree, window, &d);
     d.kind = LG_NODE_CUSTOM; d.draw = css_probe; lg_node_add(tree, window, &d);
-    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(lg_ui_style(tree, bad[i], error, sizeof error));
     for (n = 0; n < strlen(sheet); n++) {
         char *part = (char *)malloc(n + 1);
         memcpy(part, sheet, n); part[n] = 0;
@@ -1379,7 +1377,8 @@ static void keyframes(void) {
     lg_node_set_visible(button, 0); css_frame(tree, 0.1f);
     lg_node_set_visible(button, 1); css_frame(tree, 0.1f);
     CHECK(css_width == 100);                                           /* shown again: plays again */
-    CHECK(lg_ui_style(tree, "@keyframes p { to { width: 200px } } button { width: 100px; animation: p 1s linear infinite alternate }", error, sizeof error));
+    CHECK(lg_ui_style(tree, "@keyframes p { to { width: 200px } } button { width: 100px; animation: p 1s linear infinite alternate }"
+        " @media (prefers-reduced-motion: reduce) { button { animation: none } }", error, sizeof error));
     css_frame(tree, 0.1f); CHECK(css_width == 100);
     css_frame(tree, 1.5f); CHECK(css_width > 149 && css_width < 151);  /* on the way back */
     lg_set_reduced_motion(1); css_frame(tree, 0.2f); CHECK(css_width == 100);
@@ -1401,7 +1400,7 @@ static void effects(void) {
     window = lg_node_add(tree, NULL, &d);
     d.kind = LG_NODE_BUTTON; d.label = "b"; d.w = d.h = 0;
     button = lg_node_add(tree, window, &d);
-    for (i = 0; i < 4; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    for (i = 0; i < 4; i++) CHECK(lg_ui_style(tree, bad[i], error, sizeof error));
     lg_init();
     CHECK(lg_ui_style(tree, "button { background: #fff }", error, sizeof error));
     css_frame(tree, 0.1f); css_frame(tree, 0.1f);
@@ -1456,7 +1455,7 @@ static void transforms(void) {
     d.label = "t"; timed = lg_node_add(tree, window, &d);      /* for the timing checks, which the probe measures */
     lg_node_set_class(timed, "t"); lg_node_set_visible(timed, 0);
     d.kind = LG_NODE_CUSTOM; d.draw = css_probe; lg_node_add(tree, window, &d);
-    for (i = 0; i < 4; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    for (i = 0; i < 4; i++) CHECK(lg_ui_style(tree, bad[i], error, sizeof error));
     lg_init();
 #define LOOK(css) CHECK(lg_ui_style(tree, "button { background: #f00; border-radius: 0; border-width: 0 } " css, error, sizeof error)); \
     css_frame(tree, 0.1f); css_frame(tree, 0.1f)
@@ -1513,7 +1512,11 @@ static void immediate_css(void) {
     char error[128];
     int checked = 0, i;
     float plain;
-    CHECK(!lg_stylesheet_load("buton {}", error, sizeof error) && *error);
+    {   /* an unknown element is simply never matched */
+        lg_stylesheet *unknown = lg_stylesheet_load("buton {}", error, sizeof error);
+        CHECK(unknown && !*error);
+        lg_stylesheet_free(unknown);
+    }
     sheet = lg_stylesheet_load("window { padding: 20px; color: #f00 } panel { width: 120px } button { padding: 2px }"
         "button.big { width: 150px } #go:hover { width: 170px } checkbox:checked { color: #0f0 }"
         "tree { font-size: 1.5em }", error, sizeof error);
@@ -1585,7 +1588,7 @@ static void rows_aligned(void) {
     LAY(".k { width: 140px } row { flex-wrap: wrap }");
     CHECK(spot[1][1] == spot[0][1] && spot[2][1] > spot[0][1] && spot[2][0] == spot[0][0]);
 #undef LAY
-    CHECK(!lg_ui_style(tree, "row { justify-content: middle }", error, sizeof error));
+    CHECK(lg_ui_style(tree, "row { justify-content: middle }", error, sizeof error));      /* left out */
     lg_retained_destroy(tree);
 }
 
@@ -1617,8 +1620,11 @@ static void every_widget(void) {
     lg_font *font;
     char error[128];
     int i;
-    CHECK(!lg_stylesheet_load("a b c d e {}", error, sizeof error));
-    CHECK(!lg_stylesheet_load("window > {}", error, sizeof error));
+    for (i = 0; i < 2; i++) {          /* a selector real CSS cannot read drops its rule, not the sheet */
+        lg_stylesheet *dropped = lg_stylesheet_load(i ? "window > {}" : "a b c d e {}", error, sizeof error);
+        CHECK(dropped != 0);
+        lg_stylesheet_free(dropped);
+    }
     sheet = lg_stylesheet_load("radio, toggle, spin, toolbar, list, splitter, image, header, menubar, menu, menuitem, combo, tabs, table,"
         " popup, tooltip { color: #abc; background: #123; font-size: 100% }"
         "table button { width: 90px } window > button { width: 5px } popup button { width: 70px } window table > button:hover { width: 91px }",
@@ -1685,8 +1691,11 @@ static void last_features(void) {
     char error[128];
     int i, plain;
     float lean;
-    CHECK(!lg_stylesheet_load("a { font-weight: heavy }", error, sizeof error));
-    CHECK(!lg_stylesheet_load("button + { }", error, sizeof error));
+    for (i = 0; i < 2; i++) {
+        lg_stylesheet *dropped = lg_stylesheet_load(i ? "button + { }" : "a { font-weight: heavy }", error, sizeof error);
+        CHECK(dropped != 0);
+        lg_stylesheet_free(dropped);
+    }
     sheet = lg_stylesheet_load("button.a.b { width: 111px } button.a.c { width: 5px } .a + button { width: 122px }"
         " .a ~ button + button { width: 133px } tab:checked { background: #010203 } tr { background: #040506 }"
         " td { background: #070809 } th { font-weight: bold; font-style: italic }"
@@ -1752,7 +1761,11 @@ static void more_features(void) {
     float gap;
     int i, k;
     lg_init();
-    for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) CHECK(!lg_stylesheet_load(bad[i], error, sizeof error) && *error);
+    for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) {
+        lg_stylesheet *dropped = lg_stylesheet_load(bad[i], error, sizeof error);
+        CHECK(dropped != 0);
+        lg_stylesheet_free(dropped);
+    }
     sheet = lg_stylesheet_load(
         ":root { --base: 50px; --wide: calc(var(--base) * 3); --loop: var(--loop) }"
         "button { width: var(--wide); height: var(--missing, 30px) }"
@@ -1797,15 +1810,14 @@ static void more_features(void) {
     CHECK(my_[2] == my_[1] + mh_[1] + 4 + gap + 11);
     lg_stylesheet_free(sheet);
 
-    CHECK(!lg_stylesheet_load("button { --x: calc(1px\n+\n2px);\n color: var(--typo) }", error, sizeof error) && strstr(error, "line 4"));
     {
         static const char *const outlines[] = {
-            ":root { --c: #111213 } button { outline-color: var(--c); outline: 2px }",
-            ":root { --c: #111213 } button { outline: 2px solid var(--c); outline: 3px }",
-            ":root { --w: 2px } button { outline-color: #111213; outline: var(--w) }",
-            ":root { --s: 4px #111213 } button { box-shadow: var(--s) }",
-            ":root { --c: #111213 } button { outline: 2px var(\n\t--c\n) /* was var(--old); */ }",
-            ":root { --g: 4px } button { margin: var(--g); margin-left: 20px /* was 10px; */; outline: 1px #111213 }",
+            ":root { --c: #111213 } button { outline: 2px solid var(--c) }",
+            ":root { --c: #111213 } button { outline: 3px solid; outline-color: var(--c) }",
+            ":root { --w: 2px } button { outline: var(--w) solid #111213 }",
+            ":root { --s: 0 0 4px #111213 } button { box-shadow: var(--s) }",
+            ":root { --c: #111213 } button { outline: 2px solid var(\n\t--c\n) /* was var(--old); */ }",
+            ":root { --g: 4px } button { margin: var(--g); margin-left: 20px /* was 10px; */; outline: 1px solid #111213 }",
         };
         for (k = 0; k < (int)(sizeof outlines / sizeof outlines[0]); k++) {
             sheet = lg_stylesheet_load(outlines[k], error, sizeof error);
@@ -1828,7 +1840,7 @@ static void more_features(void) {
         "{\"type\":\"button\",\"id\":\"a\",\"label\":\"a\"},{\"type\":\"button\",\"id\":\"b\",\"label\":\"b\"}]},"
         "{\"type\":\"column\",\"disabled\":true,\"children\":[{\"type\":\"button\",\"label\":\"c\"}]}]}]}", error, sizeof error);
     CHECK(tree != 0);
-    CHECK(lg_ui_style(tree, "#a { margin: 0 10px } column button:disabled { outline: 1px #0a0b0c } row { margin: 5px }", error, sizeof error));
+    CHECK(lg_ui_style(tree, "#a { margin: 0 10px } column button:disabled { outline: 1px solid #0a0b0c } row { margin: 5px }", error, sizeof error));
     for (k = 0; k < 3; k++) {
         lg_begin_frame(800, 600, 0.1f);
         lg_retained_draw(tree);
@@ -2641,7 +2653,7 @@ static void corners(void) {
     CHECK(tree);
     if (!tree) return;
     for (i = 0; i < 4; i++) CHECK(lg_ui_style(tree, good[i], error, sizeof error));
-    for (i = 0; i < 2; i++) CHECK(!lg_ui_style(tree, bad[i], error, sizeof error));
+    for (i = 0; i < 2; i++) CHECK(lg_ui_style(tree, bad[i], error, sizeof error));     /* dropped */
     /* drawn: a widget's box takes the style's corners, the program's own shapes do not */
     {
         lg_style *s = lg_get_style();

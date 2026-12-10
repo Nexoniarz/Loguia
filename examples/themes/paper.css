@@ -1,7 +1,7 @@
-window { background: #fbfaf7; title-background: #f1eee7; border-color: #ddd8cc; border-radius: 6px; padding: 18px; gap: 10px; color: #26231d; accent-color: #d9582b; box-shadow: 20px #00000033 }
+window { background: #fbfaf7; --title-background: #f1eee7; border-color: #ddd8cc; border-radius: 6px; padding: 18px; gap: 10px; color: #26231d; accent-color: #d9582b; box-shadow: 0 0 20px #00000033 }
 label.heading { font-size: 20px; font-weight: bold }
 label.muted { color: #7b7567 }
-button { background: #efebe2; border-color: #d6d0c2; border-width: 1px; border-radius: 4px; padding: 8px 16px; transition: background 160ms ease-out, translate 160ms ease-out }
+button { background: #efebe2; border-color: #d6d0c2; border-style: solid; border-width: 1px; border-radius: 4px; padding: 8px 16px; transition: background 160ms ease-out, translate 160ms ease-out }
 button:hover { background: #e6e1d4; translate: 0 -2px }
 button.primary { background: #d9582b; border-color: #b9461f; color: #ffffff }
 button.primary:hover { background: #e8693c }
